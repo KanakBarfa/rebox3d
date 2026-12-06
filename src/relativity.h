@@ -35,6 +35,11 @@ static inline r3Vec3d r3Add3d( r3Vec3d a, r3Vec3d b )
 	return (r3Vec3d){ a.x + b.x, a.y + b.y, a.z + b.z };
 }
 
+static inline r3Vec3d r3Sub3d( r3Vec3d a, r3Vec3d b )
+{
+	return (r3Vec3d){ a.x - b.x, a.y - b.y, a.z - b.z };
+}
+
 static inline r3Vec3d r3Scale3d( double s, r3Vec3d a )
 {
 	return (r3Vec3d){ s * a.x, s * a.y, s * a.z };
@@ -165,7 +170,8 @@ static inline double r3KineticEnergy( r3Vec4d momentum, double restMass, double 
 	return ( speedOfLight * pSquared ) / ( momentum.w + mC );
 }
 
-static inline double r3RapidityFromMomentum( r3Vec4d momentum, double restMass, double speedOfLight )
+static inline double r3RapidityFromMomentum( r3Vec4d momentum, double restMass,
+											 double speedOfLight )
 {
 	if ( restMass <= 0.0 || speedOfLight <= 0.0 )
 	{

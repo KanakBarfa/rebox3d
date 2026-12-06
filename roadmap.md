@@ -9,6 +9,7 @@ ReBox3d is a 3D physics engine with a Box3D-style C API. The release goal is spe
 | Stage 0 · Classical fork | The C17 fork preserves MIT attribution and ships `compat_box3d.h`. The local Box3D reference and ReBox3d produce the same classical determinism hash and sleep tick. | Make the comparison reproducible from a fresh checkout. |
 | Stage 1 · SR translation | Complete. Analytic free flight and constant-force convergence, high-gamma state, body lifecycle, and the classical limit pass the validation suite. The simulation guide documents the opt-in API. | Contracted spheres and elastic impacts in Stage 3. |
 | Stage 2 · Clock and radio rendezvous | Complete. The shared rendezvous driver (`rendezvous.h`), analytic clock/convergence and null-ray Doppler tests, and the runnable `Clock & Radio Rendezvous` sample pass in standard and double-precision builds. | Contracted spheres and elastic impacts in Stage 3. |
+| Stage 3 · Elastic sphere impacts | In progress. Support points, tight lab-frame AABBs, pair contact geometry, and constant-velocity swept time of impact pass analytic aligned, transverse, grazing, oblique, and `0.99c` tests. | Center-of-momentum elastic response, four-momentum conservation, and world-step integration. |
 | Geometry and constraints | `r3Body_GetAffineTransform` exposes the contracted lab-time shape for rendering or custom queries. | The broad phase, built-in queries, contacts, continuous collision detection (CCD), and joints still use the classical paths. |
 | Energy and replay | Body getters expose translational energy. The classical recording path and tests exist. | Model where dissipated energy goes and preserve SR configuration and state through replay and checkpoints. |
 
@@ -54,6 +55,8 @@ Build an end-to-end SR scenario before extending the collision system. Use a lab
 Start with two smooth, non-spinning spheres and a scalar solver. Build the elastic solution in the center-of-momentum frame and transform the incoming and outgoing four-momenta into the lab. First validate one-dimensional impacts, then off-axis collisions. For the boosted tests, construct initial positions from trajectories evaluated at a common lab time for each run.
 
 Implement contracted sphere support and AABBs, then a swept sphere time-of-impact path. Use the resulting contact geometry and elastic oracle to validate the actual impulse solver with scaled `c`. Define the impact normal and response frame from the model and derive the effective mass from the change in relative motion. Establish the scalar behavior before reusing the wide solver.
+
+Contracted-sphere contact uses the Perram-Wertheim scale. Its sublevel sets are scaled copies of the convex Minkowski difference, so the scale is quasiconvex along a constant-velocity line. The sweep brackets the minimum with golden-section search and bisects to the first crossing. Each sphere holds the contraction axis of its current lab velocity, and the reported contact is at equal lab time. Acceleration, rotation, and a changing contraction axis within a step are outside this increment.
 
 **Exit criteria**
 

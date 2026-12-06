@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 ReBox3d contributors
 // SPDX-License-Identifier: MIT
 
+#include "relativistic_sphere.h"
 #include "rendezvous.h"
 #include "test_macros.h"
 
@@ -1161,6 +1162,404 @@ static int RendezvousClassicalModeTest( void )
 	return 0;
 }
 
+static int ContractedSphereSupportTest( void )
+{
+	const r3Vec3d direction = { 2.0, -3.0, 4.0 };
+	const r3Vec3d stationary = { 0.0, 0.0, 0.0 };
+	const double radius = 2.0;
+	const double inverseGamma = 0.5;
+	r3RelativisticSphere sphere = r3MakeRelativisticSphere( radius, stationary, 1.0 );
+	r3Vec3d point = r3RelativisticSphereSupport( sphere, direction );
+	r3Vec3d spherePoint = r3Scale3d( radius / sqrt( 29.0 ), direction );
+	ENSURE( fabs( point.x - spherePoint.x ) < 1e-14 );
+	ENSURE( fabs( point.y - spherePoint.y ) < 1e-14 );
+	ENSURE( fabs( point.z - spherePoint.z ) < 1e-14 );
+
+	sphere = r3MakeRelativisticSphere( radius, (r3Vec3d){ 8.0, 0.0, 0.0 }, inverseGamma );
+	point = r3RelativisticSphereSupport( sphere, (r3Vec3d){ -3.0, 0.0, 0.0 } );
+	ENSURE( point.x == -1.0 && point.y == 0.0 && point.z == 0.0 );
+	point = r3RelativisticSphereSupport( sphere, (r3Vec3d){ 0.0, 5.0, 0.0 } );
+	ENSURE( point.x == 0.0 && point.y == radius && point.z == 0.0 );
+
+	// C^2 has diagonals (0.73, 0.52, 1) and its xy entry is -0.36.
+	sphere = r3MakeRelativisticSphere( radius, (r3Vec3d){ 3.0, 4.0, 0.0 }, inverseGamma );
+	point = r3RelativisticSphereSupport( sphere, direction );
+	double scale = radius / sqrt( 27.92 );
+	ENSURE( fabs( point.x - 2.54 * scale ) < 1e-14 );
+	ENSURE( fabs( point.y + 2.28 * scale ) < 1e-14 );
+	ENSURE( fabs( point.z - 4.0 * scale ) < 1e-14 );
+	return 0;
+}
+
+static int ContractedSphereBoundsTest( void )
+{
+	const double radius = 2.0;
+	const r3Pos center = { 3.0, -5.0, 7.0 };
+	r3RelativisticSphere sphere =
+		r3MakeRelativisticSphere( radius, (r3Vec3d){ 0.0, 0.0, 0.0 }, 1.0 );
+	r3AABB bounds = r3ComputeRelativisticSphereAABB( sphere, center );
+	ENSURE( bounds.lowerBound.x == 1.0f && bounds.upperBound.x == 5.0f );
+	ENSURE( bounds.lowerBound.y == -7.0f && bounds.upperBound.y == -3.0f );
+	ENSURE( bounds.lowerBound.z == 5.0f && bounds.upperBound.z == 9.0f );
+
+	sphere = r3MakeRelativisticSphere( radius, (r3Vec3d){ 8.0, 0.0, 0.0 }, 0.5 );
+	bounds = r3ComputeRelativisticSphereAABB( sphere, center );
+	ENSURE( bounds.lowerBound.x == 2.0f && bounds.upperBound.x == 4.0f );
+	ENSURE( bounds.lowerBound.y == -7.0f && bounds.upperBound.y == -3.0f );
+	ENSURE( bounds.lowerBound.z == 5.0f && bounds.upperBound.z == 9.0f );
+
+	sphere = r3MakeRelativisticSphere( radius, (r3Vec3d){ 3.0, 4.0, 0.0 }, 0.5 );
+	bounds = r3ComputeRelativisticSphereAABB( sphere, center );
+	double extentX = radius * sqrt( 0.73 );
+	double extentY = radius * sqrt( 0.52 );
+	ENSURE( bounds.lowerBound.x <= center.x - extentX &&
+			nextafterf( bounds.lowerBound.x, INFINITY ) > center.x - extentX );
+	ENSURE( bounds.upperBound.x >= center.x + extentX &&
+			nextafterf( bounds.upperBound.x, -INFINITY ) < center.x + extentX );
+	ENSURE( bounds.lowerBound.y <= center.y - extentY &&
+			nextafterf( bounds.lowerBound.y, INFINITY ) > center.y - extentY );
+	ENSURE( bounds.upperBound.y >= center.y + extentY &&
+			nextafterf( bounds.upperBound.y, -INFINITY ) < center.y + extentY );
+	ENSURE( bounds.lowerBound.z == 5.0f && bounds.upperBound.z == 9.0f );
+
+#if defined( RBOX3D_DOUBLE_PRECISION )
+	// A point halfway between floats needs two distinct bounds even at zero radius.
+	double x = 1.0 + 0.5 * FLT_EPSILON;
+	sphere = r3MakeRelativisticSphere( 0.0, (r3Vec3d){ 0.0, 0.0, 0.0 }, 1.0 );
+	bounds = r3ComputeRelativisticSphereAABB( sphere, (r3Pos){ x, 0.0, 0.0 } );
+	ENSURE( bounds.lowerBound.x == 1.0f && bounds.upperBound.x == 1.0f + FLT_EPSILON );
+#endif
+	return 0;
+}
+
+static int HighGammaContractedSphereTest( void )
+{
+	r3Vec4d momentum = r3MomentumFromSpatial( (r3Vec3d){ 1e12, 0.0, 0.0 }, 1.0, 1.0 );
+	double inverseGamma = 1.0 / r3GammaFromMomentum( momentum, 1.0, 1.0 );
+	r3RelativisticSphere sphere =
+		r3MakeRelativisticSphere( 2.0, r3VelocityFromMomentum( momentum, 1.0 ), inverseGamma );
+	double extent = 2.0 * inverseGamma;
+	r3Vec3d point = r3RelativisticSphereSupport( sphere, (r3Vec3d){ 1.0, 0.0, 0.0 } );
+	ENSURE( fabs( point.x / extent - 1.0 ) < 1e-14 );
+
+	r3AABB bounds = r3ComputeRelativisticSphereAABB( sphere, (r3Pos){ 0.0, 0.0, 0.0 } );
+	ENSURE( bounds.upperBound.x >= extent && bounds.upperBound.x < extent * ( 1.0 + FLT_EPSILON ) );
+	ENSURE( bounds.lowerBound.x == -bounds.upperBound.x );
+
+	// The center is exactly representable in float, but adding the tiny radius rounds to the
+	// same coordinate even in double. The box must still enclose both sides of the center.
+	r3Pos distantCenter = { 1048576.0, 0.0, 0.0 };
+	bounds = r3ComputeRelativisticSphereAABB( sphere, distantCenter );
+	ENSURE( bounds.lowerBound.x == nextafterf( (float)distantCenter.x, -INFINITY ) );
+	ENSURE( bounds.upperBound.x == nextafterf( (float)distantCenter.x, INFINITY ) );
+	return 0;
+}
+
+static int SpherePairContactTest( void )
+{
+	const r3Vec3d zero = { 0.0, 0.0, 0.0 };
+	r3RelativisticSphere a = r3MakeRelativisticSphere( 2.0, zero, 1.0 );
+	r3RelativisticSphere b = r3MakeRelativisticSphere( 3.0, zero, 1.0 );
+	r3RelativisticSphereContact contact =
+		r3ComputeRelativisticSphereContact( a, b, (r3Vec3d){ 3.0, 4.0, 0.0 } );
+	ENSURE( contact.type == r3_sphereTouching && fabs( contact.scaleSquared - 1.0 ) < 1e-14 );
+	ENSURE( fabs( contact.normal.x - 0.6 ) < 1e-14 && fabs( contact.normal.y - 0.8 ) < 1e-14 );
+
+	contact = r3ComputeRelativisticSphereContact( a, b, (r3Vec3d){ 2.5, 0.0, 0.0 } );
+	ENSURE( contact.type == r3_sphereOverlapping && contact.scaleSquared == 0.25 );
+	contact = r3ComputeRelativisticSphereContact( a, b, (r3Vec3d){ 0.0, -10.0, 0.0 } );
+	ENSURE( contact.type == r3_sphereSeparated && contact.scaleSquared == 4.0 &&
+			contact.normal.y == -1.0 );
+
+	a = r3MakeRelativisticSphere( 2.0, (r3Vec3d){ 1.0, 0.0, 0.0 }, 0.5 );
+	b = r3MakeRelativisticSphere( 3.0, (r3Vec3d){ -1.0, 0.0, 0.0 }, 0.25 );
+	contact = r3ComputeRelativisticSphereContact( a, b, (r3Vec3d){ 1.75, 0.0, 0.0 } );
+	ENSURE( contact.type == r3_sphereTouching && fabs( contact.scaleSquared - 1.0 ) < 1e-14 );
+	ENSURE( contact.normal.x == 1.0 && contact.normal.y == 0.0 && contact.normal.z == 0.0 );
+	contact = r3ComputeRelativisticSphereContact( a, b, (r3Vec3d){ 0.0, 5.0, 0.0 } );
+	ENSURE( contact.type == r3_sphereTouching && fabs( contact.scaleSquared - 1.0 ) < 1e-14 );
+	ENSURE( contact.normal.x == 0.0 && contact.normal.y == 1.0 && contact.normal.z == 0.0 );
+
+	contact = r3ComputeRelativisticSphereContact( a, b, zero );
+	ENSURE( contact.type == r3_sphereOverlapping && contact.scaleSquared == 0.0 );
+	ENSURE( r3Length3d( contact.normal ) == 0.0 );
+
+	r3RelativisticSphere point = r3MakeRelativisticSphere( 0.0, zero, 1.0 );
+	contact = r3ComputeRelativisticSphereContact( point, a, (r3Vec3d){ -1.0, 0.0, 0.0 } );
+	ENSURE( contact.type == r3_sphereTouching && fabs( contact.scaleSquared - 1.0 ) < 1e-14 &&
+			contact.normal.x == -1.0 );
+	contact = r3ComputeRelativisticSphereContact( point, point, zero );
+	ENSURE( contact.type == r3_sphereTouching && contact.scaleSquared == 0.0 );
+	ENSURE( r3Length3d( contact.normal ) == 0.0 );
+	contact = r3ComputeRelativisticSphereContact( point, point, (r3Vec3d){ 0.0, 0.0, 1.0 } );
+	ENSURE( contact.type == r3_sphereSeparated && isinf( contact.scaleSquared ) &&
+			contact.normal.z == 1.0 );
+	return 0;
+}
+
+static int ObliqueSpherePairContactTest( void )
+{
+	// The common normal is parallel to (2, -1, 2). The point on each ellipsoid with that
+	// normal is Q*n/sqrt(n^T*Q*n) relative to its center. Adding those offsets gives external
+	// tangency, and radial scaling creates a known overlap or separation without changing the
+	// normal.
+	r3RelativisticSphere a = r3MakeRelativisticSphere( 2.0, (r3Vec3d){ 1.0, 0.0, 0.0 }, 0.5 );
+	r3RelativisticSphere b = r3MakeRelativisticSphere( 3.0, (r3Vec3d){ 0.0, 3.0, 4.0 }, 0.8 );
+	r3Vec3d qANormal = { 2.0, -4.0, 8.0 };
+	r3Vec3d qBNormal = { 18.0, 9.0 * ( -0.8704 - 2.0 * 0.1728 ), 9.0 * ( 0.1728 + 2.0 * 0.7696 ) };
+	r3Vec3d normal = { 2.0, -1.0, 2.0 };
+	r3Vec3d d = r3Add3d( r3Scale3d( 1.0 / sqrt( r3Dot3d( normal, qANormal ) ), qANormal ),
+						 r3Scale3d( 1.0 / sqrt( r3Dot3d( normal, qBNormal ) ), qBNormal ) );
+	normal = r3Scale3d( 1.0 / 3.0, normal );
+
+	const struct
+	{
+		double scale;
+		r3RelativisticSphereContactType type;
+	} cases[] = {
+		{ 1.0 - 1e-8, r3_sphereOverlapping },
+		{ 1.0, r3_sphereTouching },
+		{ 1.0 + 1e-8, r3_sphereSeparated },
+	};
+	for ( int i = 0; i < ARRAY_COUNT( cases ); ++i )
+	{
+		double scale = cases[i].scale;
+		r3RelativisticSphereContact contact =
+			r3ComputeRelativisticSphereContact( a, b, r3Scale3d( scale, d ) );
+		ENSURE( contact.type == cases[i].type );
+		ENSURE( fabs( contact.scaleSquared - scale * scale ) < 1e-14 );
+		ENSURE( r3Length3d( r3Add3d( contact.normal, r3Scale3d( -1.0, normal ) ) ) < 1e-14 );
+
+		r3RelativisticSphereContact reversed =
+			r3ComputeRelativisticSphereContact( b, a, r3Scale3d( -scale, d ) );
+		ENSURE( reversed.type == contact.type &&
+				fabs( reversed.scaleSquared - contact.scaleSquared ) < 1e-14 );
+		ENSURE( r3Length3d( r3Add3d( reversed.normal, contact.normal ) ) < 1e-14 );
+	}
+	return 0;
+}
+
+static int HighGammaSpherePairContactTest( void )
+{
+	r3RelativisticSphere a = r3MakeRelativisticSphere( 2.0, (r3Vec3d){ 3.0, 4.0, 0.0 }, 1e-12 );
+	r3RelativisticSphere b = r3MakeRelativisticSphere( 3.0, (r3Vec3d){ -3.0, -4.0, 0.0 }, 2e-12 );
+	r3Vec3d axis = { 0.6, 0.8, 0.0 };
+	double axialDistance = 2.0e-12 + 6.0e-12;
+	r3RelativisticSphereContact contact =
+		r3ComputeRelativisticSphereContact( a, b, r3Scale3d( axialDistance, axis ) );
+	ENSURE( contact.type == r3_sphereTouching && fabs( contact.scaleSquared - 1.0 ) < 1e-14 );
+	ENSURE( fabs( contact.normal.x - axis.x ) < 1e-14 &&
+			fabs( contact.normal.y - axis.y ) < 1e-14 );
+	contact = r3ComputeRelativisticSphereContact(
+		a, b, r3Scale3d( axialDistance * ( 1.0 + 1e-8 ), axis ) );
+	ENSURE( contact.type == r3_sphereSeparated &&
+			fabs( contact.scaleSquared - ( 1.0 + 2e-8 ) ) < 1e-14 );
+	contact = r3ComputeRelativisticSphereContact( a, b, (r3Vec3d){ 0.0, 0.0, 5.0 } );
+	ENSURE( contact.type == r3_sphereTouching && fabs( contact.scaleSquared - 1.0 ) < 1e-14 );
+	ENSURE( contact.normal.z == 1.0 );
+	return 0;
+}
+
+static r3RelativisticSphereMotion MakeSphereMotion( double radius, r3Vec3d center, r3Vec3d velocity,
+													double inverseGamma )
+{
+	r3RelativisticSphereMotion motion;
+	motion.sphere = r3MakeRelativisticSphere( radius, velocity, inverseGamma );
+	motion.center = center;
+	motion.velocity = velocity;
+	return motion;
+}
+
+static int SweptSphereHeadOnTest( void )
+{
+	const r3Vec3d zero = { 0.0, 0.0, 0.0 };
+	r3RelativisticSphereMotion a =
+		MakeSphereMotion( 2.0, (r3Vec3d){ -10.0, 0.0, 0.0 }, (r3Vec3d){ 5.0, 0.0, 0.0 }, 1.0 );
+	r3RelativisticSphereMotion b =
+		MakeSphereMotion( 3.0, (r3Vec3d){ 10.0, 0.0, 0.0 }, (r3Vec3d){ -5.0, 0.0, 0.0 }, 1.0 );
+
+	r3RelativisticSphereSweep sweep = r3ComputeRelativisticSphereSweep( a, b, 2.0 );
+	ENSURE( sweep.hit );
+	ENSURE( fabs( sweep.time - 1.5 ) < 1e-12 );
+	ENSURE( fabs( sweep.normal.x - 1.0 ) < 1e-12 && sweep.normal.y == 0.0 &&
+			sweep.normal.z == 0.0 );
+
+	sweep = r3ComputeRelativisticSphereSweep( a, b, 1.5 );
+	ENSURE( sweep.hit && fabs( sweep.time - 1.5 ) < 1e-12 );
+	sweep = r3ComputeRelativisticSphereSweep( a, b, 1.499 );
+	ENSURE( !sweep.hit );
+
+	// Touching at the start.
+	a.center = (r3Vec3d){ -2.5, 0.0, 0.0 };
+	b.center = (r3Vec3d){ 2.5, 0.0, 0.0 };
+	sweep = r3ComputeRelativisticSphereSweep( a, b, 1.0 );
+	ENSURE( sweep.hit && sweep.time == 0.0 && sweep.normal.x == 1.0 );
+
+	// Moving apart from a separated state.
+	a.center = (r3Vec3d){ -10.0, 0.0, 0.0 };
+	b.center = (r3Vec3d){ 10.0, 0.0, 0.0 };
+	a.velocity = (r3Vec3d){ -5.0, 0.0, 0.0 };
+	b.velocity = (r3Vec3d){ 5.0, 0.0, 0.0 };
+	a.sphere = r3MakeRelativisticSphere( 2.0, a.velocity, 1.0 );
+	b.sphere = r3MakeRelativisticSphere( 3.0, b.velocity, 1.0 );
+	sweep = r3ComputeRelativisticSphereSweep( a, b, 10.0 );
+	ENSURE( !sweep.hit );
+
+	// Stationary and coincident.
+	a.velocity = zero;
+	b.velocity = zero;
+	a.sphere = r3MakeRelativisticSphere( 2.0, zero, 1.0 );
+	b.sphere = r3MakeRelativisticSphere( 3.0, zero, 1.0 );
+	sweep = r3ComputeRelativisticSphereSweep( a, b, 10.0 );
+	ENSURE( !sweep.hit );
+	a.center = zero;
+	b.center = zero;
+	sweep = r3ComputeRelativisticSphereSweep( a, b, 10.0 );
+	ENSURE( sweep.hit && sweep.time == 0.0 && r3Length3d( sweep.normal ) == 0.0 );
+
+	// Invalid horizons do not report contact.
+	sweep = r3ComputeRelativisticSphereSweep( a, b, -1.0 );
+	ENSURE( !sweep.hit );
+	sweep = r3ComputeRelativisticSphereSweep( a, b, NAN );
+	ENSURE( !sweep.hit );
+	return 0;
+}
+
+static int SweptSphereContractionTest( void )
+{
+	r3RelativisticSphereMotion a =
+		MakeSphereMotion( 2.0, (r3Vec3d){ -10.0, 0.0, 0.0 }, (r3Vec3d){ 10.0, 0.0, 0.0 }, 0.5 );
+	r3RelativisticSphereMotion b =
+		MakeSphereMotion( 3.0, (r3Vec3d){ 10.0, 0.0, 0.0 }, (r3Vec3d){ -10.0, 0.0, 0.0 }, 0.5 );
+
+	// Longitudinal contact distance is (2 + 3) * 0.5 = 2.5, closing at 20.
+	r3RelativisticSphereSweep sweep = r3ComputeRelativisticSphereSweep( a, b, 2.0 );
+	ENSURE( sweep.hit && fabs( sweep.time - 0.875 ) < 1e-12 );
+	ENSURE( fabs( sweep.normal.x - 1.0 ) < 1e-12 );
+
+	// Different contraction factors along the same axis give 2 * 0.5 + 3 * 0.8 = 3.4.
+	b.sphere = r3MakeRelativisticSphere( 3.0, b.velocity, 0.8 );
+	sweep = r3ComputeRelativisticSphereSweep( a, b, 2.0 );
+	ENSURE( sweep.hit && fabs( sweep.time - 0.83 ) < 1e-12 );
+	ENSURE( fabs( sweep.normal.x - 1.0 ) < 1e-12 );
+
+	// A transverse offset sees the ellipsoid: x = 2.5 * sqrt(1 - (3/5)^2) = 2.
+	b.sphere = r3MakeRelativisticSphere( 3.0, b.velocity, 0.5 );
+	b.center = (r3Vec3d){ 10.0, 3.0, 0.0 };
+	sweep = r3ComputeRelativisticSphereSweep( a, b, 2.0 );
+	ENSURE( sweep.hit && fabs( sweep.time - 0.9 ) < 1e-12 );
+	ENSURE( fabs( sweep.normal.x - 0.9363291775690445 ) < 1e-12 );
+	ENSURE( fabs( sweep.normal.y - 0.3511234415883917 ) < 1e-12 );
+	return 0;
+}
+
+static int SweptSphereHighGammaTest( void )
+{
+	const double speedOfLight = 100.0;
+	const double speed = 0.99 * speedOfLight;
+	const double inverseGamma = sqrt( 1.0 - 0.99 * 0.99 );
+	r3RelativisticSphereMotion a = MakeSphereMotion( 2.0, (r3Vec3d){ -10.0, 0.0, 0.0 },
+													 (r3Vec3d){ speed, 0.0, 0.0 }, inverseGamma );
+	r3RelativisticSphereMotion b = MakeSphereMotion( 3.0, (r3Vec3d){ 10.0, 0.0, 0.0 },
+													 (r3Vec3d){ -speed, 0.0, 0.0 }, inverseGamma );
+
+	double contactDistance = 5.0 * inverseGamma;
+	double expectedTime = ( 20.0 - contactDistance ) / ( 2.0 * speed );
+	r3RelativisticSphereSweep sweep = r3ComputeRelativisticSphereSweep( a, b, 1.0 );
+	ENSURE( sweep.hit );
+	ENSURE( fabs( sweep.time - expectedTime ) < 1e-12 );
+	ENSURE( fabs( sweep.normal.x - 1.0 ) < 1e-12 );
+
+	// Different speeds exercise the general two-contraction contact path.
+	b.velocity = (r3Vec3d){ -50.0, 0.0, 0.0 };
+	b.sphere = r3MakeRelativisticSphere( 3.0, b.velocity, sqrt( 1.0 - 0.25 ) );
+	double contactDistance2 = 2.0 * inverseGamma + 3.0 * sqrt( 0.75 );
+	double expectedTime2 = ( 20.0 - contactDistance2 ) / ( speed + 50.0 );
+	sweep = r3ComputeRelativisticSphereSweep( a, b, 1.0 );
+	ENSURE( sweep.hit && fabs( sweep.time - expectedTime2 ) < 1e-12 );
+	ENSURE( fabs( sweep.normal.x - 1.0 ) < 1e-12 );
+	return 0;
+}
+
+static int SweptSphereGrazingTest( void )
+{
+	r3RelativisticSphereMotion a =
+		MakeSphereMotion( 1.0, (r3Vec3d){ 0.0, 0.0, 0.0 }, (r3Vec3d){ 0.0, 0.0, 0.0 }, 1.0 );
+	r3RelativisticSphereMotion b =
+		MakeSphereMotion( 1.0, (r3Vec3d){ -10.0, 2.0, 0.0 }, (r3Vec3d){ 5.0, 0.0, 0.0 }, 1.0 );
+
+	// The pass is exactly tangent at t = 2, so the time is only well conditioned to
+	// about sqrt(DBL_EPSILON) while the normal is still accurate.
+	r3RelativisticSphereSweep sweep = r3ComputeRelativisticSphereSweep( a, b, 4.0 );
+	ENSURE( sweep.hit );
+	ENSURE( fabs( sweep.time - 2.0 ) < 1e-6 );
+	ENSURE( sweep.normal.y > 0.999 );
+
+	b.center.y = 2.0 + 1e-6;
+	sweep = r3ComputeRelativisticSphereSweep( a, b, 4.0 );
+	ENSURE( !sweep.hit );
+
+	b.center.y = 2.0 - 1e-6;
+	sweep = r3ComputeRelativisticSphereSweep( a, b, 4.0 );
+	ENSURE( sweep.hit );
+	ENSURE( sweep.time > 1.999 && sweep.time < 2.0 );
+	ENSURE( sweep.normal.y > 0.999 );
+	return 0;
+}
+
+static int SweptSphereObliqueTest( void )
+{
+	const r3Vec3d zero = { 0.0, 0.0, 0.0 };
+	r3RelativisticSphereMotion a = MakeSphereMotion( 2.0, zero, (r3Vec3d){ 0.0, 10.0, 0.0 }, 0.5 );
+	r3RelativisticSphereMotion b = MakeSphereMotion( 2.0, zero, (r3Vec3d){ -10.0, 0.0, 0.0 }, 0.5 );
+
+	// The equal radii make the Minkowski difference symmetric about (1, 1, 0), so the
+	// contact normal there is exactly the bisector and the relative velocity is -normal.
+	r3Vec3d probe = { 1.0, 1.0, 0.0 };
+	r3RelativisticSphereContact contact =
+		r3ComputeRelativisticSphereContact( a.sphere, b.sphere, probe );
+	r3Vec3d contactDisplacement = r3Scale3d( 1.0 / sqrt( contact.scaleSquared ), probe );
+	double diagonal = 1.0 / sqrt( 2.0 );
+	ENSURE( fabs( contact.normal.x - diagonal ) < 1e-12 );
+	ENSURE( fabs( contact.normal.y - diagonal ) < 1e-12 );
+
+	double time = 0.5;
+	double speed = r3Length3d( r3Sub3d( b.velocity, a.velocity ) );
+	b.center = r3Add3d( contactDisplacement, r3Scale3d( speed * time, contact.normal ) );
+	r3RelativisticSphereSweep sweep = r3ComputeRelativisticSphereSweep( a, b, 1.0 );
+	ENSURE( sweep.hit );
+	ENSURE( fabs( sweep.time - time ) < 1e-10 );
+	ENSURE( r3Length3d( r3Sub3d( sweep.normal, contact.normal ) ) < 1e-10 );
+
+	sweep = r3ComputeRelativisticSphereSweep( a, b, time - 1e-6 );
+	ENSURE( !sweep.hit );
+	return 0;
+}
+
+static int SweptSpherePointTest( void )
+{
+	const r3Vec3d zero = { 0.0, 0.0, 0.0 };
+	r3RelativisticSphereMotion point = MakeSphereMotion( 0.0, zero, zero, 1.0 );
+	r3RelativisticSphereMotion sphere =
+		MakeSphereMotion( 2.0, (r3Vec3d){ 10.0, 0.0, 0.0 }, (r3Vec3d){ -3.0, 0.0, 0.0 }, 1.0 );
+	r3RelativisticSphereSweep sweep = r3ComputeRelativisticSphereSweep( point, sphere, 10.0 );
+	ENSURE( sweep.hit && fabs( sweep.time - 8.0 / 3.0 ) < 1e-12 );
+	ENSURE( fabs( sweep.normal.x - 1.0 ) < 1e-12 );
+
+	r3RelativisticSphereMotion pointA =
+		MakeSphereMotion( 0.0, zero, (r3Vec3d){ 1.0, 0.0, 0.0 }, 1.0 );
+	r3RelativisticSphereMotion pointB =
+		MakeSphereMotion( 0.0, (r3Vec3d){ 2.0, 0.0, 0.0 }, (r3Vec3d){ -1.0, 0.0, 0.0 }, 1.0 );
+	sweep = r3ComputeRelativisticSphereSweep( pointA, pointB, 2.0 );
+	ENSURE( sweep.hit && fabs( sweep.time - 1.0 ) < 1e-12 );
+	ENSURE( r3Length3d( sweep.normal ) == 0.0 );
+
+	pointB.center.y = 1e-6;
+	sweep = r3ComputeRelativisticSphereSweep( pointA, pointB, 2.0 );
+	ENSURE( !sweep.hit );
+	return 0;
+}
+
 int RelativityTest( void )
 {
 	RUN_SUBTEST( FreeParticleMassShellTest );
@@ -1180,6 +1579,18 @@ int RelativityTest( void )
 	RUN_SUBTEST( RendezvousRadioDopplerTest );
 	RUN_SUBTEST( RendezvousPulseResumeTest );
 	RUN_SUBTEST( RendezvousClassicalModeTest );
+	RUN_SUBTEST( ContractedSphereSupportTest );
+	RUN_SUBTEST( ContractedSphereBoundsTest );
+	RUN_SUBTEST( HighGammaContractedSphereTest );
+	RUN_SUBTEST( SpherePairContactTest );
+	RUN_SUBTEST( ObliqueSpherePairContactTest );
+	RUN_SUBTEST( HighGammaSpherePairContactTest );
+	RUN_SUBTEST( SweptSphereHeadOnTest );
+	RUN_SUBTEST( SweptSphereContractionTest );
+	RUN_SUBTEST( SweptSphereHighGammaTest );
+	RUN_SUBTEST( SweptSphereGrazingTest );
+	RUN_SUBTEST( SweptSphereObliqueTest );
+	RUN_SUBTEST( SweptSpherePointTest );
 
 	return 0;
 }
