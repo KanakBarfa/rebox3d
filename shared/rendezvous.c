@@ -639,7 +639,7 @@ void PrepareRendezvousStep( RendezvousData* data, float timeStep )
 
 static void RendezvousEmitScheduledPulses( RendezvousData* data, RendezvousDirection direction,
 										   const RendezvousSample* samples, int sampleCount,
-										   double cadence, int* nextPulseIndex, int* sequence )
+										   double cadence, bool enabled, int* nextPulseIndex, int* sequence )
 {
 	if ( sampleCount < 2 )
 	{
@@ -656,12 +656,18 @@ static void RendezvousEmitScheduledPulses( RendezvousData* data, RendezvousDirec
 		{
 			break;
 		}
+		// Consume each scheduled tick even while the transmitter is off.
+		*nextPulseIndex += 1;
+		if ( !enabled )
+		{
+			continue;
+		}
+
 		double u = ( targetTau - prev->properTime ) / dTau;
 		u = u < 0.0 ? 0.0 : ( u > 1.0 ? 1.0 : u );
 		double emitT = prev->labTime + u * ( curr->labTime - prev->labTime );
 		r3Pos emitP = RendezvousLerpPos( prev->position, curr->position, u );
 		RendezvousQueuePulse( data, direction, ( *sequence )++, false, emitT, targetTau, emitP );
-		*nextPulseIndex += 1;
 	}
 }
 
@@ -694,19 +700,14 @@ void RecordRendezvousStep( RendezvousData* data, float timeStep )
 	double cadence = data->schedule.params.pulseProperInterval;
 	if ( cadence > 0.0 )
 	{
-		if ( data->schedule.params.emitStationPulses )
-		{
-			RendezvousEmitScheduledPulses( data, Rendezvous_StationToTraveler,
-										   data->stationWorldline, data->stationCount, cadence,
-										   &data->nextStationPulseIndex, &data->stationPulseSeq );
-		}
-
-		if ( data->schedule.params.emitTravelerPulses )
-		{
-			RendezvousEmitScheduledPulses( data, Rendezvous_TravelerToStation,
-										   data->travelerWorldline, data->travelerCount, cadence,
-										   &data->nextTravelerPulseIndex, &data->travelerPulseSeq );
-		}
+		RendezvousEmitScheduledPulses( data, Rendezvous_StationToTraveler,
+									   data->stationWorldline, data->stationCount, cadence,
+									   data->schedule.params.emitStationPulses,
+									   &data->nextStationPulseIndex, &data->stationPulseSeq );
+		RendezvousEmitScheduledPulses( data, Rendezvous_TravelerToStation,
+									   data->travelerWorldline, data->travelerCount, cadence,
+									   data->schedule.params.emitTravelerPulses,
+									   &data->nextTravelerPulseIndex, &data->travelerPulseSeq );
 	}
 
 	RendezvousResolvePendingPulses( data );

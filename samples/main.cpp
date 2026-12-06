@@ -28,6 +28,9 @@
 #include <GL/gl.h>
 #endif
 
+#include <errno.h>
+#include <memory>
+#include <new>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -56,66 +59,79 @@ static int s_sampleOverride = -1;
 static int s_exitCode = 0;
 static const char* s_captureDir = nullptr;
 static const char* s_sampleName = nullptr;
-static int s_captureFrame = 0;
 static int s_windowWidth = 1920;
 static int s_windowHeight = 1080;
 
-// Write the composited framebuffer as a top-down PPM for offscreen encoding.
-static void CaptureFrame()
-{
-	if ( s_captureDir == nullptr )
-	{
-		return;
-	}
-
 #if defined( SOKOL_GLCORE )
-	const int width = sapp_width();
-	const int height = sapp_height();
-	if ( width <= 0 || height <= 0 )
+// Write the composited framebuffer as a top-down PPM for offscreen encoding.
+static bool CaptureFrame( int width, int height )
+{
+	if ( width <= 0 || height <= 0 || (size_t)width > SIZE_MAX / 4 / (size_t)height )
 	{
-		return;
+		fprintf( stderr, "samples: invalid framebuffer size %dx%d for capture\n", width, height );
+		return false;
 	}
 
-	unsigned char* pixels = (unsigned char*)malloc( (size_t)width * (size_t)height * 4 );
-	unsigned char* row = (unsigned char*)malloc( (size_t)width * 3 );
-	if ( pixels == nullptr || row == nullptr )
+	const size_t rgbaStride = (size_t)width * 4;
+	const size_t rgbStride = (size_t)width * 3;
+	const size_t pathSize = strlen( s_captureDir ) + sizeof( "/frame_2147483647.ppm" );
+	std::unique_ptr<unsigned char[]> pixels( new ( std::nothrow ) unsigned char[rgbaStride * (size_t)height] );
+	std::unique_ptr<unsigned char[]> row( new ( std::nothrow ) unsigned char[rgbStride] );
+	std::unique_ptr<char[]> path( new ( std::nothrow ) char[pathSize] );
+	if ( pixels == nullptr || row == nullptr || path == nullptr )
 	{
-		free( pixels );
-		free( row );
-		return;
+		fprintf( stderr, "samples: could not allocate capture buffers for frame %d (%dx%d)\n", s_frame, width, height );
+		return false;
+	}
+
+	int pathLength = snprintf( path.get(), pathSize, "%s/frame_%05d.ppm", s_captureDir, s_frame );
+	if ( pathLength < 0 || (size_t)pathLength >= pathSize )
+	{
+		fprintf( stderr, "samples: could not format capture path for frame %d in '%s'\n", s_frame, s_captureDir );
+		return false;
 	}
 
 	glPixelStorei( GL_PACK_ALIGNMENT, 1 );
-	glReadPixels( 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels );
-
-	char path[1024];
-	snprintf( path, sizeof( path ), "%s/frame_%05d.ppm", s_captureDir, s_captureFrame );
-	FILE* file = fopen( path, "wb" );
-	if ( file != nullptr )
+	glReadPixels( 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.get() );
+	const GLenum error = glGetError();
+	if ( error != GL_NO_ERROR )
 	{
-		fprintf( file, "P6\n%d %d\n255\n", width, height );
-		for ( int y = height - 1; y >= 0; --y )
-		{
-			const unsigned char* src = pixels + (size_t)y * (size_t)width * 4;
-			for ( int x = 0; x < width; ++x )
-			{
-				row[3 * x + 0] = src[4 * x + 0];
-				row[3 * x + 1] = src[4 * x + 1];
-				row[3 * x + 2] = src[4 * x + 2];
-			}
-			fwrite( row, 1, (size_t)width * 3, file );
-		}
-		fclose( file );
+		fprintf( stderr, "samples: could not read framebuffer for '%s' (OpenGL error 0x%04x)\n", path.get(), error );
+		return false;
 	}
 
-	free( row );
-	free( pixels );
-	++s_captureFrame;
-#else
-	fprintf( stderr, "samples: --capture-dir requires the OpenGL backend\n" );
-	s_captureDir = nullptr;
-#endif
+	FILE* file = fopen( path.get(), "wb" );
+	if ( file == nullptr )
+	{
+		fprintf( stderr, "samples: could not open capture '%s': %s\n", path.get(), strerror( errno ) );
+		return false;
+	}
+
+	bool success = fprintf( file, "P6\n%d %d\n255\n", width, height ) >= 0;
+	for ( int y = height - 1; success && y >= 0; --y )
+	{
+		const unsigned char* src = pixels.get() + (size_t)y * rgbaStride;
+		for ( size_t x = 0; x < (size_t)width; ++x )
+		{
+			row[3 * x + 0] = src[4 * x + 0];
+			row[3 * x + 1] = src[4 * x + 1];
+			row[3 * x + 2] = src[4 * x + 2];
+		}
+		success = fwrite( row.get(), 1, rgbStride, file ) == rgbStride;
+	}
+
+	if ( !success )
+	{
+		fprintf( stderr, "samples: could not write capture '%s': %s\n", path.get(), strerror( errno ) );
+	}
+	if ( fclose( file ) != 0 )
+	{
+		fprintf( stderr, "samples: could not close capture '%s': %s\n", path.get(), strerror( errno ) );
+		return false;
+	}
+	return success;
 }
+#endif
 
 static int CompareSamples( const void* a, const void* b )
 {
@@ -148,6 +164,18 @@ static void SortSamples()
 			}
 		}
 	}
+}
+
+static int FindSampleByName( const char* name )
+{
+	for ( int i = 0; i < g_sampleCount; ++i )
+	{
+		if ( strstr( g_sampleEntries[i].Name, name ) != nullptr )
+		{
+			return i;
+		}
+	}
+	return -1;
 }
 
 // Single host UI callback fired from inside StartUIFrame: menu bar, panels, and
@@ -185,8 +213,6 @@ static void OnInit( void )
 	s_context.windowWidth = sapp_width();
 	s_context.windowHeight = sapp_height();
 
-	SortSamples();
-
 	// A first run with no settings opens straight into the replay viewer.
 	int index = s_context.sampleIndex;
 	if ( s_context.newUser && g_replayIndex >= 0 )
@@ -194,23 +220,10 @@ static void OnInit( void )
 		index = g_replayIndex;
 	}
 
-	// --sample N selects a registered sample by sorted index, overriding the
-	// persisted one. Lets a headless --frames run target a specific sample.
+	// An explicit sample selection overrides the persisted one.
 	if ( s_sampleOverride >= 0 && s_sampleOverride < g_sampleCount )
 	{
 		index = s_sampleOverride;
-	}
-
-	if ( s_sampleName != nullptr )
-	{
-		for ( int i = 0; i < g_sampleCount; ++i )
-		{
-			if ( strstr( g_sampleEntries[i].Name, s_sampleName ) != nullptr )
-			{
-				index = i;
-				break;
-			}
-		}
 	}
 
 	fprintf( stderr, "samples: selected '%s' (%d)\n", g_sampleEntries[index].Name, index );
@@ -541,7 +554,15 @@ static void OnFrame( void )
 	StartUIFrame( dt );
 
 	RenderUI( &sc );
-	CaptureFrame();
+#if defined( SOKOL_GLCORE )
+	if ( s_captureDir != nullptr && !CaptureFrame( W, H ) )
+	{
+		sg_commit();
+		s_exitCode = 1;
+		sapp_quit();
+		return;
+	}
+#endif
 	sg_commit();
 	++s_frame;
 
@@ -577,7 +598,10 @@ static void OnCleanup( void )
 
 	// Return instead of exit so sokol frees its own window and context. main
 	// dumps CRT leaks once sapp_run returns, past that teardown.
-	s_exitCode = errors == 0 ? 0 : 1;
+	if ( errors != 0 )
+	{
+		s_exitCode = 1;
+	}
 }
 
 static void OnAppLog( const char* tag, uint32_t logLevel, uint32_t logItemId, const char* message, uint32_t lineNumber,
@@ -611,8 +635,14 @@ static sapp_desc BuildAppDesc( int argc, char** argv )
 		{
 			s_sampleOverride = atoi( argv[++i] );
 		}
-		else if ( strcmp( argv[i], "--sample-name" ) == 0 && i + 1 < argc )
+		else if ( strcmp( argv[i], "--sample-name" ) == 0 )
 		{
+			if ( i + 1 == argc || argv[i + 1][0] == '\0' )
+			{
+				fprintf( stderr, "samples: --sample-name requires a sample name\n" );
+				s_exitCode = 1;
+				break;
+			}
 			s_sampleName = argv[++i];
 		}
 		else if ( strcmp( argv[i], "--replay" ) == 0 && i + 1 < argc )
@@ -638,8 +668,14 @@ static sapp_desc BuildAppDesc( int argc, char** argv )
 			s_context.showUI = false;
 			s_context.showText = true;
 		}
-		else if ( strcmp( argv[i], "--capture-dir" ) == 0 && i + 1 < argc )
+		else if ( strcmp( argv[i], "--capture-dir" ) == 0 )
 		{
+			if ( i + 1 == argc || argv[i + 1][0] == '\0' )
+			{
+				fprintf( stderr, "samples: --capture-dir requires an output directory\n" );
+				s_exitCode = 1;
+				break;
+			}
 			s_captureDir = argv[++i];
 		}
 		else if ( strcmp( argv[i], "--width" ) == 0 && i + 1 < argc )
@@ -699,6 +735,30 @@ int main( int argc, char** argv )
 #endif
 
 	sapp_desc desc = BuildAppDesc( argc, argv );
+	if ( s_exitCode != 0 )
+	{
+		return s_exitCode;
+	}
+
+#if !defined( SOKOL_GLCORE )
+	if ( s_captureDir != nullptr )
+	{
+		fprintf( stderr, "samples: --capture-dir requires the OpenGL backend\n" );
+		return 1;
+	}
+#endif
+
+	SortSamples();
+	if ( s_sampleName != nullptr )
+	{
+		s_sampleOverride = FindSampleByName( s_sampleName );
+		if ( s_sampleOverride < 0 )
+		{
+			fprintf( stderr, "samples: no sample matches --sample-name '%s'\n", s_sampleName );
+			return 1;
+		}
+	}
+
 	sapp_run( &desc );
 
 	return s_exitCode;

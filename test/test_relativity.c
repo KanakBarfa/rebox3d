@@ -1056,6 +1056,60 @@ static int RendezvousRadioDopplerTest( void )
 	return 0;
 }
 
+/// A transmitter resumes on its original proper-time cadence, skipping muted ticks.
+static int RendezvousPulseResumeTest( void )
+{
+	RendezvousParams params = RendezvousDefaultParams();
+	params.pulseProperInterval = 0.25;
+	r3WorldDef def = r3DefaultWorldDef();
+	r3WorldId world = r3CreateWorld( &def );
+	RendezvousData data = CreateRendezvous( world, &params );
+
+	const float dt = 1.0f / 64.0f;
+	for ( int i = 0; i < 64; ++i )
+	{
+		StepRendezvous( world, &data, dt, 1 );
+	}
+	int countBeforeMute = data.pulseCount;
+	ENSURE( countBeforeMute == 8 );
+
+	data.schedule.params.emitStationPulses = false;
+	data.schedule.params.emitTravelerPulses = false;
+	for ( int i = 0; i < 128; ++i )
+	{
+		StepRendezvous( world, &data, dt, 1 );
+	}
+	ENSURE( data.pulseCount == countBeforeMute );
+
+	double resumeTime = data.labTime;
+	double resumeClocks[] = { RendezvousClock( &data, data.stationId ),
+							  RendezvousClock( &data, data.travelerId ) };
+	data.schedule.params.emitStationPulses = true;
+	data.schedule.params.emitTravelerPulses = true;
+	for ( int i = 0; i < 64; ++i )
+	{
+		StepRendezvous( world, &data, dt, 1 );
+	}
+
+	int resumed[2] = { 0, 0 };
+	for ( int i = countBeforeMute; i < data.pulseCount; ++i )
+	{
+		const RendezvousPulse* pulse = &data.pulses[i];
+		int dir = pulse->direction;
+		double firstTick = floor( resumeClocks[dir] / params.pulseProperInterval ) + 1.0;
+		double expectedTau = ( firstTick + resumed[dir] ) * params.pulseProperInterval;
+		ENSURE( pulse->emitLabTime > resumeTime );
+		ENSURE( fabs( pulse->emitProperTime - expectedTau ) < 1e-10 );
+		resumed[dir] += 1;
+	}
+	ENSURE( resumed[Rendezvous_StationToTraveler] == 4 );
+	ENSURE( resumed[Rendezvous_TravelerToStation] >= 2 );
+
+	DestroyRendezvous( &data );
+	r3DestroyWorld( world );
+	return 0;
+}
+
 /// Stage 2: The comparison mode keeps lab clocks, receives pulses, and skips contraction.
 static int RendezvousClassicalModeTest( void )
 {
@@ -1124,6 +1178,7 @@ int RelativityTest( void )
 	RUN_SUBTEST( ConstraintVelocitySyncTest );
 	RUN_SUBTEST( RendezvousClockConvergenceTest );
 	RUN_SUBTEST( RendezvousRadioDopplerTest );
+	RUN_SUBTEST( RendezvousPulseResumeTest );
 	RUN_SUBTEST( RendezvousClassicalModeTest );
 
 	return 0;
