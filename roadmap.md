@@ -1,0 +1,108 @@
+# ReBox3d roadmap
+
+ReBox3d is a 3D physics engine with a Box3D-style C API. The release goal is special relativity (SR) by default in one inertial lab frame, with classical mode retained for compatibility and regression testing. The current public default is classical. Use `r3_relativitySpecial` to opt into relativistic translation.
+
+## Current status
+
+| Area | Evidence | Remaining work |
+| --- | --- | --- |
+| Stage 0 · Classical fork | The C17 fork preserves MIT attribution and ships `compat_box3d.h`. The local Box3D reference and ReBox3d produce the same classical determinism hash and sleep tick. | Make the comparison reproducible from a fresh checkout. |
+| Stage 1 · SR translation | Complete. Analytic free flight and constant-force convergence, high-gamma state, body lifecycle, and the classical limit pass the validation suite. The simulation guide documents the opt-in API. | Contracted spheres and elastic impacts in Stage 3. |
+| Stage 2 · Clock and radio rendezvous | Complete. The shared rendezvous driver (`rendezvous.h`), analytic clock/convergence and null-ray Doppler tests, and the runnable `Clock & Radio Rendezvous` sample pass in standard and double-precision builds. | Contracted spheres and elastic impacts in Stage 3. |
+| Geometry and constraints | `r3Body_GetAffineTransform` exposes the contracted lab-time shape for rendering or custom queries. | The broad phase, built-in queries, contacts, continuous collision detection (CCD), and joints still use the classical paths. |
+| Energy and replay | Body getters expose translational energy. The classical recording path and tests exist. | Model where dissipated energy goes and preserve SR configuration and state through replay and checkpoints. |
+
+Keep the local `box3d/` reference untouched. Record the upstream revision and build settings for comparisons. Commit each roadmap stage when its exit criteria pass. Keep the remaining criteria visible for stages still in progress.
+
+## Stage 0 · Classical baseline
+
+The fork, renamed API, and compatibility header are in place. Keep the classical suite, samples, and benchmarks in the regression loop. Record the local upstream revision and build flags and make the shared determinism comparison runnable from a clean checkout.
+
+## Stage 1 · Translational dynamics and clocks
+
+A world advances in lab time. Massive dynamic bodies carry spatial momentum `p` and derive energy and velocity from the mass shell:
+
+```text
+E/c = sqrt(|p|² + (m c)²)
+v = p c² / E
+dτ = dt / γ
+```
+
+The force and impulse APIs use lab-frame three-force and changes in lab three-momentum. Uniform gravity applies `F = m g` with the configured gravity scale. Momentum damping uses the lab frame. Kinematic bodies follow prescribed translation subject to the same speed limits. Enabled static and sleeping bodies accumulate lab time. Disabling a body pauses its clock.
+
+The rest shape is projected onto the equal-lab-time slice. Its linear transform is `C(v) R(q)`, where `C(v) = I - (1 - 1/γ) n nᵀ` and `n` is the direction of translation. Current rotation uses the inherited solver. The classical constraint solver consumes a float velocity projection. Its velocity edits can be reflected in body state, with collision physics scheduled separately.
+
+**Verified exit criteria**
+
+- Free flight, proper time, and constant-force hyperbolic motion agree with analytic predictions across multiple masses, directions, and time steps. Across three constant-force cases, every fourfold reduction in substep size took position and clock errors below 35 percent of the previous level.
+- Scaled and physical values of `c` pass finite momentum and energy, positive proper-time increments, and subluminal speed checks at gamma near 24,000. Requests at and above `c` and the `maxGamma = 1` case pass.
+- Mass and type changes, prescribed target transforms, automatic and manual sleep, wake, and disable and enable pass. The low-speed test agrees with classical motion. The full suite passes with standard and double-precision world positions.
+- The public guide documents units, center-of-mass clocks, float velocity and momentum output, and the scope of the affine transform. SR remains opt-in. [Simulation guide](docs/simulation.md)
+
+## Stage 2 · Clock and radio rendezvous
+
+Build an end-to-end SR scenario before extending the collision system. Use a lab station and an outbound and returning traveler with an analytic turnaround or an explicitly defined acceleration profile. Solve radio reception as the intersection of a null ray and a receiver worldline. An analytic test can drive the sample implementation.
+
+**Verified exit criteria**
+
+- Launch, apogee hold, reunion, and post-reunion stationary intervals match analytic station and traveler clock predictions, and halving step size from `0.25 s` to `0.03125 s` reduces reunion clock and max position discretization errors below 30 percent at each step (including `r3Body_SetTargetTransform`).
+- Bidirectional null-ray intersections (`Station -> Traveler` and `Traveler -> Station`) match analytic light travel times and reception timestamps within `2e-4 s`, and consecutive pulses in stationary, receding cruise, and approaching cruise legs reproduce the exact relativistic Doppler ratios.
+- `Relativity : Clock & Radio Rendezvous` in `samples/sample_relativity.cpp` exercises the static station and prescribed-motion traveler in 3D with live lab time, proper times, expanding wavefronts, send/receive event log, and spacetime diagram.
+
+## Stage 3 · Contracted spheres and elastic impacts
+
+Start with two smooth, non-spinning spheres and a scalar solver. Build the elastic solution in the center-of-momentum frame and transform the incoming and outgoing four-momenta into the lab. First validate one-dimensional impacts, then off-axis collisions. For the boosted tests, construct initial positions from trajectories evaluated at a common lab time for each run.
+
+Implement contracted sphere support and AABBs, then a swept sphere time-of-impact path. Use the resulting contact geometry and elastic oracle to validate the actual impulse solver with scaled `c`. Define the impact normal and response frame from the model and derive the effective mass from the change in relative motion. Establish the scalar behavior before reusing the wide solver.
+
+**Exit criteria**
+
+- Equal-mass and unequal-mass head-on impacts match their center-of-momentum solution. Boosted runs match the transformed outgoing states and conserve total four-momentum within stated tolerances.
+- Contracted sphere bounds and contact distances agree with analytic aligned and transverse cases. Include the classical limit, grazing hits, and nearby misses.
+- Swept sphere tests advance to impact at high speeds, including `0.99c`, when the bodies would pass through each other in a discrete step. Measure convergence with step size and report limits of the equal-time shape model.
+
+## Stage 4 · Inelastic impacts and energy accounting
+
+Choose a model for where the lost translational energy goes. For isolated dissipative contacts, store heat as internal energy and include it in the affected bodies' invariant masses. Specify how heat is divided and how the resulting rest mass and inertia enter later steps. Audit external work and energy removed by damping and caps separately.
+
+**Exit criteria**
+
+- A fully inelastic head-on reference case reproduces the closed system's predicted center-of-momentum velocity and invariant mass. A partially elastic case accounts for the lost translational energy.
+- For the supported dissipative scenarios, the total four-momentum audit includes the change in internal energy and passes in the center-of-momentum frame and at least one boosted lab frame.
+- Document the supported material response and which external work or unsupported interactions fall outside each audit.
+
+## Stage 5 · Shapes, queries, and contact coverage
+
+Extend the validated sphere path to capsules, hulls, and runtime compounds. Reuse convex support tests and lab-time affine maps for distance, casts, manifolds, and conservative advancement. Add interaction with lab-static meshes and height fields. Make collision recycling sensitive to contraction changes. Port sensors, mover queries, hit events, and robust multi-contact behavior.
+
+**Exit criteria**
+
+- Analytic shape-pair and query cases cover support, ray and shape casts, overlaps, manifold normals, and CCD. Test at rest, at moderate gamma, and near the supported speed ceiling.
+- Resting contacts, restitution, and warm starting are stable under the documented model. Friction and rotational contact response ship with their corresponding Stage 6 validation.
+- Energy and momentum audits apply to the isolated interactions supported by the model. Classical regression scenes remain reproducible.
+
+## Stage 6 · Spin, friction, and joints
+
+Specify rest-frame spin, local frames, and the equal-time geometry approximation for rotating bodies. Implement tetrad and Fermi–Walker transport, torque-free rotation, and spin-aware contact-point velocities. Define friction in the contact frame and connect its dissipation to Stage 4. Port joints progressively using representative distance, revolute, and motor constraints before the rest of the Box3D surface.
+
+**Exit criteria**
+
+- Thomas precession and torque-free spin match analytic or independently integrated references. Contact friction exercises tangential impulses and the internal-energy audit.
+- Joint anchors, limits, springs, and motors use their documented frames and respect the supported speed bounds. Accelerating distance and weld scenarios make the rigid-body approximation measurable.
+- Verify scalar behavior before enabling wide paths and validate remaining joint types against the compatibility checklist.
+
+## Stage 7 · SR release and default transition
+
+Finish versioned recording and replay for the SR world configuration, canonical state, clocks, and internal energy. Add state hashes that include SR fields, exercise checkpoints, and run determinism across worker counts. Benchmark scalar and wide paths, document feature and precision limits, and finish migration guidance and representative samples.
+
+Complete the Box3D feature parity checklist for supported bodies, shapes, compounds, joints, queries, events, replay, and multithreading. Specify SR semantics wherever a compatible API name has different units or frame conventions.
+
+Switch the public default to SR only after the supported collision, joint, query, and replay paths have met their exit criteria. Keep an explicit classical option and run the Box3D compatibility suite in that mode. Tag the release after documentation, samples, and performance checks pass.
+
+## After the SR release
+
+- **Stage 8 · Rindler.** Add an accelerated coordinate chart in flat spacetime. Validate observer proper time, radar timing, redshift, and horizon behavior.
+- **Stage 9 · Fixed-background GR.** Add metric and local-frame interfaces and integrate massive and null geodesics in Schwarzschild and Kerr backgrounds. Validate redshift, bending, travel-time delay, horizon behavior, and Kerr frame dragging against reference trajectories.
+- **Stage 10 · Interacting-body GR.** Treat interacting matter and spacetime as a research project. Scope it after fixed-background local-frame mechanics has been validated.
+
+The SR model uses quasi-rigid rest shapes and a discrete lab-time step. Rotating and accelerating bodies need an explicit modeling approximation, and a solver comparison across inertial frames needs a convergence tolerance. Uniform-force gravity, Rindler coordinates, and spacetime curvature are separate models. Causal radio and later optical effects require light propagation in addition to the rigid-body solver.

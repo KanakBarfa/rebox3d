@@ -1,0 +1,52 @@
+# Build artifacts
+build/
+build*/
+bin/
+lib/
+out/
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.exe
+*.out
+
+# CMake artifacts
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+CTestTestfile.cmake
+_deps/
+.fetchcontent-cache/
+CMakeUserPresets.json
+
+# Recordings and dumps
+*.b3rec
+*.r3rec
+*.core
+core
+.cap
+
+# Reference repository
+box3d/
+
+# IDE and tooling
+.cache/
+.clangd/
+.vscode/
+.vs/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+.tmp/
+imgui.ini
+settings.ini
+
+# Archives
+*.zip

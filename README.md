@@ -1,0 +1,168 @@
+# ReBox3d
+
+ReBox3d is a 3D physics engine for games, forked from [Box3D](https://github.com/erincatto/box3d).
+
+The engine starts from the classical Box3D baseline and adds opt-in special-relativistic mechanics incrementally. Stage 2, covering proper-time clocks, null-ray radio signals, and a clock/radio rendezvous sample, is complete. See [roadmap.md](roadmap.md) for the staged plan and current scope.
+
+## Features
+
+### Collision
+
+- Continuous collision detection
+- Contact events
+- Convex hulls, capsules, spheres, triangle meshes, and height fields
+- Multiple shapes per body
+- Collision filtering
+- Ray casts, shape casts, and overlap queries
+- Sensor system
+- Character mover
+
+### Physics
+
+- Robust _Soft Step_ rigid body solver
+- Continuous physics for fast translations and rotations
+- Island based sleep
+- Revolute, prismatic, distance, motor, weld, and wheel joints
+- Joint limits, motors, springs, and friction
+- Joint and contact forces
+- Body movement events and sleep notification
+
+### Relativity
+
+Special relativity is opt-in and under active development.
+
+- Lab-frame four-momentum integration with a speed-of-light limit
+- Proper-time clocks and Lorentz-contracted rest-shape rendering
+- Null-ray pulse propagation with relativistic Doppler
+- Clock and radio rendezvous sample
+
+Collisions, joints, and queries still use the classical solver paths until the
+roadmap reaches their stages.
+
+### System
+
+- Data-oriented design
+- Written in portable C17
+- Extensive multithreading and SIMD
+- Optimized for large piles of bodies
+- Cross platform determinism
+- Recording and replay
+
+### Samples
+
+- Uses sokol to run with D3D11 on Windows, Metal on macOS, and OpenGL 4.5 on Linux.
+- Graphical user interface with imgui.
+- Many samples to demonstrate features and performance.
+
+## Building all platforms
+
+- Install [CMake](https://cmake.org/)
+- Install [git](https://git-scm.com/)
+- Ensure these run from the command line
+
+## Building with CMake presets (recommended)
+
+This uses the presets in `CMakePresets.json`.
+
+- Windows: `cmake --preset windows` then `cmake --build --preset windows-release`
+- Linux: `cmake --preset linux-release` then `cmake --build --preset linux-release`
+- macOS: `cmake --preset macos` then `cmake --build --preset macos-release`
+- Windows MinGW: `cmake --preset mingw-release` then `cmake --build --preset mingw-release`
+
+Run the samples app (must be in the ReBox3d directory).
+
+- Windows: `.\build\bin\Release\samples.exe`
+- Linux: `./build/bin/samples`
+- macOS: `./build/bin/Release/samples`
+
+## Building for Visual Studio
+
+- Install [Visual Studio](https://visualstudio.microsoft.com/)
+- Run `build_vs2026.bat`
+- Open and build `build/rebox3d.slnx`
+
+## Building for Linux
+
+- Run `build.sh` from a bash shell
+- Results are in the build sub-folder
+
+## Building for Xcode
+
+- mkdir build
+- cd build
+- cmake -G Xcode ..
+- Open `rebox3d.xcodeproj`
+- Select the samples scheme
+- Build and run the samples
+
+## Building for Web
+
+- [Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html)
+- `emcmake cmake -B build -DRBOX3D_SAMPLES=OFF`
+- `cmake --build build`
+
+ReBox3d uses SSE2 with WebAssembly. Define `RBOX3D_DISABLE_SIMD` to disable SSE2.
+
+## Building and installing
+
+- mkdir build
+- cd build
+- cmake ..
+- cmake --build . --config Release
+- cmake --install . (might need sudo)
+
+## Using ReBox3d in your project
+
+The core library has no dependencies beyond the C runtime (and `libm` on Unix). Linking it
+gives you the `rebox3d::rebox3d` target.
+
+For a vendored copy or git submodule, point `add_subdirectory` at it:
+
+```cmake
+add_subdirectory(extern/rebox3d)
+
+target_link_libraries(my_app PRIVATE rebox3d::rebox3d)
+```
+
+To use a copy installed with `cmake --install`, find the package:
+
+```cmake
+find_package(rebox3d 0.1 REQUIRED)
+
+target_link_libraries(my_app PRIVATE rebox3d::rebox3d)
+```
+
+See [`docs/hello.md`](docs/hello.md) for a minimal first program.
+
+## Compatibility
+
+The ReBox3d library and samples build and run on Windows, Linux, and Mac.
+
+You will need a compiler that supports C17 to build the ReBox3d library.
+
+You will need a compiler that supports C++20 to build the samples.
+
+ReBox3d uses SSE2, AVX2, and Neon (AArch64) SIMD math to improve performance. This can be disabled by
+defining `RBOX3D_DISABLE_SIMD`. SSE2 is automatically used as a fallback when the CPU doesn't support
+AVX2.
+
+## Documentation
+
+The user manual lives in [`docs/`](docs/) and is built with Doxygen. Enable the `RBOX3D_DOCS` CMake option and build the `doc` target.
+
+## Contributing
+
+File issues and changes in the [project repository](https://github.com/KanakBarfa/rebox3d). Upstream Box3D is at [erincatto/box3d](https://github.com/erincatto/box3d).
+
+## License
+
+ReBox3d is a fork of Box3D by Erin Catto and uses the [MIT license](https://en.wikipedia.org/wiki/MIT_License).
+
+## Sponsorship
+
+Support upstream Box3D development through [GitHub Sponsors](https://github.com/sponsors/erincatto).
+
+## LLM Usage
+
+This fork is developed with LLM assistance, including implementation, tests, samples, and
+documentation. All changes are reviewed and owned by the maintainer.
