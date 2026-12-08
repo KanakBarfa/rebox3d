@@ -2,7 +2,7 @@
 
 ReBox3d is a 3D physics engine for games, forked from [Box3D](https://github.com/erincatto/box3d).
 
-The engine starts from the classical Box3D baseline and adds opt-in special-relativistic mechanics incrementally. Stage 2, covering proper-time clocks, null-ray radio signals, and a clock/radio rendezvous sample, is complete. See [roadmap.md](roadmap.md) for the staged plan and current scope.
+The engine starts from the classical Box3D baseline and adds opt-in special-relativistic mechanics incrementally. Stage 3 adds swept elastic impacts for smooth spheres alongside proper-time clocks, null-ray radio signals, and the clock and radio rendezvous sample. See the [roadmap](roadmap.md) for the current scope.
 
 ## Features
 

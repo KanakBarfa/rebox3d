@@ -17,6 +17,7 @@ typedef struct r3SphereDrift
 	const r3Shape* shape;
 	r3RelativisticSphereMotion motion;
 	r3Vec3d displacement;
+	r3Vec3d positionRoundoff;
 	double inverseGamma;
 } r3SphereDrift;
 

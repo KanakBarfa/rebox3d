@@ -9,6 +9,13 @@
 #include "solver.h"
 #include "solver_set.h"
 
+static bool r3SphereCenterMatchesMassCenter( float center, float massCenter )
+{
+	// Computing mass from one shape still multiplies its center by the mass
+	// and divides by the total mass using a rounded reciprocal.
+	return fabs( (double)massCenter - center ) <= 2.0 * FLT_EPSILON * fabs( (double)center );
+}
+
 static bool r3IsRelativisticSphereBody( const r3Body* body, const r3BodySim* sim,
 										const r3Shape* shape )
 {
@@ -17,9 +24,9 @@ static bool r3IsRelativisticSphereBody( const r3Body* body, const r3BodySim* sim
 		   body->setIndex >= r3_awakeSet && body->shapeCount == 1 && body->mass > 0.0f &&
 		   body->jointCount == 0 &&
 		   ( body->flags & ( r3_lockLinearX | r3_lockLinearY | r3_lockLinearZ ) ) == 0 &&
-		   sim->localCenter.x == shape->sphere.center.x &&
-		   sim->localCenter.y == shape->sphere.center.y &&
-		   sim->localCenter.z == shape->sphere.center.z;
+		   r3SphereCenterMatchesMassCenter( shape->sphere.center.x, sim->localCenter.x ) &&
+		   r3SphereCenterMatchesMassCenter( shape->sphere.center.y, sim->localCenter.y ) &&
+		   r3SphereCenterMatchesMassCenter( shape->sphere.center.z, sim->localCenter.z );
 }
 
 bool r3UsesRelativisticSphereImpact( r3World* world, const r3Shape* a, const r3BodySim* simA,
@@ -86,14 +93,48 @@ static void r3UpdateSphereMotion( const r3World* world, const r3Body* body, cons
 													 world->contractShapes ? inverseGamma : 1.0 );
 }
 
-static bool r3IsSphereImpactCandidate( r3RelativisticSphereSweep sweep, bool continuous )
+static r3Vec3d r3SpherePositionRoundoff( r3Pos center, r3Vec3d displacement )
 {
+#if defined( RBOX3D_DOUBLE_PRECISION )
+	const double positionEpsilon = DBL_EPSILON;
+#else
+	const double positionEpsilon = FLT_EPSILON;
+#endif
+	// The world center and the accumulated float substep displacement have
+	// separate storage precision. Bound their rounding errors componentwise.
+	return (r3Vec3d){
+		0.5 * ( positionEpsilon * fabs( center.x ) + FLT_EPSILON * fabs( displacement.x ) ),
+		0.5 * ( positionEpsilon * fabs( center.y ) + FLT_EPSILON * fabs( displacement.y ) ),
+		0.5 * ( positionEpsilon * fabs( center.z ) + FLT_EPSILON * fabs( displacement.z ) ),
+	};
+}
+
+static bool r3IsSphereImpactCandidate( r3RelativisticSphereSweep sweep, bool continuous,
+									   const r3SphereDrift* a, const r3SphereDrift* b )
+{
+	if ( !sweep.hit || sweep.grazing )
+	{
+		return false;
+	}
+	if ( !continuous || sweep.time > 0.0 || sweep.initialScaleSquared >= 1.0 - 16.0 * FLT_EPSILON )
+	{
+		return true;
+	}
+
 	// A swept event represents entry through the current contracted surface. The
-	// outgoing surface can instantly expand over the other body. An existing overlap
-	// from this expansion has no new entry. Allow small errors from stored positions.
-	return sweep.hit && !sweep.grazing &&
-		   ( !continuous || sweep.time > 0.0 ||
-			 sweep.initialScaleSquared >= 1.0 - 16.0 * FLT_EPSILON );
+	// outgoing surface can instantly expand over the other body. Only admit
+	// an existing overlap when it is within the precision of the stored positions.
+	r3Vec3d n = sweep.normal;
+	r3Vec3d absoluteNormal = { fabs( n.x ), fabs( n.y ), fabs( n.z ) };
+	double roundoff =
+		r3Dot3d( absoluteNormal, r3Add3d( a->positionRoundoff, b->positionRoundoff ) );
+	r3Vec3d supportA = r3RelativisticSphereSupport( a->motion.sphere, n );
+	r3Vec3d supportB = r3RelativisticSphereSupport( b->motion.sphere, n );
+	double width = r3Dot3d( n, r3Add3d( supportA, supportB ) );
+	// The Perram–Wertheim scale shrinks both support distances by the same factor.
+	double penetration =
+		( 1.0 - sweep.initialScaleSquared ) * width / ( 1.0 + sqrt( sweep.initialScaleSquared ) );
+	return width > 0.0 && penetration <= roundoff;
 }
 
 void r3WakeRelativisticSphereTargets( r3World* world, float timeStep )
@@ -119,6 +160,7 @@ void r3WakeRelativisticSphereTargets( r3World* world, float timeStep )
 		r3SphereDrift a = { .shape = shape };
 		r3UpdateSphereMotion( world, body, sim, &a );
 		r3Pos start = sim->center;
+		a.positionRoundoff = r3SpherePositionRoundoff( start, a.displacement );
 		for ( int j = 0; j < world->bodies.count; ++j )
 		{
 			r3Body* target = world->bodies.data + j;
@@ -137,13 +179,14 @@ void r3WakeRelativisticSphereTargets( r3World* world, float timeStep )
 
 			r3SphereDrift b = { .shape = targetShape };
 			r3UpdateSphereMotion( world, target, targetSim, &b );
+			b.positionRoundoff = r3SpherePositionRoundoff( targetSim->center, b.displacement );
 			b.motion.center = (r3Vec3d){ (double)targetSim->center.x - (double)start.x,
 										 (double)targetSim->center.y - (double)start.y,
 										 (double)targetSim->center.z - (double)start.z };
 			double horizon = world->enableContinuous ? timeStep : 0.0;
 			r3RelativisticSphereSweep sweep =
 				r3ComputeRelativisticSphereSweep( a.motion, b.motion, horizon );
-			if ( r3IsSphereImpactCandidate( sweep, world->enableContinuous ) &&
+			if ( r3IsSphereImpactCandidate( sweep, world->enableContinuous, &a, &b ) &&
 				 r3Dot3d( a.motion.velocity, sweep.normal ) > 0.0 &&
 				 r3UsesRelativisticSphereImpact(
 					 world, shape, world->solverSets.data[r3_awakeSet].bodySims.data + i,
@@ -205,6 +248,8 @@ void r3IntegrateRelativisticSphereDrift( r3StepContext* context )
 				r3SyncRelativisticSolverVelocity( world, body, sim, context->states + i );
 				drifts[i].shape = shape;
 				drifts[i].displacement = r3ToVec3d( context->states[i].deltaPosition );
+				drifts[i].positionRoundoff =
+					r3SpherePositionRoundoff( sim->center, drifts[i].displacement );
 				r3UpdateSphereMotion( world, body, sim, drifts + i );
 			}
 		}
@@ -244,7 +289,7 @@ void r3IntegrateRelativisticSphereDrift( r3StepContext* context )
 										  r3Sub3d( b->displacement, a->displacement ) );
 				r3RelativisticSphereSweep sweep =
 					r3ComputeRelativisticSphereSweep( a->motion, motionB, earliest );
-				if ( !r3IsSphereImpactCandidate( sweep, world->enableContinuous ) ||
+				if ( !r3IsSphereImpactCandidate( sweep, world->enableContinuous, a, b ) ||
 					 ( hitA != R3_NULL_INDEX && sweep.time >= earliest ) ||
 					 !r3UsesRelativisticSphereImpact( world, a->shape, simA, b->shape, simB ) )
 				{

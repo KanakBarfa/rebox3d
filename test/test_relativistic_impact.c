@@ -399,6 +399,73 @@ static int SequentialSphereImpactTest( void )
 	return 0;
 }
 
+static int TranslatedStepBoundaryImpactTest( void )
+{
+	const double origins[] = { 0.0, 512.0 };
+	for ( int i = 0; i < ARRAY_COUNT( origins ); ++i )
+	{
+		// End the first step 1e-6 short of contact. At x = 512 the single-precision
+		// position rounds to a small overlap, but the next step must still bounce.
+		double x = origins[i];
+		r3WorldDef def = ImpactWorldDef();
+		def.enableSleep = true;
+		r3WorldId world = r3CreateWorld( &def );
+		r3BodyId a = MakeImpactBody( world, (r3Pos){ x, 0.0, 0.0 }, (r3Vec3){ 80.0f, 0.0f, 0.0f },
+									 1.0f, false, NULL );
+		r3BodyId b =
+			MakeImpactBody( world, (r3Pos){ x + 2.0, 0.0, 0.0 }, r3Vec3_zero, 1.0f, false, NULL );
+		r3Body_SetAwake( b, false );
+		r3World_Step( world, ( 2.0f - 0.800001f ) / 80.0f, 1 );
+		ENSURE( r3Body_GetLinearVelocity( a ).x == 80.0f );
+		ENSURE( !r3Body_IsAwake( b ) );
+
+		r3World_Step( world, 0.0625f, 1 );
+		ENSURE( r3Body_IsAwake( b ) );
+		ENSURE_SMALL( r3Body_GetSpeed( a ), 1e-10 );
+		ENSURE( r3Body_GetLinearVelocity( b ).x == 80.0f );
+		ENSURE_SMALL( r3Body_GetPosition( b ).x - x - 7.0, 1e-4 );
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
+static int OffsetSphereMassCenterTest( void )
+{
+	for ( int shiftMassCenter = 0; shiftMassCenter <= 1; ++shiftMassCenter )
+	{
+		r3WorldDef def = ImpactWorldDef();
+		r3WorldId world = r3CreateWorld( &def );
+		r3BodyDef bodyDef = r3DefaultBodyDef();
+		bodyDef.type = r3_dynamicBody;
+		r3ShapeDef shapeDef = r3DefaultShapeDef();
+		shapeDef.density = 1.67f;
+		shapeDef.baseMaterial.friction = 0.0f;
+		shapeDef.baseMaterial.restitution = 1.0f;
+		// These parameters reproduce a one-ULP difference in the automatic COM.
+		r3Sphere sphere = { .center = { 0.037f, 0.0f, 0.0f }, .radius = radius };
+		r3BodyId bodies[2];
+		for ( int i = 0; i < ARRAY_COUNT( bodies ); ++i )
+		{
+			bodyDef.position.x = i == 0 ? -5.0 : 5.0;
+			bodies[i] = r3CreateBody( world, &bodyDef );
+			r3CreateSphereShape( bodies[i], &shapeDef, &sphere );
+			if ( shiftMassCenter )
+			{
+				r3MassData mass = r3Body_GetMassData( bodies[i] );
+				mass.center.x += 0.01f;
+				r3Body_SetMassData( bodies[i], mass );
+			}
+			r3Body_SetLinearVelocity( bodies[i], (r3Vec3){ i == 0 ? 80.0f : -80.0f, 0.0f, 0.0f } );
+		}
+		r3World_Step( world, 0.125f, 1 );
+		float expectedA = shiftMassCenter ? 80.0f : -80.0f;
+		ENSURE( r3Body_GetLinearVelocity( bodies[0] ).x == expectedA );
+		ENSURE( r3Body_GetLinearVelocity( bodies[1] ).x == -expectedA );
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
 static int AcceleratedImpactConvergenceTest( void )
 {
 	const double speed = 25.0, force = 75.0, hitTime = 0.317;
@@ -465,6 +532,8 @@ int RelativisticImpactTest( void )
 	RUN_SUBTEST( CappedSphereImpactTest );
 	RUN_SUBTEST( SleepingImpactTargetTest );
 	RUN_SUBTEST( SequentialSphereImpactTest );
+	RUN_SUBTEST( TranslatedStepBoundaryImpactTest );
+	RUN_SUBTEST( OffsetSphereMassCenterTest );
 	RUN_SUBTEST( AcceleratedImpactConvergenceTest );
 	return 0;
 }

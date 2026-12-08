@@ -235,7 +235,8 @@ at an impulse. World speed caps can remove momentum and energy when the
 elastic solution exceeds an imposed limit.
 
 The supported scenarios are isolated, smooth, non-spinning impacts.
-Continuous collision resolves entry through the incoming surface. Deep
+Continuous collision resolves entry through the incoming surface. It also
+accepts an approaching overlap within the roundoff of stored positions. Deep
 overlaps can persist briefly if a sphere expands after an impulse, and the
 solver supplies no depenetration for these overlaps. Sleeping targets can be
 woken by a sweep of the incoming velocities at the start of the world step.
