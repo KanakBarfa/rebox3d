@@ -380,7 +380,7 @@ r3RelativisticSphereSweep r3ComputeRelativisticSphereSweep( r3RelativisticSphere
 															r3RelativisticSphereMotion b,
 															double maxTime )
 {
-	r3RelativisticSphereSweep result = { false, 0.0, { 0.0, 0.0, 0.0 } };
+	r3RelativisticSphereSweep result = { 0 };
 	if ( !( maxTime >= 0.0 ) )
 	{
 		return result;
@@ -389,11 +389,27 @@ r3RelativisticSphereSweep r3ComputeRelativisticSphereSweep( r3RelativisticSphere
 	const double tolerance = 64.0 * DBL_EPSILON;
 	r3Vec3d relativeDisplacement = r3Sub3d( b.center, a.center );
 	r3Vec3d relativeVelocity = r3Sub3d( b.velocity, a.velocity );
+	double speedSquared = r3Dot3d( relativeVelocity, relativeVelocity );
+	// Reject by the uncontracted bounding spheres before evaluating the contact metric.
+	double closestTime = speedSquared > 0.0
+							 ? -r3Dot3d( relativeDisplacement, relativeVelocity ) / speedSquared
+							 : 0.0;
+	closestTime = fmax( 0.0, fmin( maxTime, closestTime ) );
+	r3Vec3d closestDisplacement =
+		r3Add3d( relativeDisplacement, r3Scale3d( closestTime, relativeVelocity ) );
+	double boundingRadius = a.sphere.radius + b.sphere.radius;
+	if ( boundingRadius > 0.0 &&
+		 r3Length3d( closestDisplacement ) > boundingRadius * ( 1.0 + tolerance ) )
+	{
+		return result;
+	}
+
 	r3RelativisticSphereContact initial =
 		r3ComputeRelativisticSphereContact( a.sphere, b.sphere, relativeDisplacement );
 	if ( initial.scaleSquared <= 1.0 + tolerance )
 	{
 		result.hit = true;
+		result.initialScaleSquared = initial.scaleSquared;
 		result.normal = initial.normal;
 		return result;
 	}
@@ -406,7 +422,6 @@ r3RelativisticSphereSweep r3ComputeRelativisticSphereSweep( r3RelativisticSphere
 	{
 		// Zero-radius pairs only touch when the centers coincide. Treat a line that passes
 		// within rounding of the origin as contact and report the closest-approach time.
-		double speedSquared = r3Dot3d( relativeVelocity, relativeVelocity );
 		if ( speedSquared == 0.0 )
 		{
 			return result;
@@ -427,29 +442,6 @@ r3RelativisticSphereSweep r3ComputeRelativisticSphereSweep( r3RelativisticSphere
 		return result;
 	}
 
-	// Contracted spheres lie inside their bounding spheres. Reject sweeps whose closest
-	// center approach cannot bring those bounds together.
-	double speedSquared = r3Dot3d( relativeVelocity, relativeVelocity );
-	double closestTime = 0.0;
-	if ( speedSquared > 0.0 )
-	{
-		closestTime = -r3Dot3d( relativeDisplacement, relativeVelocity ) / speedSquared;
-		if ( closestTime < 0.0 )
-		{
-			closestTime = 0.0;
-		}
-		else if ( closestTime > maxTime )
-		{
-			closestTime = maxTime;
-		}
-	}
-	r3Vec3d closestDisplacement =
-		r3Add3d( relativeDisplacement, r3Scale3d( closestTime, relativeVelocity ) );
-	double boundingRadius = a.sphere.radius + b.sphere.radius;
-	if ( r3Length3d( closestDisplacement ) > boundingRadius * ( 1.0 + tolerance ) )
-	{
-		return result;
-	}
 	if ( speedSquared == 0.0 )
 	{
 		return result;
@@ -463,12 +455,103 @@ r3RelativisticSphereSweep r3ComputeRelativisticSphereSweep( r3RelativisticSphere
 		return result;
 	}
 
-	double entryTime = r3FindSphereSweepEntry( a, b, relativeDisplacement, relativeVelocity,
-											   minimumTime, tolerance );
+	// If the minimum just touches, distinguish grazing from a crossing clipped at the
+	// horizon. Use the terminal slope because nearly equal scale samples can put the
+	// numerical minimum slightly inside the interval even for an endpoint impact.
+	if ( minimumScaleSquared >= 1.0 - tolerance )
+	{
+		r3Vec3d terminalNormal =
+			r3EvaluateSphereSweepContact( a, b, relativeDisplacement, relativeVelocity, maxTime )
+				.normal;
+		result.grazing =
+			r3Dot3d( relativeVelocity, terminalNormal ) >= -sqrt( tolerance * speedSquared );
+	}
+	double entryTime = result.grazing
+						   ? minimumTime
+						   : r3FindSphereSweepEntry( a, b, relativeDisplacement, relativeVelocity,
+													 minimumTime, tolerance );
 	result.hit = true;
 	result.time = entryTime;
 	result.normal =
 		r3EvaluateSphereSweepContact( a, b, relativeDisplacement, relativeVelocity, entryTime )
 			.normal;
 	return result;
+}
+
+// Timelike deficit w - p_parallel. Use the mass shell to avoid cancellation in a fast
+// forward boost. The opposite sign is already well conditioned.
+static double r3MomentumDeficit( double w, double parallel, r3Vec3d transverse,
+								 double restMomentum )
+{
+	if ( parallel <= 0.0 )
+	{
+		return w - parallel;
+	}
+
+	return ( restMomentum * restMomentum + r3Dot3d( transverse, transverse ) ) / ( w + parallel );
+}
+
+bool r3ResolveRelativisticSphereImpact( r3Vec4d* a, double massA, r3Vec4d* b, double massB,
+										double speedOfLight, r3Vec3d labNormal )
+{
+	r3Vec3d pA = r3SpatialMomentum( *a );
+	r3Vec3d pB = r3SpatialMomentum( *b );
+	r3Vec3d total = r3Add3d( pA, pB );
+	double totalW = a->w + b->w;
+	double totalLength = r3Length3d( total );
+	r3Vec3d axis = { 0.0, 0.0, 0.0 };
+	if ( totalLength > 0.0 )
+	{
+		axis = r3Scale3d( 1.0 / totalLength, total );
+	}
+
+	double parallelA = r3Dot3d( pA, axis );
+	double parallelB = r3Dot3d( pB, axis );
+	r3Vec3d transverseA = r3Sub3d( pA, r3Scale3d( parallelA, axis ) );
+	r3Vec3d transverseB = r3Sub3d( pB, r3Scale3d( parallelB, axis ) );
+	double restA = massA * speedOfLight;
+	double restB = massB * speedOfLight;
+	double deficitA = r3MomentumDeficit( a->w, parallelA, transverseA, restA );
+	double deficitB = r3MomentumDeficit( b->w, parallelB, transverseB, restB );
+	double deficitFraction = ( deficitA + deficitB ) / totalW;
+	double inverseGamma = sqrt( deficitFraction * ( 2.0 - deficitFraction ) );
+
+	// A lab impulse (n, betaCOM · n) has zero time component in the COM frame.
+	// Its spatial part retains the transverse component and scales the parallel one by 1/gamma.
+	double normalParallel = r3Dot3d( labNormal, axis );
+	r3Vec3d normalAxial = r3Scale3d( normalParallel, axis );
+	r3Vec3d normalCOM =
+		r3Add3d( r3Sub3d( labNormal, normalAxial ), r3Scale3d( inverseGamma, normalAxial ) );
+	double normalLength = r3Length3d( normalCOM );
+	if ( normalLength == 0.0 )
+	{
+		return false;
+	}
+	normalCOM = r3Scale3d( 1.0 / normalLength, normalCOM );
+
+	// p*_A = -p*_B. For fast boosts, compute the parallel numerator from the deficits.
+	double fractionA = a->w / totalW;
+	double fractionB = b->w / totalW;
+	double parallelNumerator = fractionB * parallelA - fractionA * parallelB;
+	if ( inverseGamma < 0.5 )
+	{
+		parallelNumerator = fractionA * deficitB - fractionB * deficitA;
+	}
+	r3Vec3d pCOM = r3Add3d(
+		r3Sub3d( r3Scale3d( fractionB, transverseA ), r3Scale3d( fractionA, transverseB ) ),
+		r3Scale3d( parallelNumerator / inverseGamma, axis ) );
+	double normalMomentum = r3Dot3d( pCOM, normalCOM );
+	if ( normalMomentum <= 64.0 * DBL_EPSILON * ( r3Length3d( pCOM ) + totalLength ) )
+	{
+		return false;
+	}
+
+	// In the COM frame g = -p*_n (c/w*_A + c/w*_B). The reflection preserves
+	// both energies, so the exact effective mass for the change g -> -g is
+	// (c/w*_A + c/w*_B)^-1, and the impulse is J* = 2 p*_n.
+	// Boost just the transfer back. Rebuild on-shell lab energies from the new momenta.
+	r3Vec3d impulse = r3Scale3d( 2.0 * normalMomentum / normalLength, labNormal );
+	*a = r3MomentumFromSpatial( r3Sub3d( pA, impulse ), massA, speedOfLight );
+	*b = r3MomentumFromSpatial( r3Add3d( pB, impulse ), massB, speedOfLight );
+	return true;
 }

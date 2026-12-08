@@ -69,6 +69,8 @@ set(RBOX3D_SOURCE_FILES
 	recording.h
 	relativistic_sphere.c
 	relativistic_sphere.h
+	relativistic_solver.c
+	relativistic_solver.h
 	replay.c
 	replay.h
 	revolute_joint.c

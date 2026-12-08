@@ -1,0 +1,470 @@
+// SPDX-FileCopyrightText: 2026 ReBox3d contributors
+// SPDX-License-Identifier: MIT
+
+#include "relativistic_sphere.h"
+#include "test_macros.h"
+
+#include "rebox3d/rebox3d.h"
+
+static const double c = 100.0;
+static const float radius = 0.5f;
+
+static r3WorldDef ImpactWorldDef( void )
+{
+	r3WorldDef def = r3DefaultWorldDef();
+	def.relativityMode = r3_relativitySpecial;
+	def.speedOfLight = c;
+	def.gravityModel = r3_gravityModelOff;
+	def.enableSleep = false;
+	return def;
+}
+
+static r3BodyId MakeImpactBody( r3WorldId world, r3Pos position, r3Vec3 velocity, float mass,
+								bool bullet, r3ShapeId* shapeId )
+{
+	r3BodyDef def = r3DefaultBodyDef();
+	def.type = r3_dynamicBody;
+	def.position = position;
+	def.isBullet = bullet;
+	r3BodyId body = r3CreateBody( world, &def );
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	shapeDef.enableCustomFiltering = true;
+	r3Sphere sphere = { .radius = radius };
+	r3ShapeId shape = r3CreateSphereShape( body, &shapeDef, &sphere );
+	r3Shape_SetFriction( shape, 0.0f );
+	r3Shape_SetRestitution( shape, 1.0f );
+	if ( shapeId != NULL )
+	{
+		*shapeId = shape;
+	}
+	r3MassData massData = r3Body_GetMassData( body );
+	massData.mass = mass;
+	r3Body_SetMassData( body, massData );
+	r3Body_SetLinearVelocity( body, velocity );
+	return body;
+}
+
+static r3Vec4d BoostAlongAxis( r3Vec4d p, int axis, double beta )
+{
+	double gamma = 1.0 / sqrt( 1.0 - beta * beta );
+	double component = axis == 0 ? p.x : p.y;
+	double boosted = gamma * ( component + beta * p.w );
+	p.w = gamma * ( p.w + beta * component );
+	if ( axis == 0 )
+	{
+		p.x = boosted;
+	}
+	else
+	{
+		p.y = boosted;
+	}
+	return p;
+}
+
+static r3Vec3d OracleVelocity( r3Vec4d p )
+{
+	return (r3Vec3d){ c * p.x / p.w, c * p.y / p.w, c * p.z / p.w };
+}
+
+// Transform each center worldline, evaluating both at the same lab time.
+// In the COM frame each center is at (xAtZero, 0, 0) at t*=0.
+static r3Pos LabCenter( double xAtZero, double vxCOM, int axis, double beta, double labTime )
+{
+	double gamma = 1.0 / sqrt( 1.0 - beta * beta );
+	if ( axis == 0 )
+	{
+		double properCoordinateTime =
+			( labTime / gamma - beta * xAtZero / c ) / ( 1.0 + beta * vxCOM / c );
+		double xCOM = xAtZero + vxCOM * properCoordinateTime;
+		return (r3Pos){ gamma * ( xCOM + beta * c * properCoordinateTime ), 0.0, 0.0 };
+	}
+
+	double comTime = labTime / gamma;
+	return (r3Pos){ xAtZero + vxCOM * comTime, beta * c * labTime, 0.0 };
+}
+
+static int CheckBodyImpact( r3BodyId body, r3Pos start, r3Vec3d incoming, r3Vec4d expected,
+							double hitTime, double endTime, double incomingW )
+{
+	double mass = r3Body_GetRestMass( body );
+	r3Vec3d out = OracleVelocity( expected );
+	r3Vec3d measured = r3ToVec3d( r3Body_GetLinearVelocity( body ) );
+	ENSURE( r3Length3d( r3Sub3d( measured, out ) ) < 2e-6 * c );
+	r3Vec3d p = r3ToVec3d( r3Body_GetMomentum( body ) );
+	ENSURE( r3Length3d( r3Sub3d( p, (r3Vec3d){ expected.x, expected.y, expected.z } ) ) <
+			3e-6 * expected.w );
+	r3Pos position = r3Body_GetPosition( body );
+	ENSURE_SMALL(
+		(double)position.x - start.x - hitTime * incoming.x - ( endTime - hitTime ) * out.x, 5e-5 );
+	ENSURE_SMALL(
+		(double)position.y - start.y - hitTime * incoming.y - ( endTime - hitTime ) * out.y, 5e-5 );
+	ENSURE_SMALL(
+		(double)position.z - start.z - hitTime * incoming.z - ( endTime - hitTime ) * out.z, 5e-5 );
+	double properTime =
+		hitTime * mass * c / incomingW + ( endTime - hitTime ) * mass * c / expected.w;
+	ENSURE_SMALL( r3Body_GetProperTime( body ) - properTime, 3e-7 );
+	return 0;
+}
+
+static int HeadOnWorldImpactTest( void )
+{
+	const struct
+	{
+		double massA, massB, comMomentum, boost;
+		int boostAxis, subSteps;
+		bool bullet, contracted;
+	} cases[] = {
+		{ 1.0, 1.0, 75.0, 0.0, 0, 1, false, true },
+		{ 1.0, 3.0, 95.0, 0.0, 0, 4, false, true },
+		{ 1.0, 3.0, 95.0, 0.55, 0, 3, true, true },
+		{ 1.0, 1.0, 75.0, 0.65, 1, 4, false, true },
+		{ 1.0, 1.0, 99.0 / sqrt( 1.0 - 0.99 * 0.99 ), 0.0, 0, 1, true, true },
+		{ 1.0, 1.0, 75.0, 0.0, 0, 1, false, false },
+		{ 1.0, 3.0, 0.5, 0.0, 0, 1, false, true },
+	};
+
+	for ( int i = 0; i < ARRAY_COUNT( cases ); ++i )
+	{
+		double ma = cases[i].massA, mb = cases[i].massB;
+		double pc = cases[i].comMomentum;
+		double wa = hypot( ma * c, pc ), wb = hypot( mb * c, pc );
+		double boost = cases[i].boost;
+		int axis = cases[i].boostAxis;
+		r3Vec4d incomingA = BoostAlongAxis( (r3Vec4d){ pc, 0.0, 0.0, wa }, axis, boost );
+		r3Vec4d incomingB = BoostAlongAxis( (r3Vec4d){ -pc, 0.0, 0.0, wb }, axis, boost );
+		r3Vec4d expectedA = BoostAlongAxis( (r3Vec4d){ -pc, 0.0, 0.0, wa }, axis, boost );
+		r3Vec4d expectedB = BoostAlongAxis( (r3Vec4d){ pc, 0.0, 0.0, wb }, axis, boost );
+		r3Vec3d va = OracleVelocity( incomingA ), vb = OracleVelocity( incomingB );
+		double halfA = radius * ma * c / wa, halfB = radius * mb * c / wb;
+		r3Pos startA = LabCenter( -halfA, c * pc / wa, axis, boost, -0.125 );
+		r3Pos startB = LabCenter( halfB, -c * pc / wb, axis, boost, -0.125 );
+		// Along the x-axis, the normal is x for collinear velocities and for the
+		// mirror-symmetric equal-mass transverse boost. Evaluate the x supports.
+		double width = radius * ( sqrt( 1.0 - ( va.x / c ) * ( va.x / c ) ) +
+								  sqrt( 1.0 - ( vb.x / c ) * ( vb.x / c ) ) );
+		if ( !cases[i].contracted )
+		{
+			width = 2.0 * radius;
+		}
+		double impact = ( (double)startB.x - (double)startA.x - width ) / ( va.x - vb.x );
+		ENSURE( 0.0 < impact && impact < 0.25 );
+		if ( axis == 1 )
+		{
+			// The common-lab-time transverse run has a different contact time,
+			// even though the reflected momenta here agree after transforming.
+			ENSURE( fabs( impact - 0.125 ) > 1e-4 );
+		}
+
+		r3WorldDef def = ImpactWorldDef();
+		def.contractShapes = cases[i].contracted;
+		r3WorldId world = r3CreateWorld( &def );
+		r3BodyId a =
+			MakeImpactBody( world, startA, r3Vec3From3d( va ), (float)ma, cases[i].bullet, NULL );
+		r3BodyId b =
+			MakeImpactBody( world, startB, r3Vec3From3d( vb ), (float)mb, cases[i].bullet, NULL );
+		double beforeEnergy = r3Body_GetTotalEnergy( a ) + r3Body_GetTotalEnergy( b );
+		r3Vec3 beforeMomentum = r3Add( r3Body_GetMomentum( a ), r3Body_GetMomentum( b ) );
+		r3World_Step( world, 0.25f, cases[i].subSteps );
+		ENSURE( CheckBodyImpact( a, startA, va, expectedA, impact, 0.25, incomingA.w ) == 0 );
+		ENSURE( CheckBodyImpact( b, startB, vb, expectedB, impact, 0.25, incomingB.w ) == 0 );
+		double afterEnergy = r3Body_GetTotalEnergy( a ) + r3Body_GetTotalEnergy( b );
+		r3Vec3 afterMomentum = r3Add( r3Body_GetMomentum( a ), r3Body_GetMomentum( b ) );
+		ENSURE_SMALL( afterEnergy / beforeEnergy - 1.0, 2e-12 );
+		ENSURE( r3Length( r3Sub( afterMomentum, beforeMomentum ) ) < 2e-7 * beforeEnergy / c );
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
+static int ObliqueWorldImpactTest( void )
+{
+	const double speed = 80.0;
+	const double gamma = 1.0 / sqrt( 1.0 - speed * speed / ( c * c ) );
+	const double y = 0.4, z = 0.3;
+	// Identical aligned ellipsoids have a Minkowski difference with twice
+	// their radii. Use its implicit surface to compute both TOI and normal.
+	double longitudinal = 2.0 * radius / gamma;
+	double transverse = 2.0 * radius;
+	double x = longitudinal * sqrt( 1.0 - ( y * y + z * z ) / ( transverse * transverse ) );
+	r3Vec3d gradient = { x / ( longitudinal * longitudinal ), y / ( transverse * transverse ),
+						 z / ( transverse * transverse ) };
+	r3Vec3d n = r3Scale3d( 1.0 / r3Length3d( gradient ), gradient );
+	r3Vec3d va = { speed, 0.0, 0.0 };
+	r3Vec3d reflected = r3Sub3d( va, r3Scale3d( 2.0 * speed * n.x, n ) );
+	r3Vec4d expected = { gamma * reflected.x, gamma * reflected.y, gamma * reflected.z, gamma * c };
+
+	r3WorldDef def = ImpactWorldDef();
+	r3WorldId world = r3CreateWorld( &def );
+	r3Pos startA = { -3.0, 0.0, 0.0 }, startB = { 3.0, y, z };
+	r3BodyId a = MakeImpactBody( world, startA, (r3Vec3){ speed, 0.0f, 0.0f }, 1.0f, true, NULL );
+	r3BodyId b = MakeImpactBody( world, startB, (r3Vec3){ -speed, 0.0f, 0.0f }, 1.0f, false, NULL );
+	r3World_Step( world, 0.125f, 3 );
+	double hit = ( 6.0 - x ) / ( 2.0 * speed );
+	ENSURE( CheckBodyImpact( a, startA, va, expected, hit, 0.125, gamma * c ) == 0 );
+	expected.x = -expected.x;
+	expected.y = -expected.y;
+	expected.z = -expected.z;
+	ENSURE( CheckBodyImpact( b, startB, r3Scale3d( -1.0, va ), expected, hit, 0.125, gamma * c ) ==
+			0 );
+	ENSURE_SMALL(
+		( r3Body_GetTotalEnergy( a ) + r3Body_GetTotalEnergy( b ) ) / ( 2.0 * gamma * c * c ) - 1.0,
+		2e-12 );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int ScalarBoostedObliqueTest( void )
+{
+	const double ma = 1.0, mb = 3.0;
+	r3Vec4d coA = { 55.0, 40.0, -25.0,
+					sqrt( 55.0 * 55.0 + 40.0 * 40.0 + 25.0 * 25.0 + ( ma * c ) * ( ma * c ) ) };
+	r3Vec4d coB = { -coA.x, -coA.y, -coA.z,
+					sqrt( 55.0 * 55.0 + 40.0 * 40.0 + 25.0 * 25.0 + ( mb * c ) * ( mb * c ) ) };
+	const double boosts[] = { 0.0, -0.72, sqrt( 1.0 - 1.0 / ( 24000.0 * 24000.0 ) ) };
+	for ( int i = 0; i < ARRAY_COUNT( boosts ); ++i )
+	{
+		double boost = boosts[i];
+		r3Vec4d a = BoostAlongAxis( coA, 0, boost );
+		r3Vec4d b = BoostAlongAxis( coB, 0, boost );
+		r3Vec3d normal = { 0.6, 0.8, 0.0 };
+		double twiceNormalMomentum = 2.0 * ( normal.x * coA.x + normal.y * coA.y );
+		r3Vec4d expectedA =
+			BoostAlongAxis( (r3Vec4d){ coA.x - twiceNormalMomentum * normal.x,
+									   coA.y - twiceNormalMomentum * normal.y, coA.z, coA.w },
+							0, boost );
+		r3Vec4d expectedB =
+			BoostAlongAxis( (r3Vec4d){ coB.x + twiceNormalMomentum * normal.x,
+									   coB.y + twiceNormalMomentum * normal.y, coB.z, coB.w },
+							0, boost );
+		r3Vec4d labTransfer =
+			BoostAlongAxis( (r3Vec4d){ normal.x, normal.y, normal.z, 0.0 }, 0, boost );
+		r3Vec3d labNormal = { labTransfer.x, labTransfer.y, labTransfer.z };
+		labNormal = r3Scale3d( 1.0 / r3Length3d( labNormal ), labNormal );
+		double incomingW = a.w + b.w;
+		ENSURE( r3ResolveRelativisticSphereImpact( &a, ma, &b, mb, c, labNormal ) );
+		ENSURE_SMALL( ( a.w + b.w ) / incomingW - 1.0, 2e-12 );
+		ENSURE_SMALL( a.x - expectedA.x, expectedA.w * 2e-12 );
+		ENSURE_SMALL( b.x - expectedB.x, expectedB.w * 2e-12 );
+		ENSURE_SMALL( a.y - expectedA.y, 2e-10 );
+		ENSURE_SMALL( b.y - expectedB.y, 2e-10 );
+		ENSURE( a.z == expectedA.z && b.z == expectedB.z );
+		ENSURE( !r3ResolveRelativisticSphereImpact( &a, ma, &b, mb, c, labNormal ) );
+	}
+	return 0;
+}
+
+static bool RejectSpherePair( r3ShapeId a, r3ShapeId b, void* context )
+{
+	MAYBE_UNUSED( a );
+	MAYBE_UNUSED( b );
+	MAYBE_UNUSED( context );
+	return false;
+}
+
+static int GrazingAndFilteredImpactTest( void )
+{
+	// An exact tangency and the nearest representable transverse miss must both
+	// leave the canonical momentum untouched. The other cases disable collision
+	// using the normal world switches and filters.
+	const float offsets[] = { 1.0f, nextafterf( 1.0f, 2.0f ), 0.0f, 0.0f, 0.0f };
+	for ( int i = 0; i < ARRAY_COUNT( offsets ); ++i )
+	{
+		r3WorldDef def = ImpactWorldDef();
+		r3WorldId world = r3CreateWorld( &def );
+		r3ShapeId shapeA;
+		r3BodyId a = MakeImpactBody( world, (r3Pos){ -4.0, 0.0, 0.0 },
+									 (r3Vec3){ 99.0f, 0.0f, 0.0f }, 1.0f, true, &shapeA );
+		r3BodyId b = MakeImpactBody( world, (r3Pos){ 4.0, offsets[i], 0.0 },
+									 (r3Vec3){ -99.0f, 0.0f, 0.0f }, 1.0f, true, NULL );
+		if ( i == 2 )
+		{
+			r3World_EnableContinuous( world, false );
+		}
+		else if ( i == 3 )
+		{
+			r3Filter filter = r3Shape_GetFilter( shapeA );
+			filter.maskBits = 0;
+			r3Shape_SetFilter( shapeA, filter, true );
+		}
+		else if ( i == 4 )
+		{
+			r3World_SetCustomFilterCallback( world, RejectSpherePair, NULL );
+		}
+
+		double initialEnergy = r3Body_GetTotalEnergy( a );
+		r3Vec3 p = r3Body_GetMomentum( a );
+		r3World_Step( world, 0.125f, 1 );
+		ENSURE( r3Body_GetTotalEnergy( a ) == initialEnergy );
+		ENSURE( r3LengthSquared( r3Sub( r3Body_GetMomentum( a ), p ) ) == 0.0f );
+		ENSURE( r3LengthSquared( r3Add( r3Body_GetMomentum( b ), p ) ) == 0.0f );
+		ENSURE_SMALL( r3Body_GetPosition( a ).x - ( -4.0 + 0.125 * 99.0 ), 2e-6 );
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
+static int TouchingImpactTest( void )
+{
+	for ( int continuous = 0; continuous <= 1; ++continuous )
+	{
+		r3WorldDef def = ImpactWorldDef();
+		def.contractShapes = false;
+		def.enableContinuous = continuous != 0;
+		r3WorldId world = r3CreateWorld( &def );
+		r3ShapeId shapeA, shapeB;
+		r3BodyId a =
+			MakeImpactBody( world, (r3Pos){ -0.5, 0.0, 0.0 }, r3Vec3_zero, 1.0f, false, &shapeA );
+		r3BodyId b =
+			MakeImpactBody( world, (r3Pos){ 0.5, 0.0, 0.0 }, r3Vec3_zero, 1.0f, false, &shapeB );
+		// Start with a cached classical contact and migrate the pair to the
+		// scalar drift by changing the materials without moving either body.
+		r3Shape_SetRestitution( shapeA, 0.0f );
+		r3Shape_SetRestitution( shapeB, 0.0f );
+		r3World_Step( world, 0.0f, 1 );
+		r3ContactData data;
+		ENSURE( r3Body_GetContactData( a, &data, 1 ) == 1 );
+		r3Shape_SetRestitution( shapeA, 1.0f );
+		r3Shape_SetRestitution( shapeB, 1.0f );
+		r3Body_SetLinearVelocity( a, (r3Vec3){ 30.0f, 0.0f, 0.0f } );
+		r3Body_SetLinearVelocity( b, (r3Vec3){ -30.0f, 0.0f, 0.0f } );
+		r3World_Step( world, 0.125f, 2 );
+		ENSURE( r3Body_GetLinearVelocity( a ).x == -30.0f );
+		ENSURE( r3Body_GetLinearVelocity( b ).x == 30.0f );
+		ENSURE( r3Body_GetContactData( a, &data, 1 ) == 0 );
+		ENSURE_SMALL( r3Body_GetPosition( a ).x - ( -0.5 - 0.125 * 30.0 ), 1e-6 );
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
+static int CappedSphereImpactTest( void )
+{
+	r3WorldDef def = ImpactWorldDef();
+	def.maximumLinearSpeed = 60.0f;
+	r3WorldId world = r3CreateWorld( &def );
+	r3BodyId a = MakeImpactBody( world, (r3Pos){ -3.0, 0.0, 0.0 }, (r3Vec3){ 50.0f, 0.0f, 0.0f },
+								 10.0f, false, NULL );
+	r3BodyId b = MakeImpactBody( world, r3Pos_zero, r3Vec3_zero, 1.0f, false, NULL );
+	double before = r3Body_GetTotalEnergy( a ) + r3Body_GetTotalEnergy( b );
+	r3World_Step( world, 0.125f, 1 );
+	ENSURE_SMALL( r3Body_GetSpeed( b ) - 60.0, 1e-12 );
+	ENSURE( r3Body_GetSpeed( a ) < 50.0 );
+	ENSURE( r3Body_GetTotalEnergy( a ) + r3Body_GetTotalEnergy( b ) < before );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int SleepingImpactTargetTest( void )
+{
+	r3WorldDef def = ImpactWorldDef();
+	def.enableSleep = true;
+	r3WorldId world = r3CreateWorld( &def );
+	r3BodyId a = MakeImpactBody( world, (r3Pos){ -5.0, 0.0, 0.0 }, (r3Vec3){ 80.0f, 0.0f, 0.0f },
+								 1.0f, true, NULL );
+	r3BodyId b = MakeImpactBody( world, r3Pos_zero, r3Vec3_zero, 1.0f, false, NULL );
+	r3BodyId miss =
+		MakeImpactBody( world, (r3Pos){ 0.0, 1.01, 0.0 }, r3Vec3_zero, 1.0f, false, NULL );
+	r3Body_SetAwake( b, false );
+	r3Body_SetAwake( miss, false );
+	ENSURE( !r3Body_IsAwake( b ) && !r3Body_IsAwake( miss ) );
+	r3World_Step( world, 0.125f, 1 );
+	ENSURE( r3Body_IsAwake( b ) && !r3Body_IsAwake( miss ) );
+	ENSURE_SMALL( r3Body_GetSpeed( a ), 1e-10 );
+	ENSURE( r3Body_GetLinearVelocity( b ).x == 80.0f );
+	double hitTime = ( 5.0 - radius * ( 0.6 + 1.0 ) ) / 80.0;
+	ENSURE_SMALL( r3Body_GetProperTime( b ) - ( hitTime + ( 0.125 - hitTime ) * 0.6 ), 1e-10 );
+	ENSURE_SMALL( r3Body_GetProperTime( miss ) - 0.125, 1e-10 );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int SequentialSphereImpactTest( void )
+{
+	r3WorldDef def = ImpactWorldDef();
+	def.workerCount = 4;
+	r3WorldId world = r3CreateWorld( &def );
+	r3BodyId a = MakeImpactBody( world, (r3Pos){ -4.0, 0.0, 0.0 }, (r3Vec3){ 80.0f, 0.0f, 0.0f },
+								 1.0f, true, NULL );
+	r3BodyId b = MakeImpactBody( world, r3Pos_zero, r3Vec3_zero, 1.0f, false, NULL );
+	r3BodyId target =
+		MakeImpactBody( world, (r3Pos){ 3.0, 0.0, 0.0 }, r3Vec3_zero, 1.0f, false, NULL );
+	r3World_Step( world, 0.125f, 1 );
+	ENSURE_SMALL( r3Body_GetSpeed( a ), 1e-10 );
+	ENSURE_SMALL( r3Body_GetSpeed( b ), 1e-10 );
+	ENSURE( r3Body_GetLinearVelocity( target ).x == 80.0f );
+	ENSURE_SMALL( r3Body_GetPosition( a ).x + 0.8, 1e-6 );
+	ENSURE_SMALL( r3Body_GetPosition( b ).x - 2.2, 1e-6 );
+	ENSURE_SMALL( r3Body_GetPosition( target ).x - 7.6, 1e-6 );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int AcceleratedImpactConvergenceTest( void )
+{
+	const double speed = 25.0, force = 75.0, hitTime = 0.317;
+	double p0 = speed / sqrt( 1.0 - speed * speed / ( c * c ) );
+	double hitP = p0 + force * hitTime;
+	double g0 = hypot( 1.0, p0 / c );
+	double hitGamma = hypot( 1.0, hitP / c );
+	double halfSeparation = radius / hitGamma + c * c / force * ( hitGamma - g0 );
+	double previousError = 1.0;
+	printf( "  accelerated impact time errors (s):" );
+	for ( int level = 0; level < 4; ++level )
+	{
+		int steps = 8 << level;
+		float dt = 0.5f / steps;
+		r3WorldDef def = ImpactWorldDef();
+		r3WorldId world = r3CreateWorld( &def );
+		r3BodyId a = MakeImpactBody( world, (r3Pos){ -halfSeparation, 0.0, 0.0 },
+									 (r3Vec3){ speed, 0.0f, 0.0f }, 1.0f, false, NULL );
+		r3BodyId b = MakeImpactBody( world, (r3Pos){ halfSeparation, 0.0, 0.0 },
+									 (r3Vec3){ -speed, 0.0f, 0.0f }, 1.0f, false, NULL );
+		double measuredHitTime = 0.0;
+		for ( int i = 0; i < steps; ++i )
+		{
+			double before = r3Body_GetPosition( a ).x;
+			r3Body_ApplyForceToCenter( a, (r3Vec3){ force, 0.0f, 0.0f }, true );
+			r3Body_ApplyForceToCenter( b, (r3Vec3){ -force, 0.0f, 0.0f }, true );
+			r3World_Step( world, dt, 1 );
+			if ( measuredHitTime == 0.0 && r3Body_GetMomentum( a ).x < 0.0f )
+			{
+				double p = p0 + force * ( i + 1 ) * dt;
+				double driftSpeed = c * p / hypot( c, p );
+				double dx = r3Body_GetPosition( a ).x - before;
+				// dx = v * t_in - v * (dt - t_in) for the reflected drift.
+				measuredHitTime = (double)i * dt + 0.5 * ( dt + dx / driftSpeed );
+			}
+		}
+		// The exact force reverses the incoming COM momentum at t_hit, so
+		// p_final = -p0 + F(t_final - 2t_hit) for the continuously forced model.
+		double finalMomentum = r3Body_GetMomentum( a ).x;
+		double inferredTimeFromMomentum = 0.5 * ( 0.5 - ( finalMomentum + p0 ) / force );
+		ENSURE( finalMomentum < 0.0 );
+		// The kick uses a discrete momentum at impact, so this inference also
+		// measures substep quantization of the force. Use a first-order bound.
+		ENSURE( fabs( inferredTimeFromMomentum - hitTime ) < dt );
+		ENSURE( measuredHitTime > 0.0 );
+		double error = fabs( measuredHitTime - hitTime );
+		printf( " %.6g", error );
+		ENSURE( error < dt );
+		ENSURE( error < 0.7 * previousError );
+		previousError = error;
+		r3DestroyWorld( world );
+	}
+	printf( "\n" );
+	return 0;
+}
+
+int RelativisticImpactTest( void )
+{
+	RUN_SUBTEST( ScalarBoostedObliqueTest );
+	RUN_SUBTEST( HeadOnWorldImpactTest );
+	RUN_SUBTEST( ObliqueWorldImpactTest );
+	RUN_SUBTEST( GrazingAndFilteredImpactTest );
+	RUN_SUBTEST( TouchingImpactTest );
+	RUN_SUBTEST( CappedSphereImpactTest );
+	RUN_SUBTEST( SleepingImpactTargetTest );
+	RUN_SUBTEST( SequentialSphereImpactTest );
+	RUN_SUBTEST( AcceleratedImpactConvergenceTest );
+	return 0;
+}

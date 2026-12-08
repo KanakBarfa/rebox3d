@@ -17,6 +17,7 @@
 #include "parallel_for.h"
 #include "platform.h"
 #include "recording.h"
+#include "relativistic_solver.h"
 #include "scheduler.h"
 #include "sensor.h"
 #include "shape.h"
@@ -685,6 +686,8 @@ static void r3CollideTask( int startIndex, int endIndex, int workerIndex, void* 
 		r3BodySim* bodySimB = r3ResolveContactBodySim( world, awakeSims, staticSims, encodedB, contact->edges[1].bodyId );
 
 		bool wasTouching = ( contact->flags & r3_simTouchingFlag );
+		bool useSphereImpact =
+			r3UsesRelativisticSphereImpact( world, shapeA, bodySimA, shapeB, bodySimB );
 
 		r3WorldTransform transformA = bodySimA->transform;
 		r3WorldTransform transformB = bodySimB->transform;
@@ -697,7 +700,8 @@ static void r3CollideTask( int startIndex, int endIndex, int workerIndex, void* 
 		// Contact recycling optimization. Please cite this library if you use this optimization.
 		// This is inspired by persistent contact manifolds used in some physics engines, such as PhysX.
 		// However, this allows larger relative motion and has fewer tuning parameters (just one).
-		if ( isFast == false && recycleDistance > 0.0f && ( contact->flags & r3_relativeTransformValid ) &&
+		if ( !useSphereImpact && isFast == false && recycleDistance > 0.0f &&
+			 ( contact->flags & r3_relativeTransformValid ) &&
 			 ( contact->flags & r3_contactRecycleFlag ) )
 		{
 			// The scalar part of r3InvMulQuat is just the quaternion dot product.
@@ -780,16 +784,25 @@ static void r3CollideTask( int startIndex, int endIndex, int workerIndex, void* 
 			}
 		}
 
-		// Caching for contact recycling.
-		contact->cachedRotationA = transformA.q;
-		contact->cachedRotationB = transformB.q;
-		contact->cachedRelativePose = r3InvMulWorldTransforms( transformA, transformB );
-		contact->flags |= r3_relativeTransformValid;
-
-		// This updates solid contacts
-		bool touching = r3UpdateContact( world, workerIndex, contact, shapeA, bodySimA->localCenter,
-										 transformA, shapeB,
-										 bodySimB->localCenter, transformB, isFast, taskContext->arena );
+		bool touching = false;
+		if ( useSphereImpact )
+		{
+			// The scalar drift owns this pair, including contact at zero time.
+			r3FreeManifolds( world, contact->manifolds, contact->manifoldCount );
+			contact->manifolds = NULL;
+			contact->manifoldCount = 0;
+			contact->flags &= ~( r3_simTouchingFlag | r3_relativeTransformValid | r3_simEnableHitEvent );
+		}
+		else
+		{
+			contact->cachedRotationA = transformA.q;
+			contact->cachedRotationB = transformB.q;
+			contact->cachedRelativePose = r3InvMulWorldTransforms( transformA, transformB );
+			contact->flags |= r3_relativeTransformValid;
+			touching = r3UpdateContact( world, workerIndex, contact, shapeA, bodySimA->localCenter,
+										transformA, shapeB, bodySimB->localCenter, transformB,
+										isFast, taskContext->arena );
+		}
 
 		int bucketIndex = r3MinInt( contact->manifoldCount, R3_CONTACT_MANIFOLD_COUNT_BUCKETS - 1 );
 		if ( bucketIndex > 0 )
@@ -1141,6 +1154,11 @@ void r3World_Step( r3WorldId worldId, float timeStep, int subStepCount )
 	{
 		uint64_t pairTicks = r3GetTicks();
 		r3UpdateBroadPhasePairs( world );
+		if ( world->relativityMode == r3_relativitySpecial && timeStep > 0.0f &&
+			 r3GetIdCount( &world->solverSetIdPool ) > r3_firstSleepingSet )
+		{
+			r3WakeRelativisticSphereTargets( world, timeStep );
+		}
 		world->profile.pairs = r3GetMilliseconds( pairTicks );
 	}
 

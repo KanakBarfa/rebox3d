@@ -1385,7 +1385,7 @@ static int SweptSphereHeadOnTest( void )
 			sweep.normal.z == 0.0 );
 
 	sweep = r3ComputeRelativisticSphereSweep( a, b, 1.5 );
-	ENSURE( sweep.hit && fabs( sweep.time - 1.5 ) < 1e-12 );
+	ENSURE( sweep.hit && !sweep.grazing && fabs( sweep.time - 1.5 ) < 1e-12 );
 	sweep = r3ComputeRelativisticSphereSweep( a, b, 1.499 );
 	ENSURE( !sweep.hit );
 
@@ -1491,9 +1491,12 @@ static int SweptSphereGrazingTest( void )
 	// The pass is exactly tangent at t = 2, so the time is only well conditioned to
 	// about sqrt(DBL_EPSILON) while the normal is still accurate.
 	r3RelativisticSphereSweep sweep = r3ComputeRelativisticSphereSweep( a, b, 4.0 );
-	ENSURE( sweep.hit );
+	ENSURE( sweep.hit && sweep.grazing );
 	ENSURE( fabs( sweep.time - 2.0 ) < 1e-6 );
 	ENSURE( sweep.normal.y > 0.999 );
+
+	sweep = r3ComputeRelativisticSphereSweep( a, b, 2.0 );
+	ENSURE( sweep.hit && sweep.grazing && fabs( sweep.time - 2.0 ) < 1e-6 );
 
 	b.center.y = 2.0 + 1e-6;
 	sweep = r3ComputeRelativisticSphereSweep( a, b, 4.0 );
@@ -1501,7 +1504,7 @@ static int SweptSphereGrazingTest( void )
 
 	b.center.y = 2.0 - 1e-6;
 	sweep = r3ComputeRelativisticSphereSweep( a, b, 4.0 );
-	ENSURE( sweep.hit );
+	ENSURE( sweep.hit && !sweep.grazing );
 	ENSURE( sweep.time > 1.999 && sweep.time < 2.0 );
 	ENSURE( sweep.normal.y > 0.999 );
 	return 0;

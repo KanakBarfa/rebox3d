@@ -202,10 +202,48 @@ bodies pause their clocks. The clock model covers translation. The rotation
 solver and local point velocities retain their classical behavior.
 
 With `contractShapes` enabled, `r3Body_GetAffineTransform` maps the rest shape to
-a contracted lab-time shape for rendering or custom queries. Built-in queries,
-contacts, CCD, and joints continue to use rigid geometry and classical
-constraints. SR replay and conservation across dissipative contacts are future
-roadmap stages.
+a contracted lab-time shape for rendering or custom queries.
+
+### Elastic sphere impacts
+
+In an SR world, the scalar solver handles a pair of dynamic bodies when each
+has one solid sphere centered at its center of mass, the mixed friction is zero,
+both rolling resistances are zero, and the mixed restitution is one. Set both
+shape materials to friction `0.0f` and restitution `1.0f` to select this response
+with the default material mixing. Bodies with joints or linear motion locks
+and pairs with an active pre-solve callback use the classical contact path.
+Collision filters and enabled custom filtering apply.
+
+With continuous collision enabled, both centers advance at their current lab
+velocities until the first contact of the incoming shapes. The solver reflects
+the normal component of the relative momentum in the center-of-momentum frame,
+preserving each rest mass and the total four-momentum. It then advances the
+remaining lab time with the outgoing momenta. Each clock integrates its
+incoming and outgoing rates on the corresponding intervals. This works for
+ordinary dynamic spheres as well as bullets. Disabling contraction uses the
+rest radii with the same elastic response. Disabling continuous collision
+checks the contact at the start of each substep, so a fast pair can tunnel.
+
+The contact normal comes from the spheres on an equal-lab-time slice. The
+solver chooses a momentum transfer along that normal in the lab and projects
+it into the center-of-momentum frame, where its energy component is zero.
+Different labs take different equal-time slices. A transverse boost can
+therefore change the predicted contact time, even in a symmetric case where
+the outgoing momenta agree after transformation. Forces and damping act
+before each drift. Contraction is fixed along each drift segment and updated
+at an impulse. World speed caps can remove momentum and energy when the
+elastic solution exceeds an imposed limit.
+
+The supported scenarios are isolated, smooth, non-spinning impacts.
+Continuous collision resolves entry through the incoming surface. Deep
+overlaps can persist briefly if a sphere expands after an impulse, and the
+solver supplies no depenetration for these overlaps. Sleeping targets can be
+woken by a sweep of the incoming velocities at the start of the world step.
+Keep both bodies awake for impacts driven by acceleration within that step.
+The scalar pair search is exhaustive and the event loop has a per-substep
+limit. Simultaneous contacts, contact and hit events for elastic sphere pairs,
+built-in contracted queries and broad-phase proxies, spin and friction,
+dissipative impacts, and SR replay belong to later stages.
 
 ## Rigid Bodies
 Rigid bodies, or just *bodies*, have position and velocity. You can apply forces, torques,

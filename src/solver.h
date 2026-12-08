@@ -207,6 +207,8 @@ typedef struct r3StepContext
 	// shortcut to body sims from awake set
 	r3BodySim* sims;
 
+	struct r3SphereDrift* sphereDrifts;
+
 	// array of all shape ids for shapes that have enlarged AABBs
 	int* enlargedShapes;
 	int enlargedShapeCount;

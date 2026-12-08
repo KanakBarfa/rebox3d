@@ -1,0 +1,290 @@
+// SPDX-FileCopyrightText: 2026 ReBox3d contributors
+// SPDX-License-Identifier: MIT
+
+#include "relativistic_solver.h"
+
+#include "body.h"
+#include "physics_world.h"
+#include "shape.h"
+#include "solver.h"
+#include "solver_set.h"
+
+static bool r3IsRelativisticSphereBody( const r3Body* body, const r3BodySim* sim,
+										const r3Shape* shape )
+{
+	return shape->type == r3_sphereShape && shape->sphere.radius > 0.0f &&
+		   shape->sensorIndex == R3_NULL_INDEX && body->type == r3_dynamicBody &&
+		   body->setIndex >= r3_awakeSet && body->shapeCount == 1 && body->mass > 0.0f &&
+		   body->jointCount == 0 &&
+		   ( body->flags & ( r3_lockLinearX | r3_lockLinearY | r3_lockLinearZ ) ) == 0 &&
+		   sim->localCenter.x == shape->sphere.center.x &&
+		   sim->localCenter.y == shape->sphere.center.y &&
+		   sim->localCenter.z == shape->sphere.center.z;
+}
+
+bool r3UsesRelativisticSphereImpact( r3World* world, const r3Shape* a, const r3BodySim* simA,
+									 const r3Shape* b, const r3BodySim* simB )
+{
+	if ( world->relativityMode != r3_relativitySpecial ||
+		 !r3IsRelativisticSphereBody( world->bodies.data + simA->bodyId, simA, a ) ||
+		 !r3IsRelativisticSphereBody( world->bodies.data + simB->bodyId, simB, b ) ||
+		 ( world->preSolveFcn != NULL &&
+		   ( ( a->flags | b->flags ) & r3_enablePreSolveEvents ) != 0 ) )
+	{
+		return false;
+	}
+
+	if ( a->id > b->id )
+	{
+		const r3Shape* swap = a;
+		a = b;
+		b = swap;
+	}
+	r3SurfaceMaterial ma = a->material;
+	r3SurfaceMaterial mb = b->material;
+	return ma.rollingResistance == 0.0f && mb.rollingResistance == 0.0f &&
+		   world->frictionCallback( ma.friction, ma.userMaterialId, mb.friction,
+									mb.userMaterialId ) == 0.0f &&
+		   world->restitutionCallback( ma.restitution, ma.userMaterialId, mb.restitution,
+									   mb.userMaterialId ) == 1.0f;
+}
+
+static bool r3FilterRelativisticSpherePair( r3World* world, const r3Shape* a, const r3Shape* b )
+{
+	if ( world->customFilterFcn == NULL ||
+		 ( ( a->flags | b->flags ) & r3_enableCustomFiltering ) == 0 )
+	{
+		return true;
+	}
+
+	if ( a->id > b->id )
+	{
+		const r3Shape* swap = a;
+		a = b;
+		b = swap;
+	}
+	r3ShapeId idA = { a->id + 1, world->worldId, a->generation };
+	r3ShapeId idB = { b->id + 1, world->worldId, b->generation };
+	return world->customFilterFcn( idA, idB, world->customFilterContext );
+}
+
+static r3Vec3d r3SphereCenterDifference( const r3BodySim* a, const r3BodySim* b )
+{
+	return (r3Vec3d){ (double)b->center.x - (double)a->center.x,
+					  (double)b->center.y - (double)a->center.y,
+					  (double)b->center.z - (double)a->center.z };
+}
+
+static void r3UpdateSphereMotion( const r3World* world, const r3Body* body, const r3BodySim* sim,
+								  r3SphereDrift* drift )
+{
+	double inverseGamma = body->mass * world->speedOfLight / sim->momentum.w;
+	r3Vec3d velocity = r3VelocityFromMomentum( sim->momentum, world->speedOfLight );
+	drift->inverseGamma = inverseGamma;
+	drift->motion.velocity = velocity;
+	drift->motion.sphere = r3MakeRelativisticSphere( drift->shape->sphere.radius, velocity,
+													 world->contractShapes ? inverseGamma : 1.0 );
+}
+
+static bool r3IsSphereImpactCandidate( r3RelativisticSphereSweep sweep, bool continuous )
+{
+	// A swept event represents entry through the current contracted surface. The
+	// outgoing surface can instantly expand over the other body. An existing overlap
+	// from this expansion has no new entry. Allow small errors from stored positions.
+	return sweep.hit && !sweep.grazing &&
+		   ( !continuous || sweep.time > 0.0 ||
+			 sweep.initialScaleSquared >= 1.0 - 16.0 * FLT_EPSILON );
+}
+
+void r3WakeRelativisticSphereTargets( r3World* world, float timeStep )
+{
+	// Solver sets cannot change during the drift. Wake dormant targets on the
+	// incoming constant-velocity sweep before the solver gathers the awake set.
+	int awakeCount = world->solverSets.data[r3_awakeSet].bodySims.count;
+	for ( int i = 0; i < awakeCount; ++i )
+	{
+		const r3BodySim* sim = world->solverSets.data[r3_awakeSet].bodySims.data + i;
+		const r3Body* body = world->bodies.data + sim->bodyId;
+		if ( body->shapeCount != 1 )
+		{
+			continue;
+		}
+		const r3Shape* shape = world->shapes.data + body->headShapeId;
+		if ( !r3IsRelativisticSphereBody( body, sim, shape ) ||
+			 r3Length3d( r3SpatialMomentum( sim->momentum ) ) == 0.0 )
+		{
+			continue;
+		}
+
+		r3SphereDrift a = { .shape = shape };
+		r3UpdateSphereMotion( world, body, sim, &a );
+		r3Pos start = sim->center;
+		for ( int j = 0; j < world->bodies.count; ++j )
+		{
+			r3Body* target = world->bodies.data + j;
+			if ( target->setIndex < r3_firstSleepingSet || target->shapeCount != 1 )
+			{
+				continue;
+			}
+
+			const r3Shape* targetShape = world->shapes.data + target->headShapeId;
+			r3BodySim* targetSim = r3GetBodySim( world, target );
+			if ( !r3IsRelativisticSphereBody( target, targetSim, targetShape ) ||
+				 !r3ShouldShapesCollide( shape->filter, targetShape->filter ) )
+			{
+				continue;
+			}
+
+			r3SphereDrift b = { .shape = targetShape };
+			r3UpdateSphereMotion( world, target, targetSim, &b );
+			b.motion.center = (r3Vec3d){ (double)targetSim->center.x - (double)start.x,
+										 (double)targetSim->center.y - (double)start.y,
+										 (double)targetSim->center.z - (double)start.z };
+			double horizon = world->enableContinuous ? timeStep : 0.0;
+			r3RelativisticSphereSweep sweep =
+				r3ComputeRelativisticSphereSweep( a.motion, b.motion, horizon );
+			if ( r3IsSphereImpactCandidate( sweep, world->enableContinuous ) &&
+				 r3Dot3d( a.motion.velocity, sweep.normal ) > 0.0 &&
+				 r3UsesRelativisticSphereImpact(
+					 world, shape, world->solverSets.data[r3_awakeSet].bodySims.data + i,
+					 targetShape, targetSim ) &&
+				 r3FilterRelativisticSpherePair( world, shape, targetShape ) )
+			{
+				r3WakeBody( world, target );
+			}
+		}
+	}
+}
+
+static void r3AdvanceSpheres( r3StepContext* context, int count, double time )
+{
+	for ( int i = 0; i < count; ++i )
+	{
+		r3SphereDrift* drift = context->sphereDrifts + i;
+		if ( drift->shape != NULL )
+		{
+			drift->displacement =
+				r3Add3d( drift->displacement, r3Scale3d( time, drift->motion.velocity ) );
+			context->sims[i].properTime += time * drift->inverseGamma;
+		}
+	}
+}
+
+static void r3SetSphereImpactMomentum( r3StepContext* context, int index, r3Vec4d outgoing )
+{
+	r3World* world = context->world;
+	r3BodySim* sim = context->sims + index;
+	r3BodyState* state = context->states + index;
+	r3Body* body = world->bodies.data + sim->bodyId;
+	sim->momentum = r3ClampMomentum( outgoing, body->mass, world->speedOfLight, world->maxGamma,
+									 world->maxLinearSpeed );
+	if ( sim->momentum.w != outgoing.w )
+	{
+		state->flags |= r3_isSpeedCapped;
+	}
+	state->flags |= r3_hadTimeOfImpact;
+	state->linearVelocity = r3SolverVelocityFromMomentum( sim->momentum, world->speedOfLight );
+	r3UpdateSphereMotion( world, body, sim, context->sphereDrifts + index );
+}
+
+void r3IntegrateRelativisticSphereDrift( r3StepContext* context )
+{
+	r3World* world = context->world;
+	int count = world->solverSets.data[r3_awakeSet].bodySims.count;
+	r3SphereDrift* drifts = context->sphereDrifts;
+	for ( int i = 0; i < count; ++i )
+	{
+		r3BodySim* sim = context->sims + i;
+		const r3Body* body = world->bodies.data + sim->bodyId;
+		drifts[i] = (r3SphereDrift){ 0 };
+		if ( body->shapeCount == 1 )
+		{
+			const r3Shape* shape = world->shapes.data + body->headShapeId;
+			if ( r3IsRelativisticSphereBody( body, sim, shape ) )
+			{
+				r3SyncRelativisticSolverVelocity( world, body, sim, context->states + i );
+				drifts[i].shape = shape;
+				drifts[i].displacement = r3ToVec3d( context->states[i].deltaPosition );
+				r3UpdateSphereMotion( world, body, sim, drifts + i );
+			}
+		}
+	}
+
+	double remaining = (double)context->dt / context->subStepCount;
+	// The bounded serial event loop handles sequential isolated impacts. Simultaneous
+	// multi-contact response and dense collision cascades require a constraint solver.
+	const int maxImpacts = r3MaxInt( 64, 4 * count );
+	for ( int event = 0; event < maxImpacts; ++event )
+	{
+		int hitA = R3_NULL_INDEX;
+		int hitB = R3_NULL_INDEX;
+		double earliest = world->enableContinuous ? remaining : 0.0;
+		r3Vec4d outgoingA = { 0 }, outgoingB = { 0 };
+		for ( int i = 0; i < count; ++i )
+		{
+			const r3SphereDrift* a = drifts + i;
+			if ( a->shape == NULL )
+			{
+				continue;
+			}
+
+			for ( int j = i + 1; j < count; ++j )
+			{
+				const r3SphereDrift* b = drifts + j;
+				if ( b->shape == NULL ||
+					 !r3ShouldShapesCollide( a->shape->filter, b->shape->filter ) )
+				{
+					continue;
+				}
+
+				r3BodySim* simA = context->sims + i;
+				r3BodySim* simB = context->sims + j;
+				r3RelativisticSphereMotion motionB = b->motion;
+				motionB.center = r3Add3d( r3SphereCenterDifference( simA, simB ),
+										  r3Sub3d( b->displacement, a->displacement ) );
+				r3RelativisticSphereSweep sweep =
+					r3ComputeRelativisticSphereSweep( a->motion, motionB, earliest );
+				if ( !r3IsSphereImpactCandidate( sweep, world->enableContinuous ) ||
+					 ( hitA != R3_NULL_INDEX && sweep.time >= earliest ) ||
+					 !r3UsesRelativisticSphereImpact( world, a->shape, simA, b->shape, simB ) )
+				{
+					continue;
+				}
+
+				double massA = world->bodies.data[simA->bodyId].mass;
+				double massB = world->bodies.data[simB->bodyId].mass;
+				r3Vec4d pA = simA->momentum, pB = simB->momentum;
+				if ( r3ResolveRelativisticSphereImpact( &pA, massA, &pB, massB, world->speedOfLight,
+														sweep.normal ) &&
+					 r3FilterRelativisticSpherePair( world, a->shape, b->shape ) )
+				{
+					earliest = sweep.time;
+					hitA = i;
+					hitB = j;
+					outgoingA = pA;
+					outgoingB = pB;
+				}
+			}
+		}
+
+		if ( hitA == R3_NULL_INDEX )
+		{
+			break;
+		}
+
+		r3AdvanceSpheres( context, count, earliest );
+		remaining -= earliest;
+		r3SetSphereImpactMomentum( context, hitA, outgoingA );
+		r3SetSphereImpactMomentum( context, hitB, outgoingB );
+	}
+	r3AdvanceSpheres( context, count, remaining );
+
+	for ( int i = 0; i < count; ++i )
+	{
+		if ( drifts[i].shape != NULL )
+		{
+			r3BodyState* state = context->states + i;
+			state->deltaPosition = r3Vec3From3d( drifts[i].displacement );
+		}
+	}
+}

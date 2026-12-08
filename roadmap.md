@@ -9,8 +9,8 @@ ReBox3d is a 3D physics engine with a Box3D-style C API. The release goal is spe
 | Stage 0 · Classical fork | The C17 fork preserves MIT attribution and ships `compat_box3d.h`. The local Box3D reference and ReBox3d produce the same classical determinism hash and sleep tick. | Make the comparison reproducible from a fresh checkout. |
 | Stage 1 · SR translation | Complete. Analytic free flight and constant-force convergence, high-gamma state, body lifecycle, and the classical limit pass the validation suite. The simulation guide documents the opt-in API. | Contracted spheres and elastic impacts in Stage 3. |
 | Stage 2 · Clock and radio rendezvous | Complete. The shared rendezvous driver (`rendezvous.h`), analytic clock/convergence and null-ray Doppler tests, and the runnable `Clock & Radio Rendezvous` sample pass in standard and double-precision builds. | Contracted spheres and elastic impacts in Stage 3. |
-| Stage 3 · Elastic sphere impacts | In progress. Support points, tight lab-frame AABBs, pair contact geometry, and constant-velocity swept time of impact pass analytic aligned, transverse, grazing, oblique, and `0.99c` tests. | Center-of-momentum elastic response, four-momentum conservation, and world-step integration. |
-| Geometry and constraints | `r3Body_GetAffineTransform` exposes the contracted lab-time shape for rendering or custom queries. | The broad phase, built-in queries, contacts, continuous collision detection (CCD), and joints still use the classical paths. |
+| Stage 3 · Elastic sphere impacts | Complete. The scalar world solver advances smooth sphere pairs to swept contact and resolves their elastic response. Head-on and oblique solutions, boosted four-momentum, and accelerated impact convergence pass. | Inelastic impacts in Stage 4 and wider contact coverage in Stage 5. |
+| Geometry and constraints | `r3Body_GetAffineTransform` exposes the contracted lab-time shape. The scalar sphere solver uses contracted contact geometry and CCD. | Built-in queries, broad-phase proxies, other contact pairs, and joints retain the classical geometry and constraint paths. |
 | Energy and replay | Body getters expose translational energy. The classical recording path and tests exist. | Model where dissipated energy goes and preserve SR configuration and state through replay and checkpoints. |
 
 Keep the local `box3d/` reference untouched. Record the upstream revision and build settings for comparisons. Commit each roadmap stage when its exit criteria pass. Keep the remaining criteria visible for stages still in progress.
@@ -56,13 +56,28 @@ Start with two smooth, non-spinning spheres and a scalar solver. Build the elast
 
 Implement contracted sphere support and AABBs, then a swept sphere time-of-impact path. Use the resulting contact geometry and elastic oracle to validate the actual impulse solver with scaled `c`. Define the impact normal and response frame from the model and derive the effective mass from the change in relative motion. Establish the scalar behavior before reusing the wide solver.
 
-Contracted-sphere contact uses the Perram-Wertheim scale. Its sublevel sets are scaled copies of the convex Minkowski difference, so the scale is quasiconvex along a constant-velocity line. The sweep brackets the minimum with golden-section search and bisects to the first crossing. Each sphere holds the contraction axis of its current lab velocity, and the reported contact is at equal lab time. Acceleration, rotation, and a changing contraction axis within a step are outside this increment.
+Contracted-sphere contact uses the Perram-Wertheim scale. Its sublevel sets are scaled copies of the convex Minkowski difference, so the scale is quasiconvex along a constant-velocity line. The sweep brackets the minimum with golden-section search and bisects to the first crossing. Each sphere holds the contraction axis of its current lab velocity, and the reported contact is at equal lab time. Each drift segment holds velocity and contraction fixed. The impact solver updates both at contact and the force integrator updates them at substep boundaries.
 
-**Exit criteria**
+The Perram–Wertheim common normal `n` points from A to B in the lab. The
+transfer to B has a spatial component along `n`. The center-of-momentum
+velocity is `betaCM * c`, and the transfer's scaled lab energy component is
+`deltaE / c = dot(betaCM, deltaP)`. The inverse boost then gives zero COM
+energy transfer and scales the parallel component of `n` by `1 / gammaCM`.
+Its perpendicular component is unchanged. Normalize the result to get `n*`.
 
-- Equal-mass and unequal-mass head-on impacts match their center-of-momentum solution. Boosted runs match the transformed outgoing states and conserve total four-momentum within stated tolerances.
-- Contracted sphere bounds and contact distances agree with analytic aligned and transverse cases. Include the classical limit, grazing hits, and nearby misses.
-- Swept sphere tests advance to impact at high speeds, including `0.99c`, when the bodies would pass through each other in a discrete step. Measure convergence with step size and report limits of the equal-time shape model.
+Incoming COM spatial momenta are `p*` and `-p*`. The relative normal velocity
+is `g* = -dot(p*, n*) * c * (1/wA* + 1/wB*)`, where `w = E/c`. Reflection
+fixes both COM energies, so the change in `g*` per unit impulse is
+`c * (1/wA* + 1/wB*)`. The effective mass is its reciprocal and the elastic
+impulse is `-2 * effectiveMass * g*`. The solver boosts the transfer back to
+the lab and follows both outgoing trajectories for the rest of the substep.
+[Lorentz transformations and two-body kinematics](https://pdg.lbl.gov/2025/reviews/rpp2025-rev-kinematics.pdf)
+
+**Verified exit criteria**
+
+- Equal- and unequal-mass head-on impacts match independent COM solutions, including longitudinal and transverse boosts initialized on common lab-time slices. World tests bound outgoing velocity error by `2e-6 c`, relative total energy error by `2e-12`, and total momentum error from the float API by `2e-7 E_total/c`. The oblique world test computes its normal from the analytic ellipsoid surface. A separate scalar oblique test reaches COM gamma near 24,000.
+- Contracted support, bounds, and contact distances match analytic aligned and transverse cases. The tests cover the classical limit, exact grazing, and a transverse miss one float increment from grazing.
+- Swept world impacts split translation and proper time at contact, including a `0.99c` pair that crosses in one step with continuous collision disabled. Under equal and opposite constant forces, measured impact-time errors for steps of 1/16, 1/32, 1/64, and 1/128 s are 0.01347, 0.00676, 0.00336, and 0.00170 s. The transverse boosted case reaches the modeled surface about 0.99 ms before the transformed COM contact time. [Simulation guide](docs/simulation.md#elastic-sphere-impacts)
 
 ## Stage 4 · Inelastic impacts and energy accounting
 

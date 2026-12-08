@@ -1,0 +1,28 @@
+// SPDX-FileCopyrightText: 2026 ReBox3d contributors
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include "relativistic_sphere.h"
+
+typedef struct r3World r3World;
+typedef struct r3Shape r3Shape;
+typedef struct r3Body r3Body;
+typedef struct r3BodySim r3BodySim;
+typedef struct r3BodyState r3BodyState;
+typedef struct r3StepContext r3StepContext;
+
+typedef struct r3SphereDrift
+{
+	const r3Shape* shape;
+	r3RelativisticSphereMotion motion;
+	r3Vec3d displacement;
+	double inverseGamma;
+} r3SphereDrift;
+
+bool r3UsesRelativisticSphereImpact( r3World* world, const r3Shape* a, const r3BodySim* simA,
+									 const r3Shape* b, const r3BodySim* simB );
+void r3WakeRelativisticSphereTargets( r3World* world, float timeStep );
+void r3IntegrateRelativisticSphereDrift( r3StepContext* context );
+void r3SyncRelativisticSolverVelocity( const r3World* world, const r3Body* body, r3BodySim* sim,
+									   r3BodyState* state );

@@ -56,12 +56,22 @@ typedef struct r3RelativisticSphereMotion
 typedef struct r3RelativisticSphereSweep
 {
 	bool hit;
+	bool grazing;
 	double time;
+	double initialScaleSquared;
 	r3Vec3d normal;
 } r3RelativisticSphereSweep;
 
 // Earliest contact in [0, maxTime] for constant lab velocities. Time is in lab seconds.
 // The normal is the unit A-to-B common normal at contact, zero for coincident centers.
+// An initial contact records its squared scale. A grazing sweep reaches tangency
+// without a resolved crossing, within the contact tolerance.
 r3RelativisticSphereSweep r3ComputeRelativisticSphereSweep( r3RelativisticSphereMotion a,
 															r3RelativisticSphereMotion b,
 															double maxTime );
+
+// Reflect an approaching pair's relative momentum in its center-of-momentum frame.
+// The lab impulse is along the unit A-to-B contact normal. Masses must be positive, and
+// the incoming momenta must be on shell. Returns false when no impulse is needed.
+bool r3ResolveRelativisticSphereImpact( r3Vec4d* a, double massA, r3Vec4d* b, double massB,
+										double speedOfLight, r3Vec3d labNormal );

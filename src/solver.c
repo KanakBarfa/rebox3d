@@ -17,6 +17,7 @@
 #include "parallel_for.h"
 #include "physics_world.h"
 #include "platform.h"
+#include "relativistic_solver.h"
 #include "sensor.h"
 #include "shape.h"
 #include "solver_set.h"
@@ -64,8 +65,8 @@ typedef struct r3WorkerContext
 
 // The existing constraints work on a float velocity view. Import their edits without
 // re-deriving the unmodified components of the canonical state from rounded values.
-static void r3SyncRelativisticSolverVelocity( const r3World* world, const r3Body* body,
-											  r3BodySim* sim, r3BodyState* state )
+void r3SyncRelativisticSolverVelocity( const r3World* world, const r3Body* body, r3BodySim* sim,
+									   r3BodyState* state )
 {
 	double c = world->speedOfLight;
 	r3Vec3 old = r3SolverVelocityFromMomentum( sim->momentum, c );
@@ -268,15 +269,18 @@ static void r3IntegratePositionsTask( r3SolverBlock block, r3StepContext* contex
 
 		if ( isSpecialRelativity )
 		{
-			const r3Body* body = world->bodies.data + sim->bodyId;
-			r3SyncRelativisticSolverVelocity( world, body, sim, state );
-			double gamma = r3GammaFromMomentum( sim->momentum, r3BodyMomentumMass( body ),
-												world->speedOfLight );
-			sim->properTime += properTimeStep / gamma;
+			if ( context->sphereDrifts == NULL || context->sphereDrifts[i].shape == NULL )
+			{
+				const r3Body* body = world->bodies.data + sim->bodyId;
+				r3SyncRelativisticSolverVelocity( world, body, sim, state );
+				double gamma = r3GammaFromMomentum( sim->momentum, r3BodyMomentumMass( body ),
+													world->speedOfLight );
+				sim->properTime += properTimeStep / gamma;
 
-			r3Vec3d velocity = r3VelocityFromMomentum( sim->momentum, world->speedOfLight );
-			state->deltaPosition =
-				r3Add( state->deltaPosition, r3Vec3From3d( r3Scale3d( (double)h, velocity ) ) );
+				r3Vec3d velocity = r3VelocityFromMomentum( sim->momentum, world->speedOfLight );
+				state->deltaPosition =
+					r3Add( state->deltaPosition, r3Vec3From3d( r3Scale3d( (double)h, velocity ) ) );
+			}
 		}
 		else
 		{
@@ -464,6 +468,12 @@ static bool r3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 
 	r3BodySim* bodySim = r3GetBodySim( world, body );
 	R3_ASSERT( body->type == r3_staticBody || ( fastBodySim->flags & r3_isBullet ) );
+
+	if ( !isSensor &&
+		 r3UsesRelativisticSphereImpact( world, fastShape, fastBodySim, shape, bodySim ) )
+	{
+		return true;
+	}
 
 	// Skip bullets
 	if ( body->flags & r3_isBullet )
@@ -879,6 +889,7 @@ static void r3FinalizeBodiesTask( int startIndex, int endIndex, int workerIndex,
 		// as part of the code below.
 		body->flags &= ~r3_bodyTransientFlags;
 		sim->flags &= ~( r3_isFast | r3_bodyTransientFlags );
+		sim->flags |= state->flags & r3_hadTimeOfImpact;
 
 		// The body state flag knows about speed capping (used for debug draw).
 		body->flags |= ( state->flags & r3_isSpeedCapped );
@@ -1398,6 +1409,10 @@ static void r3SolverTask( void* taskContext )
 			profile->solveImpulses += r3GetMillisecondsAndReset( &ticks );
 
 			// Integrate positions
+			if ( context->sphereDrifts != NULL )
+			{
+				r3IntegrateRelativisticSphereDrift( context );
+			}
 			R3_ASSERT( stages[iterationStageIndex].type == r3_stageIntegratePositions );
 			syncBits = ( bodySyncIndex << 16 ) | iterationStageIndex;
 			r3ExecuteMainStage( stages + iterationStageIndex, context, syncBits );
@@ -1589,6 +1604,12 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 		// Prepare buffers for continuous collision (fast bodies)
 		r3AtomicStoreInt( &stepContext->bulletBodyCount, 0 );
 		stepContext->bulletBodies = r3StackAlloc( &world->stack, awakeBodyCount * sizeof( int ), "bullet bodies" );
+		if ( world->relativityMode == r3_relativitySpecial && awakeBodyCount > 1 )
+		{
+			stepContext->sphereDrifts =
+				r3StackAlloc( &world->stack, awakeBodyCount * sizeof( r3SphereDrift ),
+							  "relativistic sphere drift" );
+		}
 
 		r3ConstraintGraph* graph = &world->constraintGraph;
 		r3GraphColor* colors = graph->colors;
@@ -2358,6 +2379,10 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 		r3TracyCZoneEnd( bullets );
 	}
 
+	if ( stepContext->sphereDrifts != NULL )
+	{
+		r3StackFree( &world->stack, stepContext->sphereDrifts );
+	}
 	r3StackFree( &world->stack, stepContext->bulletBodies );
 	stepContext->bulletBodies = NULL;
 	r3AtomicStoreInt( &stepContext->bulletBodyCount, 0 );
