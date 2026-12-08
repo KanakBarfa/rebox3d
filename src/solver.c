@@ -144,6 +144,10 @@ static void r3IntegrateVelocitiesTask( r3SolverBlock block, r3StepContext* conte
 
 				force = r3ApplyLinearMotionLocks( state->flags, force );
 				r3Vec4d beforeKick = sim->momentum;
+				if ( context->sphereDrifts != NULL )
+				{
+					context->sphereDrifts[i].beforeKick = beforeKick;
+				}
 				r3Vec3d p =
 					r3Add3d( r3SpatialMomentum( sim->momentum ), r3Scale3d( (double)h, force ) );
 				r3Vec3d kickedMomentum = p;
@@ -430,6 +434,8 @@ typedef struct r3ContinuousContext
 	// World base for re-centering sweeps. Keeps TOI in float precision far from the origin.
 	r3Pos base;
 	float fraction;
+	bool ignoreSensors;
+	bool ignoreStaticSolids;
 	r3SensorHit sensorHits[B2_MAX_CONTINUOUS_SENSOR_HITS];
 	float sensorFractions[B2_MAX_CONTINUOUS_SENSOR_HITS];
 	int sensorCount;
@@ -469,7 +475,9 @@ static bool r3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 
 	// Skip sensors unless both shapes want sensor events
 	bool isSensor = shape->sensorIndex != R3_NULL_INDEX;
-	if ( isSensor && ( ( shape->flags & r3_enableSensorEvents ) == 0 || ( fastShape->flags & r3_enableSensorEvents ) == 0 ) )
+	if ( isSensor &&
+		 ( continuousContext->ignoreSensors || ( shape->flags & r3_enableSensorEvents ) == 0 ||
+		   ( fastShape->flags & r3_enableSensorEvents ) == 0 ) )
 	{
 		return true;
 	}
@@ -482,6 +490,10 @@ static bool r3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 	}
 
 	r3Body* body = r3Array_Get( world->bodies, shape->bodyId );
+	if ( !isSensor && body->type == r3_staticBody && continuousContext->ignoreStaticSolids )
+	{
+		return true;
+	}
 
 	r3BodySim* bodySim = r3GetBodySim( world, body );
 	R3_ASSERT( body->type == r3_staticBody || ( fastBodySim->flags & r3_isBullet ) );
@@ -549,7 +561,8 @@ static bool r3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 	{
 		bool didHit = true;
 
-		if ( didHit && ( ( shape->flags & r3_enablePreSolveEvents ) || ( fastShape->flags & r3_enablePreSolveEvents ) ) )
+		if ( world->preSolveFcn != NULL &&
+			 ( ( shape->flags | fastShape->flags ) & r3_enablePreSolveEvents ) != 0 )
 		{
 			r3ShapeId shapeIdA = { shape->id + 1, world->worldId, shape->generation };
 			r3ShapeId shapeIdB = { fastShape->id + 1, world->worldId, fastShape->generation };
@@ -568,6 +581,43 @@ static bool r3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 
 	// Continue query
 	return true;
+}
+
+float r3SweepSphereAgainstStatics( r3World* world, r3BodySim* sim, int shapeId, r3Vec3d start,
+								   r3Vec3d end )
+{
+	r3DynamicTree* tree = world->broadPhase.trees + r3_staticBody;
+	if ( tree->proxyCount == 0 )
+	{
+		return 1.0f;
+	}
+
+	r3Shape* shape = world->shapes.data + shapeId;
+	r3ContinuousContext context = {
+		.world = world,
+		.fastBodySim = sim,
+		.fastShape = shape,
+		.base = sim->center,
+		.fraction = 1.0f,
+		.ignoreSensors = true,
+		.sweep =
+			{
+				.c1 = r3Vec3From3d( start ),
+				.c2 = r3Vec3From3d( end ),
+				.q1 = sim->transform.q,
+				.q2 = sim->transform.q,
+				.localCenter = sim->localCenter,
+			},
+	};
+	r3Vec3 offset = r3RotateVector( sim->transform.q, sim->localCenter );
+	r3Transform xf1 = { r3Sub( context.sweep.c1, offset ), sim->transform.q };
+	r3Transform xf2 = { r3Sub( context.sweep.c2, offset ), sim->transform.q };
+	r3AABB localBounds =
+		r3AABB_Union( r3ComputeShapeAABB( shape, xf1 ), r3ComputeShapeAABB( shape, xf2 ) );
+	r3AABB bounds = r3OffsetAABB( localBounds, context.base );
+	r3DynamicTree_Query( tree, bounds, R3_DEFAULT_MASK_BITS, false, r3ContinuousQueryCallback,
+						 &context );
+	return context.fraction;
 }
 
 static bool r3IsShapeFast( const r3Shape* shape, r3Vec3 centroid1, r3Vec3 centroid2, float rotationChord, float safetyFactor )
@@ -600,10 +650,12 @@ static bool r3IsShapeFast( const r3Shape* shape, r3Vec3 centroid1, r3Vec3 centro
 }
 
 // Continuous collision of dynamic versus static
-static void r3SolveContinuous( r3World* world, int bodySimIndex, r3TaskContext* taskContext, float dt )
+static void r3SolveContinuous( r3StepContext* stepContext, int bodySimIndex,
+							   r3TaskContext* taskContext )
 {
 	r3TracyCZoneNC( ccd, "CCD", r3_colorDarkGoldenRod, true );
 
+	r3World* world = stepContext->world;
 	r3SolverSet* awakeSet = r3Array_Get( world->solverSets, r3_awakeSet );
 	r3BodySim* fastBodySim = r3Array_Get( awakeSet->bodySims, bodySimIndex );
 	R3_VALIDATE( fastBodySim->flags & r3_isFast );
@@ -632,6 +684,8 @@ static void r3SolveContinuous( r3World* world, int bodySimIndex, r3TaskContext* 
 	context.base = base;
 	context.fastBodySim = fastBodySim;
 	context.fraction = 1.0f;
+	context.ignoreStaticSolids =
+		stepContext->sphereDrifts != NULL && stepContext->sphereDrifts[bodySimIndex].shape != NULL;
 
 	bool isBullet = ( fastBodySim->flags & r3_isBullet ) != 0;
 	float safetyFactor = fastBody->safetyFactor;
@@ -707,7 +761,7 @@ static void r3SolveContinuous( r3World* world, int bodySimIndex, r3TaskContext* 
 		// Timeloss means there is a lost gravity contribution. Other forces and torques are ignored for now.
 		r3BodyState* fastBodyState = r3Array_Get( awakeSet->bodyStates, bodySimIndex );
 		r3Vec3 v = fastBodyState->linearVelocity;
-		float timeLoss = ( 1.0f - context.fraction ) * dt;
+		float timeLoss = ( 1.0f - context.fraction ) * stepContext->dt;
 		r3Vec3 dv = r3MulSV( -timeLoss * fastBodySim->gravityScale, world->gravity );
 		dv.x = ( fastBodyState->flags & r3_lockLinearX ) ? 0.0f : dv.x;
 		dv.y = ( fastBodyState->flags & r3_lockLinearY ) ? 0.0f : dv.y;
@@ -933,7 +987,7 @@ static void r3FinalizeBodiesTask( int startIndex, int endIndex, int workerIndex,
 				}
 				else
 				{
-					r3SolveContinuous( world, simIndex, taskContext, timeStep );
+					r3SolveContinuous( stepContext, simIndex, taskContext );
 				}
 			}
 			else
@@ -1574,7 +1628,7 @@ static void r3BulletBodyTask( int startIndex, int endIndex, int workerIndex, voi
 	for ( int i = startIndex; i < endIndex; ++i )
 	{
 		int simIndex = stepContext->bulletBodies[i];
-		r3SolveContinuous( stepContext->world, simIndex, taskContext, stepContext->dt );
+		r3SolveContinuous( stepContext, simIndex, taskContext );
 	}
 
 	r3TracyCZoneEnd( bullet_body_task );
@@ -1630,9 +1684,10 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 		}
 		if ( world->relativityMode == r3_relativitySpecial && awakeBodyCount > 1 )
 		{
+			size_t size = awakeBodyCount * sizeof( r3SphereDrift );
 			stepContext->sphereDrifts =
-				r3StackAlloc( &world->stack, awakeBodyCount * sizeof( r3SphereDrift ),
-							  "relativistic sphere drift" );
+				r3StackAlloc( &world->stack, size, "relativistic sphere drift" );
+			memset( stepContext->sphereDrifts, 0, size );
 		}
 
 		r3ConstraintGraph* graph = &world->constraintGraph;

@@ -1337,10 +1337,46 @@ static int CompoundSerializeBadNodeCount( void )
 	return 0;
 }
 
+static int RejectedBakedCompoundTypeChangeTest( void )
+{
+	r3BoxHull box = r3MakeBoxHull( 0.5f, 0.5f, 0.5f );
+	r3CompoundHullDef hull = {
+		.hull = &box.base,
+		.transform = r3Transform_identity,
+		.material = r3DefaultSurfaceMaterial(),
+	};
+	r3CompoundDef compoundDef = { .hulls = &hull, .hullCount = 1 };
+	r3CompoundData* compound = r3CreateCompound( &compoundDef );
+	ENSURE( compound != NULL );
+
+	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.gravity = r3Vec3_zero;
+	r3WorldId world = r3CreateWorld( &worldDef );
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	r3BodyId ground = r3CreateBody( world, &bodyDef );
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	ENSURE( r3Shape_IsValid( r3CreateBakedCompoundShape( ground, &shapeDef, compound ) ) );
+
+	bodyDef.type = r3_dynamicBody;
+	bodyDef.position.x = 10.0f;
+	bodyDef.linearVelocity.x = 2.0f;
+	r3BodyId moving = r3CreateBody( world, &bodyDef );
+	r3Sphere sphere = { .radius = 0.5f };
+	r3CreateSphereShape( moving, &shapeDef, &sphere );
+	r3Body_SetType( ground, r3_dynamicBody );
+	ENSURE( r3Body_GetType( ground ) == r3_staticBody );
+	r3World_Step( world, 0.125f, 1 );
+	ENSURE_SMALL( r3Body_GetPosition( moving ).x - 10.25, 1e-6 );
+	r3DestroyWorld( world );
+	r3DestroyCompound( compound );
+	return 0;
+}
+
 int CompoundTest( void )
 {
 	RUN_SUBTEST( CompoundCreateMixed );
 	RUN_SUBTEST( CompoundCreateSingleType );
+	RUN_SUBTEST( RejectedBakedCompoundTypeChangeTest );
 
 	RUN_SUBTEST( CompoundMaterialDedup );
 	RUN_SUBTEST( CompoundMaterialDistinct );

@@ -91,16 +91,24 @@ static r3Vec3d r3SphereCenterDifference( const r3BodySim* a, const r3BodySim* b 
 					  (double)b->center.z - (double)a->center.z };
 }
 
+static r3RelativisticSphere r3MakeImpactSphere( const r3World* world, const r3Shape* shape,
+												double inverseGamma, r3Vec3d velocity )
+{
+	return r3MakeRelativisticSphere( shape->sphere.radius, velocity,
+									 world->contractShapes ? inverseGamma : 1.0 );
+}
+
 static void r3UpdateSphereMotion( const r3World* world, const r3Body* body, const r3BodySim* sim,
 								  r3SphereDrift* drift )
 {
-	double inverseGamma = r3BodyMomentumMass( body, sim, world->speedOfLight ) *
-						  world->speedOfLight / sim->momentum.w;
+	double restMomentum =
+		r3BodyMomentumMass( body, sim, world->speedOfLight ) * world->speedOfLight;
+	double inverseGamma = restMomentum / sim->momentum.w;
 	r3Vec3d velocity = r3VelocityFromMomentum( sim->momentum, world->speedOfLight );
 	drift->inverseGamma = inverseGamma;
+	drift->restMomentum = restMomentum;
 	drift->motion.velocity = velocity;
-	drift->motion.sphere = r3MakeRelativisticSphere( drift->shape->sphere.radius, velocity,
-													 world->contractShapes ? inverseGamma : 1.0 );
+	drift->motion.sphere = r3MakeImpactSphere( world, drift->shape, inverseGamma, velocity );
 }
 
 static r3Vec3d r3SpherePositionRoundoff( r3Pos center, r3Vec3d displacement )
@@ -145,6 +153,25 @@ static bool r3IsSphereImpactCandidate( r3RelativisticSphereSweep sweep, bool con
 	double penetration =
 		( 1.0 - sweep.initialScaleSquared ) * width / ( 1.0 + sqrt( sweep.initialScaleSquared ) );
 	return width > 0.0 && penetration <= roundoff;
+}
+
+static bool r3SphereKickCausedOverlap( const r3World* world, const r3SphereDrift* a,
+									   const r3SphereDrift* b, r3Vec3d separation )
+{
+	if ( !world->contractShapes || a->hadSphereImpact || b->hadSphereImpact )
+	{
+		return false;
+	}
+
+	double c = world->speedOfLight;
+	r3RelativisticSphere previousA =
+		r3MakeImpactSphere( world, a->shape, a->restMomentum / a->beforeKick.w,
+							r3VelocityFromMomentum( a->beforeKick, c ) );
+	r3RelativisticSphere previousB =
+		r3MakeImpactSphere( world, b->shape, b->restMomentum / b->beforeKick.w,
+							r3VelocityFromMomentum( b->beforeKick, c ) );
+	return r3ComputeRelativisticSphereContact( previousA, previousB, separation ).type ==
+		   r3_sphereSeparated;
 }
 
 void r3WakeRelativisticSphereTargets( r3World* world, float timeStep )
@@ -216,8 +243,11 @@ static void r3AdvanceSpheres( r3StepContext* context, int count, double time )
 		r3SphereDrift* drift = context->sphereDrifts + i;
 		if ( drift->shape != NULL )
 		{
-			drift->displacement =
-				r3Add3d( drift->displacement, r3Scale3d( time, drift->motion.velocity ) );
+			if ( !drift->staticBlocked )
+			{
+				drift->displacement =
+					r3Add3d( drift->displacement, r3Scale3d( time, drift->motion.velocity ) );
+			}
 			context->sims[i].properTime += time * drift->inverseGamma;
 		}
 	}
@@ -257,7 +287,9 @@ static void r3SetSphereImpactMomentum( r3StepContext* context, int index, r3Vec4
 	}
 	state->flags |= r3_hadTimeOfImpact;
 	state->linearVelocity = r3SolverVelocityFromMomentum( sim->momentum, world->speedOfLight );
-	r3UpdateSphereMotion( world, body, sim, context->sphereDrifts + index );
+	r3SphereDrift* drift = context->sphereDrifts + index;
+	drift->hadSphereImpact = true;
+	r3UpdateSphereMotion( world, body, sim, drift );
 }
 
 void r3IntegrateRelativisticSphereDrift( r3StepContext* context )
@@ -269,7 +301,8 @@ void r3IntegrateRelativisticSphereDrift( r3StepContext* context )
 	{
 		r3BodySim* sim = context->sims + i;
 		const r3Body* body = world->bodies.data + sim->bodyId;
-		drifts[i] = (r3SphereDrift){ 0 };
+		drifts[i].shape = NULL;
+		drifts[i].hadSphereImpact = false;
 		if ( body->shapeCount == 1 )
 		{
 			const r3Shape* shape = world->shapes.data + body->headShapeId;
@@ -286,6 +319,7 @@ void r3IntegrateRelativisticSphereDrift( r3StepContext* context )
 	}
 
 	double remaining = (double)context->dt / context->subStepCount;
+	bool atSubstepStart = true;
 	// The bounded serial event loop handles sequential isolated impacts. Simultaneous
 	// multi-contact response and dense collision cascades require a constraint solver.
 	const int maxImpacts = r3MaxInt( 64, 4 * count );
@@ -296,6 +330,31 @@ void r3IntegrateRelativisticSphereDrift( r3StepContext* context )
 		double earliest = world->enableContinuous ? remaining : 0.0;
 		r3Vec4d outgoingA = { 0 }, outgoingB = { 0 };
 		double heatA = 0.0, heatB = 0.0;
+
+		// Query the classical static geometry along the current segment. A static
+		// TOI truncates that body's drift, preserving the classical velocity rule.
+		if ( world->enableContinuous )
+		{
+			for ( int i = 0; i < count; ++i )
+			{
+				const r3SphereDrift* drift = drifts + i;
+				if ( drift->shape == NULL || drift->staticBlocked ||
+					 r3Dot3d( drift->motion.velocity, drift->motion.velocity ) == 0.0 )
+				{
+					continue;
+				}
+				r3Vec3d end =
+					r3Add3d( drift->displacement, r3Scale3d( earliest, drift->motion.velocity ) );
+				float fraction = r3SweepSphereAgainstStatics(
+					world, context->sims + i, drift->shape->id, drift->displacement, end );
+				if ( fraction < 1.0f )
+				{
+					earliest *= fraction;
+					hitA = i;
+				}
+			}
+		}
+
 		for ( int i = 0; i < count; ++i )
 		{
 			const r3SphereDrift* a = drifts + i;
@@ -303,11 +362,16 @@ void r3IntegrateRelativisticSphereDrift( r3StepContext* context )
 			{
 				continue;
 			}
+			r3RelativisticSphereMotion motionA = a->motion;
+			if ( a->staticBlocked )
+			{
+				motionA.velocity = (r3Vec3d){ 0 };
+			}
 
 			for ( int j = i + 1; j < count; ++j )
 			{
 				const r3SphereDrift* b = drifts + j;
-				if ( b->shape == NULL ||
+				if ( b->shape == NULL || ( a->staticBlocked && b->staticBlocked ) ||
 					 !r3ShouldShapesCollide( a->shape->filter, b->shape->filter ) )
 				{
 					continue;
@@ -318,10 +382,20 @@ void r3IntegrateRelativisticSphereDrift( r3StepContext* context )
 				r3RelativisticSphereMotion motionB = b->motion;
 				motionB.center = r3Add3d( r3SphereCenterDifference( simA, simB ),
 										  r3Sub3d( b->displacement, a->displacement ) );
+				if ( b->staticBlocked )
+				{
+					motionB.velocity = (r3Vec3d){ 0 };
+				}
 				r3RelativisticSphereSweep sweep =
-					r3ComputeRelativisticSphereSweep( a->motion, motionB, earliest );
-				if ( !r3IsSphereImpactCandidate( sweep, world->enableContinuous, a, b ) ||
+					r3ComputeRelativisticSphereSweep( motionA, motionB, earliest );
+				if ( !sweep.hit || sweep.grazing ||
 					 ( hitA != R3_NULL_INDEX && sweep.time >= earliest ) )
+				{
+					continue;
+				}
+				if ( !r3IsSphereImpactCandidate( sweep, world->enableContinuous, a, b ) &&
+					 !( atSubstepStart &&
+						r3SphereKickCausedOverlap( world, a, b, motionB.center ) ) )
 				{
 					continue;
 				}
@@ -330,6 +404,21 @@ void r3IntegrateRelativisticSphereDrift( r3StepContext* context )
 					r3GetRelativisticSphereRestitution( world, a->shape, simA, b->shape, simB );
 				if ( restitution < 0.0 )
 				{
+					continue;
+				}
+
+				// A clipped sphere's response depends on the wall constraint. Keep
+				// its shape solid and defer the coupled impulse to the next step.
+				if ( a->staticBlocked || b->staticBlocked )
+				{
+					r3Vec3d relativeVelocity = r3Sub3d( motionB.velocity, motionA.velocity );
+					if ( r3Dot3d( relativeVelocity, sweep.normal ) < 0.0 &&
+						 r3FilterRelativisticSpherePair( world, a->shape, b->shape ) )
+					{
+						earliest = sweep.time;
+						hitA = a->staticBlocked ? j : i;
+						hitB = R3_NULL_INDEX;
+					}
 					continue;
 				}
 
@@ -361,8 +450,17 @@ void r3IntegrateRelativisticSphereDrift( r3StepContext* context )
 
 		r3AdvanceSpheres( context, count, earliest );
 		remaining -= earliest;
-		r3SetSphereImpactMomentum( context, hitA, outgoingA, heatA );
-		r3SetSphereImpactMomentum( context, hitB, outgoingB, heatB );
+		atSubstepStart = atSubstepStart && earliest == 0.0;
+		if ( hitB == R3_NULL_INDEX )
+		{
+			drifts[hitA].staticBlocked = true;
+			context->states[hitA].flags |= r3_hadTimeOfImpact;
+		}
+		else
+		{
+			r3SetSphereImpactMomentum( context, hitA, outgoingA, heatA );
+			r3SetSphereImpactMomentum( context, hitB, outgoingB, heatB );
+		}
 	}
 	r3AdvanceSpheres( context, count, remaining );
 

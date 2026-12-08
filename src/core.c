@@ -231,7 +231,10 @@ int64_t r3GetByteCount( void )
 void* r3AllocZero( size_t size )
 {
 	void* mem = r3Alloc( size );
-	memset( mem, 0, size );
+	if ( size > 0 )
+	{
+		memset( mem, 0, size );
+	}
 	return mem;
 }
 

@@ -1810,13 +1810,11 @@ void r3Body_SetType( r3BodyId bodyId, r3BodyType type )
 
 	R3_REC( world, BodySetType, bodyId, (int32_t)type );
 
-	world->locked = true;
 	r3Body* body = r3GetBodyFullId( world, bodyId );
 
 	r3BodyType originalType = body->type;
 	if ( originalType == type )
 	{
-		world->locked = false;
 		return;
 	}
 
@@ -1836,6 +1834,7 @@ void r3Body_SetType( r3BodyId bodyId, r3BodyType type )
 		}
 	}
 
+	world->locked = true;
 	double previousMomentumMass =
 		r3BodyMomentumMass( body, r3GetBodySim( world, body ), world->speedOfLight );
 
@@ -2282,20 +2281,44 @@ void r3Body_SetInternalEnergy( r3BodyId bodyId, double internalEnergy )
 	r3Body* body = r3GetBodyFullId( world, bodyId );
 	r3BodySim* sim = r3GetBodySim( world, body );
 	double c = world->speedOfLight;
-	double previousMass = r3BodyMomentumMass( body, sim, c );
-	sim->internalEnergy = internalEnergy;
+	double heatMass = ( internalEnergy / c ) / c;
+	if ( heatMass > FLT_MAX )
+	{
+		return;
+	}
+
 	if ( world->relativityMode == r3_relativitySpecial && body->type == r3_dynamicBody &&
 		 body->mass > 0.0f )
 	{
-		double mass = r3BodyMomentumMass( body, sim, c );
+		double previousMass = r3BodyMomentumMass( body, sim, c );
+		double mass = body->mass + heatMass;
+		double scale = mass / body->mass;
+		if ( mass > FLT_MAX || scale > FLT_MAX ||
+			 !r3IsValidMatrix3( r3MulSM( (float)scale, sim->inertia ) ) )
+		{
+			return;
+		}
+
 		r3Vec3d p = r3Scale3d( mass / previousMass, r3SpatialMomentum( sim->momentum ) );
-		sim->momentum = r3MomentumFromSpatial( p, mass, c );
+		r3Vec4d momentum = r3MomentumFromSpatial( p, mass, c );
+		if ( !isfinite( r3TotalEnergy( momentum, c ) ) || fabs( p.x ) > FLT_MAX ||
+			 fabs( p.y ) > FLT_MAX || fabs( p.z ) > FLT_MAX )
+		{
+			return;
+		}
+
+		sim->internalEnergy = internalEnergy;
+		sim->momentum = momentum;
 		r3RefreshBodyEffectiveMass( world, body, sim );
 		r3BodyState* state = r3GetBodyState( world, body );
 		if ( state != NULL )
 		{
 			state->linearVelocity = r3SolverVelocityFromMomentum( sim->momentum, c );
 		}
+	}
+	else
+	{
+		sim->internalEnergy = internalEnergy;
 	}
 }
 

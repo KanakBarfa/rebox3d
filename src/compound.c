@@ -584,8 +584,12 @@ r3CompoundData* r3CreateCompound( const r3CompoundDef* def )
 		hullInstances[i].hullOffset = sharedHulls[sharedIndex].hullOffset;
 	}
 
-	r3HullInstance* destinationHullInstances = (r3HullInstance*)( (intptr_t)compound + hullArrayOffset );
-	memcpy( destinationHullInstances, hullInstances, hullCount * sizeof( r3HullInstance ) );
+	if ( hullCount > 0 )
+	{
+		r3HullInstance* destinationHullInstances =
+			(r3HullInstance*)( (intptr_t)compound + hullArrayOffset );
+		memcpy( destinationHullInstances, hullInstances, hullCount * sizeof( r3HullInstance ) );
+	}
 
 	for ( int i = 0; i < sharedHullCount; ++i )
 	{
@@ -608,8 +612,12 @@ r3CompoundData* r3CreateCompound( const r3CompoundDef* def )
 		meshInstances[i].materialOffset = (uint32_t)meshMaterialMapOffset + materialStart * (uint32_t)sizeof( uint16_t );
 	}
 
-	r3MeshInstance* destinationMeshInstances = (r3MeshInstance*)( (intptr_t)compound + meshArrayOffset );
-	memcpy( destinationMeshInstances, meshInstances, meshCount * sizeof( r3MeshInstance ) );
+	if ( meshCount > 0 )
+	{
+		r3MeshInstance* destinationMeshInstances =
+			(r3MeshInstance*)( (intptr_t)compound + meshArrayOffset );
+		memcpy( destinationMeshInstances, meshInstances, meshCount * sizeof( r3MeshInstance ) );
+	}
 
 	if ( meshMaterialTotal > 0 )
 	{

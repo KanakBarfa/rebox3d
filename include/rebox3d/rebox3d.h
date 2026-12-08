@@ -752,6 +752,7 @@ R3_API double r3Body_GetInternalEnergy( r3BodyId bodyId );
 
 /// Set nonnegative finite rest-frame internal energy. In special relativity mode this edits
 /// the mass shell of a massive dynamic body at fixed velocity.
+/// An edit outside the representable mass, momentum, or inertia range is ignored.
 R3_API void r3Body_SetInternalEnergy( r3BodyId bodyId, double internalEnergy );
 
 /// Get the rotational inertia of the body in local space, usually in kg*m^2. In special

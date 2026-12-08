@@ -272,11 +272,19 @@ angular work, and classical contacts and joints fall outside this budget.
 
 The supported scenarios are isolated, smooth, non-spinning impacts.
 Continuous collision resolves entry through the incoming surface. It also
-accepts an approaching overlap within the roundoff of stored positions. Deep
-overlaps can persist briefly if a sphere expands after an impulse, and the
-solver supplies no depenetration for these overlaps. Sleeping targets can be
+accepts an approaching overlap within the roundoff of stored positions or
+contact introduced when a force or damping kick expands previously separated
+spheres at a substep boundary. Deep overlaps can persist briefly if a sphere
+expands after an impulse, and the solver supplies no depenetration for these
+overlaps. Sleeping targets can be
 woken by a sweep of the incoming velocities at the start of the world step.
 Keep both bodies awake for impacts driven by acceleration within that step.
+The scalar drift checks classical static geometry along each sphere flight
+segment. A static time of impact clips the sphere's translation at contact
+and retains its momentum for the next world step, when the classical contact
+solver handles the response. Other eligible spheres can be stopped by the
+clipped sphere during the same step. The coupled response is deferred.
+Other classical interactions use their existing paths.
 The scalar pair search is exhaustive and the event loop has a per-substep
 limit. Simultaneous contacts, contact and hit events for scalar sphere
 pairs, built-in contracted queries and broad-phase proxies, spin and

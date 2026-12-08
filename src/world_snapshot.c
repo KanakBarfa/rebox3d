@@ -1304,7 +1304,7 @@ bool r3DeserializeIntoShell( const uint8_t* data, int size, r3World* world, r3Re
 		{
 			r->ok = false;
 		}
-		if ( r->ok )
+		if ( r->ok && sensorCount > 0 )
 		{
 			r3Array_Resize( world->sensors, sensorCount );
 			memset( world->sensors.data, 0, (size_t)sensorCount * sizeof( r3Sensor ) );
@@ -1333,7 +1333,7 @@ bool r3DeserializeIntoShell( const uint8_t* data, int size, r3World* world, r3Re
 		{
 			r->ok = false;
 		}
-		if ( r->ok )
+		if ( r->ok && islandCount > 0 )
 		{
 			r3Array_Resize( world->islands, islandCount );
 			memset( world->islands.data, 0, (size_t)islandCount * sizeof( r3Island ) );
