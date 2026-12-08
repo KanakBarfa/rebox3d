@@ -232,7 +232,7 @@ typedef struct r3BodySim
 	// Proper time accumulated while enabled in special relativity mode.
 	double properTime;
 
-	// Energy tracked for dissipative interactions.
+	// Rest-frame heat added to the cold mass and inertia in special relativity mode.
 	double internalEnergy;
 
 	// Index of r3Body
@@ -270,10 +270,15 @@ static inline r3Vec3d r3ApplyLinearMotionLocks( uint32_t flags, r3Vec3d vector )
 	return vector;
 }
 
-static inline double r3BodyMomentumMass( const r3Body* body )
+static inline double r3BodyMomentumMass( const r3Body* body, const r3BodySim* sim,
+										 double speedOfLight )
 {
-	return body->type == r3_dynamicBody && body->mass > 0.0f ? (double)body->mass : 1.0;
+	return body->type == r3_dynamicBody && body->mass > 0.0f
+			   ? (double)body->mass + ( sim->internalEnergy / speedOfLight ) / speedOfLight
+			   : 1.0;
 }
+
+void r3RefreshBodyEffectiveMass( const r3World* world, const r3Body* body, r3BodySim* sim );
 void r3RefreshBodyContactIndices( r3World* world, r3Body* body );
 
 // Encode the body sim index for storage in the contact.

@@ -158,6 +158,14 @@ static inline double r3TotalEnergy( r3Vec4d momentum, double speedOfLight )
 	return momentum.w * speedOfLight;
 }
 
+// Same mass shell on both sides. Evaluate E_after - E_before without subtracting rest energies.
+static inline double r3EnergyChangeAtFixedMass( r3Vec4d before, r3Vec4d after, double speedOfLight )
+{
+	r3Vec3d a = r3SpatialMomentum( before );
+	r3Vec3d b = r3SpatialMomentum( after );
+	return ( speedOfLight / ( before.w + after.w ) ) * r3Dot3d( r3Sub3d( b, a ), r3Add3d( b, a ) );
+}
+
 static inline double r3KineticEnergy( r3Vec4d momentum, double restMass, double speedOfLight )
 {
 	if ( restMass <= 0.0 || speedOfLight <= 0.0 )

@@ -239,6 +239,7 @@ typedef struct r3World
 	double maxGamma;
 	bool contractShapes;
 	bool enableEnergyAccounting;
+	r3EnergyBudget energyBudget;
 	float hitEventThreshold;
 	float restitutionThreshold;
 	int restitutionIterations;

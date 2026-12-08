@@ -253,17 +253,22 @@ R3_API void r3World_SetMaxGamma( r3WorldId worldId, double maxGamma );
 /// Get the maximum Lorentz factor for translating bodies in special relativity mode.
 R3_API double r3World_GetMaxGamma( r3WorldId worldId );
 
-/// Enable or disable lab-time shape contraction in r3Body_GetAffineTransform.
+/// Enable or disable lab-time shape contraction in r3Body_GetAffineTransform and the scalar sphere
+/// solver.
 R3_API void r3World_SetContractShapes( r3WorldId worldId, bool flag );
 
 /// Is lab-time shape contraction enabled?
 R3_API bool r3World_GetContractShapes( r3WorldId worldId );
 
-/// Enable or disable internal energy accounting.
+/// Enable or disable automatic heating for inelastic sphere impacts and per-step energy accounting.
 R3_API void r3World_SetEnergyAccounting( r3WorldId worldId, bool flag );
 
 /// Is internal energy accounting enabled?
 R3_API bool r3World_GetEnergyAccounting( r3WorldId worldId );
+
+/// Return the measured energy changes from the latest world step. Prescribed motion,
+/// direct state edits, classical constraints, angular work and sleep are outside this budget.
+R3_API r3EnergyBudget r3World_GetEnergyBudget( r3WorldId worldId );
 
 /// Set the tolerance for gyroscopic torque. [0, 1]
 /// @note modifying this only affects new bodies or bodies that get their mass updated.
@@ -712,8 +717,8 @@ R3_API void r3Body_ApplyAngularImpulse( r3BodyId bodyId, r3Vec3 impulse, bool wa
 /// r3Body_GetMass.
 R3_API float r3Body_GetRestMass( r3BodyId bodyId );
 
-/// Get the mass of the body, usually in kilograms. In special relativity mode this is the rest
-/// mass.
+/// Get the mass of the body, usually in kilograms. In special relativity mode this is the
+/// rest mass, including stored internal energy divided by the squared speed of light.
 R3_API float r3Body_GetMass( r3BodyId bodyId );
 
 /// Get the relativistic mass gamma * restMass. Returns the rest mass when relativity is off.
@@ -745,14 +750,15 @@ R3_API double r3Body_GetProperTime( r3BodyId bodyId );
 /// Get the internal energy tracked for dissipative interactions.
 R3_API double r3Body_GetInternalEnergy( r3BodyId bodyId );
 
-/// Set the internal energy tracked for dissipative interactions.
+/// Set nonnegative finite rest-frame internal energy. In special relativity mode this edits
+/// the mass shell of a massive dynamic body at fixed velocity.
 R3_API void r3Body_SetInternalEnergy( r3BodyId bodyId, double internalEnergy );
 
 /// Get the rotational inertia of the body in local space, usually in kg*m^2. In special
 /// relativity mode this is the rest-frame inertia.
 R3_API r3Matrix3 r3Body_GetLocalRotationalInertia( r3BodyId bodyId );
 
-/// Get the rest-frame rotational inertia of the body in local space.
+/// Get the rest-frame rotational inertia of the body in local space, including stored heat.
 R3_API r3Matrix3 r3Body_GetRestRotationalInertia( r3BodyId bodyId );
 
 /// Get the inverse mass of the body, usually in 1/kilograms
@@ -767,12 +773,12 @@ R3_API r3Vec3 r3Body_GetLocalCenter( r3BodyId bodyId );
 /// Get the center of mass position of the body in world space
 R3_API r3Pos r3Body_GetWorldCenter( r3BodyId bodyId );
 
-/// Override the body's mass properties. Normally this is computed automatically using the
+/// Override the body's heat-free mass properties. Normally this is computed automatically using the
 /// shape geometry and density. This information is lost if a shape is added or removed or if the
 /// body type changes.
 R3_API void r3Body_SetMassData( r3BodyId bodyId, r3MassData massData );
 
-/// Get the mass data for a body
+/// Get the body's mass data before including stored heat.
 R3_API r3MassData r3Body_GetMassData( r3BodyId bodyId );
 
 /// This updates the mass properties to the sum of the mass properties of the shapes.

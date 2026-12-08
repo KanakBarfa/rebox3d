@@ -84,9 +84,10 @@ static r3Pos LabCenter( double xAtZero, double vxCOM, int axis, double beta, dou
 }
 
 static int CheckBodyImpact( r3BodyId body, r3Pos start, r3Vec3d incoming, r3Vec4d expected,
-							double hitTime, double endTime, double incomingW )
+							double hitTime, double endTime, double incomingW, double initialMass )
 {
-	double mass = r3Body_GetRestMass( body );
+	double outgoingMassRatio =
+		sqrt( 1.0 - r3Dot3d( OracleVelocity( expected ), OracleVelocity( expected ) ) / ( c * c ) );
 	r3Vec3d out = OracleVelocity( expected );
 	r3Vec3d measured = r3ToVec3d( r3Body_GetLinearVelocity( body ) );
 	ENSURE( r3Length3d( r3Sub3d( measured, out ) ) < 2e-6 * c );
@@ -101,7 +102,7 @@ static int CheckBodyImpact( r3BodyId body, r3Pos start, r3Vec3d incoming, r3Vec4
 	ENSURE_SMALL(
 		(double)position.z - start.z - hitTime * incoming.z - ( endTime - hitTime ) * out.z, 5e-5 );
 	double properTime =
-		hitTime * mass * c / incomingW + ( endTime - hitTime ) * mass * c / expected.w;
+		hitTime * initialMass * c / incomingW + ( endTime - hitTime ) * outgoingMassRatio;
 	ENSURE_SMALL( r3Body_GetProperTime( body ) - properTime, 3e-7 );
 	return 0;
 }
@@ -165,8 +166,8 @@ static int HeadOnWorldImpactTest( void )
 		double beforeEnergy = r3Body_GetTotalEnergy( a ) + r3Body_GetTotalEnergy( b );
 		r3Vec3 beforeMomentum = r3Add( r3Body_GetMomentum( a ), r3Body_GetMomentum( b ) );
 		r3World_Step( world, 0.25f, cases[i].subSteps );
-		ENSURE( CheckBodyImpact( a, startA, va, expectedA, impact, 0.25, incomingA.w ) == 0 );
-		ENSURE( CheckBodyImpact( b, startB, vb, expectedB, impact, 0.25, incomingB.w ) == 0 );
+		ENSURE( CheckBodyImpact( a, startA, va, expectedA, impact, 0.25, incomingA.w, ma ) == 0 );
+		ENSURE( CheckBodyImpact( b, startB, vb, expectedB, impact, 0.25, incomingB.w, mb ) == 0 );
 		double afterEnergy = r3Body_GetTotalEnergy( a ) + r3Body_GetTotalEnergy( b );
 		r3Vec3 afterMomentum = r3Add( r3Body_GetMomentum( a ), r3Body_GetMomentum( b ) );
 		ENSURE_SMALL( afterEnergy / beforeEnergy - 1.0, 2e-12 );
@@ -190,26 +191,44 @@ static int ObliqueWorldImpactTest( void )
 						 z / ( transverse * transverse ) };
 	r3Vec3d n = r3Scale3d( 1.0 / r3Length3d( gradient ), gradient );
 	r3Vec3d va = { speed, 0.0, 0.0 };
-	r3Vec3d reflected = r3Sub3d( va, r3Scale3d( 2.0 * speed * n.x, n ) );
-	r3Vec4d expected = { gamma * reflected.x, gamma * reflected.y, gamma * reflected.z, gamma * c };
+	const float restitutions[] = { 1.0f, 0.35f, 0.0f };
+	for ( int i = 0; i < ARRAY_COUNT( restitutions ); ++i )
+	{
+		double r = restitutions[i];
+		// Equal masses split the heat symmetrically so both COM energies stay
+		// fixed, while their invariant masses grow as normal momentum is lost.
+		r3Vec3d reflected = r3Sub3d( va, r3Scale3d( ( 1.0 + r ) * speed * n.x, n ) );
+		r3Vec4d expected = { gamma * reflected.x, gamma * reflected.y, gamma * reflected.z,
+							 gamma * c };
+		double heat =
+			( gamma * sqrt( 1.0 - r3Dot3d( reflected, reflected ) / ( c * c ) ) - 1.0 ) * c * c;
 
-	r3WorldDef def = ImpactWorldDef();
-	r3WorldId world = r3CreateWorld( &def );
-	r3Pos startA = { -3.0, 0.0, 0.0 }, startB = { 3.0, y, z };
-	r3BodyId a = MakeImpactBody( world, startA, (r3Vec3){ speed, 0.0f, 0.0f }, 1.0f, true, NULL );
-	r3BodyId b = MakeImpactBody( world, startB, (r3Vec3){ -speed, 0.0f, 0.0f }, 1.0f, false, NULL );
-	r3World_Step( world, 0.125f, 3 );
-	double hit = ( 6.0 - x ) / ( 2.0 * speed );
-	ENSURE( CheckBodyImpact( a, startA, va, expected, hit, 0.125, gamma * c ) == 0 );
-	expected.x = -expected.x;
-	expected.y = -expected.y;
-	expected.z = -expected.z;
-	ENSURE( CheckBodyImpact( b, startB, r3Scale3d( -1.0, va ), expected, hit, 0.125, gamma * c ) ==
-			0 );
-	ENSURE_SMALL(
-		( r3Body_GetTotalEnergy( a ) + r3Body_GetTotalEnergy( b ) ) / ( 2.0 * gamma * c * c ) - 1.0,
-		2e-12 );
-	r3DestroyWorld( world );
+		r3WorldDef def = ImpactWorldDef();
+		r3WorldId world = r3CreateWorld( &def );
+		r3Pos startA = { -3.0, 0.0, 0.0 }, startB = { 3.0, y, z };
+		r3ShapeId shapeA, shapeB;
+		r3BodyId a =
+			MakeImpactBody( world, startA, (r3Vec3){ speed, 0.0f, 0.0f }, 1.0f, true, &shapeA );
+		r3BodyId b =
+			MakeImpactBody( world, startB, (r3Vec3){ -speed, 0.0f, 0.0f }, 1.0f, false, &shapeB );
+		r3Shape_SetRestitution( shapeA, restitutions[i] );
+		r3Shape_SetRestitution( shapeB, restitutions[i] );
+		r3World_Step( world, 0.125f, 3 );
+		double hit = ( 6.0 - x ) / ( 2.0 * speed );
+		ENSURE( CheckBodyImpact( a, startA, va, expected, hit, 0.125, gamma * c, 1.0 ) == 0 );
+		expected.x = -expected.x;
+		expected.y = -expected.y;
+		expected.z = -expected.z;
+		ENSURE( CheckBodyImpact( b, startB, r3Scale3d( -1.0, va ), expected, hit, 0.125, gamma * c,
+								 1.0 ) == 0 );
+		ENSURE_SMALL( r3Body_GetInternalEnergy( a ) - heat, 1e-3 );
+		ENSURE_SMALL( r3Body_GetInternalEnergy( b ) - heat, 1e-3 );
+		ENSURE_SMALL( ( r3Body_GetTotalEnergy( a ) + r3Body_GetTotalEnergy( b ) ) /
+							  ( 2.0 * gamma * c * c ) -
+						  1.0,
+					  2e-12 );
+		r3DestroyWorld( world );
+	}
 	return 0;
 }
 
@@ -221,34 +240,52 @@ static int ScalarBoostedObliqueTest( void )
 	r3Vec4d coB = { -coA.x, -coA.y, -coA.z,
 					sqrt( 55.0 * 55.0 + 40.0 * 40.0 + 25.0 * 25.0 + ( mb * c ) * ( mb * c ) ) };
 	const double boosts[] = { 0.0, -0.72, sqrt( 1.0 - 1.0 / ( 24000.0 * 24000.0 ) ) };
+	const double restitutions[] = { 1.0, 0.35 };
 	for ( int i = 0; i < ARRAY_COUNT( boosts ); ++i )
 	{
 		double boost = boosts[i];
-		r3Vec4d a = BoostAlongAxis( coA, 0, boost );
-		r3Vec4d b = BoostAlongAxis( coB, 0, boost );
 		r3Vec3d normal = { 0.6, 0.8, 0.0 };
-		double twiceNormalMomentum = 2.0 * ( normal.x * coA.x + normal.y * coA.y );
-		r3Vec4d expectedA =
-			BoostAlongAxis( (r3Vec4d){ coA.x - twiceNormalMomentum * normal.x,
-									   coA.y - twiceNormalMomentum * normal.y, coA.z, coA.w },
-							0, boost );
-		r3Vec4d expectedB =
-			BoostAlongAxis( (r3Vec4d){ coB.x + twiceNormalMomentum * normal.x,
-									   coB.y + twiceNormalMomentum * normal.y, coB.z, coB.w },
-							0, boost );
 		r3Vec4d labTransfer =
 			BoostAlongAxis( (r3Vec4d){ normal.x, normal.y, normal.z, 0.0 }, 0, boost );
 		r3Vec3d labNormal = { labTransfer.x, labTransfer.y, labTransfer.z };
 		labNormal = r3Scale3d( 1.0 / r3Length3d( labNormal ), labNormal );
-		double incomingW = a.w + b.w;
-		ENSURE( r3ResolveRelativisticSphereImpact( &a, ma, &b, mb, c, labNormal ) );
-		ENSURE_SMALL( ( a.w + b.w ) / incomingW - 1.0, 2e-12 );
-		ENSURE_SMALL( a.x - expectedA.x, expectedA.w * 2e-12 );
-		ENSURE_SMALL( b.x - expectedB.x, expectedB.w * 2e-12 );
-		ENSURE_SMALL( a.y - expectedA.y, 2e-10 );
-		ENSURE_SMALL( b.y - expectedB.y, 2e-10 );
-		ENSURE( a.z == expectedA.z && b.z == expectedB.z );
-		ENSURE( !r3ResolveRelativisticSphereImpact( &a, ma, &b, mb, c, labNormal ) );
+		for ( int j = 0; j < ARRAY_COUNT( restitutions ); ++j )
+		{
+			double restitution = restitutions[j];
+			r3Vec4d a = BoostAlongAxis( coA, 0, boost );
+			r3Vec4d b = BoostAlongAxis( coB, 0, boost );
+			double normalMomentum = normal.x * coA.x + normal.y * coA.y;
+			double px = coA.x - ( 1.0 + restitution ) * normalMomentum * normal.x;
+			double py = coA.y - ( 1.0 + restitution ) * normalMomentum * normal.y;
+			double pz = coA.z;
+			double pSquared = px * px + py * py + pz * pz;
+			double coldA = sqrt( pSquared + ma * ma * c * c );
+			double coldB = sqrt( pSquared + mb * mb * c * c );
+			double share = ( coA.w + coB.w - coldA - coldB ) / 2.0;
+			double hotA = coldA + share, hotB = coldB + share;
+			r3Vec4d expectedA = BoostAlongAxis( (r3Vec4d){ px, py, pz, hotA }, 0, boost );
+			r3Vec4d expectedB = BoostAlongAxis( (r3Vec4d){ -px, -py, -pz, hotB }, 0, boost );
+			double incomingW = a.w + b.w;
+			double heat[2];
+			ENSURE( r3ResolveRelativisticSphereImpact( &a, ma, &b, mb, c, labNormal, restitution,
+													   heat ) );
+			ENSURE_SMALL( heat[0] - c * ( sqrt( hotA * hotA - pSquared ) - ma * c ), 2e-8 );
+			ENSURE_SMALL( heat[1] - c * ( sqrt( hotB * hotB - pSquared ) - mb * c ), 2e-8 );
+			if ( restitution == 1.0 )
+			{
+				ENSURE( heat[0] == 0.0 && heat[1] == 0.0 );
+			}
+			ENSURE_SMALL( ( a.w + b.w ) / incomingW - 1.0, 2e-12 );
+			ENSURE_SMALL( a.x - expectedA.x, expectedA.w * 2e-12 );
+			ENSURE_SMALL( b.x - expectedB.x, expectedB.w * 2e-12 );
+			ENSURE_SMALL( a.y - expectedA.y, 2e-10 );
+			ENSURE_SMALL( b.y - expectedB.y, 2e-10 );
+			ENSURE( a.z == expectedA.z && b.z == expectedB.z );
+			double hotMassA = ma + heat[0] / ( c * c );
+			double hotMassB = mb + heat[1] / ( c * c );
+			ENSURE( !r3ResolveRelativisticSphereImpact( &a, hotMassA, &b, hotMassB, c, labNormal,
+														restitution, heat ) );
+		}
 	}
 	return 0;
 }
@@ -318,11 +355,13 @@ static int TouchingImpactTest( void )
 			MakeImpactBody( world, (r3Pos){ 0.5, 0.0, 0.0 }, r3Vec3_zero, 1.0f, false, &shapeB );
 		// Start with a cached classical contact and migrate the pair to the
 		// scalar drift by changing the materials without moving either body.
+		r3World_SetEnergyAccounting( world, false );
 		r3Shape_SetRestitution( shapeA, 0.0f );
 		r3Shape_SetRestitution( shapeB, 0.0f );
 		r3World_Step( world, 0.0f, 1 );
 		r3ContactData data;
 		ENSURE( r3Body_GetContactData( a, &data, 1 ) == 1 );
+		r3World_SetEnergyAccounting( world, true );
 		r3Shape_SetRestitution( shapeA, 1.0f );
 		r3Shape_SetRestitution( shapeB, 1.0f );
 		r3Body_SetLinearVelocity( a, (r3Vec3){ 30.0f, 0.0f, 0.0f } );
@@ -349,7 +388,11 @@ static int CappedSphereImpactTest( void )
 	r3World_Step( world, 0.125f, 1 );
 	ENSURE_SMALL( r3Body_GetSpeed( b ) - 60.0, 1e-12 );
 	ENSURE( r3Body_GetSpeed( a ) < 50.0 );
-	ENSURE( r3Body_GetTotalEnergy( a ) + r3Body_GetTotalEnergy( b ) < before );
+	double loss = before - ( r3Body_GetTotalEnergy( a ) + r3Body_GetTotalEnergy( b ) );
+	r3EnergyBudget budget = r3World_GetEnergyBudget( world );
+	ENSURE( loss > 0.0 );
+	ENSURE_SMALL( budget.speedCapLoss - loss, 1e-9 );
+	ENSURE( budget.heatAdded == 0.0 );
 	r3DestroyWorld( world );
 	return 0;
 }
@@ -522,6 +565,209 @@ static int AcceleratedImpactConvergenceTest( void )
 	return 0;
 }
 
+static int InelasticWorldImpactTest( void )
+{
+	const struct
+	{
+		float restitution;
+		double boost;
+		double initialHeatA;
+		double initialHeatB;
+	} cases[] = {
+		{ 0.0f, 0.0, 0.0, 0.0 },   { 0.0f, 0.55, 0.0, 0.0 },		{ 0.35f, 0.0, 0.0, 0.0 },
+		{ 0.35f, 0.55, 0.0, 0.0 }, { 0.35f, -0.55, 3200.0, 500.0 },
+	};
+
+	for ( int i = 0; i < ARRAY_COUNT( cases ); ++i )
+	{
+		const double dryA = 1.0, dryB = 3.0, p = 95.0;
+		double preHeatA = cases[i].initialHeatA, preHeatB = cases[i].initialHeatB;
+		double mA = dryA + preHeatA / ( c * c ), mB = dryB + preHeatB / ( c * c );
+		double beta = cases[i].boost;
+		double wA = hypot( p, mA * c ), wB = hypot( p, mB * c );
+		r3Vec4d inA = BoostAlongAxis( (r3Vec4d){ p, 0.0, 0.0, wA }, 0, beta );
+		r3Vec4d inB = BoostAlongAxis( (r3Vec4d){ -p, 0.0, 0.0, wB }, 0, beta );
+		r3Vec3d velA = OracleVelocity( inA ), velB = OracleVelocity( inB );
+
+		// Independent oracle in the COM frame. Split the energy available after
+		// reserving the two cold outgoing mass shells, then boost the hot momenta.
+		double outgoingP = cases[i].restitution * p;
+		double coldW_A = hypot( outgoingP, mA * c ), coldW_B = hypot( outgoingP, mB * c );
+		double share = 0.5 * ( wA + wB - coldW_A - coldW_B );
+		double hotW_A = coldW_A + share, hotW_B = coldW_B + share;
+		double hotA = sqrt( hotW_A * hotW_A - outgoingP * outgoingP ) / c;
+		double hotB = sqrt( hotW_B * hotW_B - outgoingP * outgoingP ) / c;
+		r3Vec4d outA = BoostAlongAxis( (r3Vec4d){ -outgoingP, 0.0, 0.0, hotW_A }, 0, beta );
+		r3Vec4d outB = BoostAlongAxis( (r3Vec4d){ outgoingP, 0.0, 0.0, hotW_B }, 0, beta );
+
+		r3Pos startA = LabCenter( -radius * mA * c / wA, c * p / wA, 0, beta, -0.125 );
+		r3Pos startB = LabCenter( radius * mB * c / wB, -c * p / wB, 0, beta, -0.125 );
+		r3WorldDef def = ImpactWorldDef();
+		r3WorldId world = r3CreateWorld( &def );
+		r3ShapeId shapeA, shapeB;
+		r3BodyId a = MakeImpactBody( world, startA, r3Vec3From3d( velA ), dryA, false, &shapeA );
+		r3BodyId b = MakeImpactBody( world, startB, r3Vec3From3d( velB ), dryB, false, &shapeB );
+		r3Shape_SetRestitution( shapeA, cases[i].restitution );
+		r3Shape_SetRestitution( shapeB, cases[i].restitution );
+		r3Body_SetInternalEnergy( a, preHeatA );
+		r3Body_SetInternalEnergy( b, preHeatB );
+		double energy = r3Body_GetTotalEnergy( a ) + r3Body_GetTotalEnergy( b );
+		double momentum = (double)r3Body_GetMomentum( a ).x + r3Body_GetMomentum( b ).x;
+		r3World_Step( world, 0.25f, 3 );
+		double heatA = r3Body_GetInternalEnergy( a );
+		double heatB = r3Body_GetInternalEnergy( b );
+		ENSURE_SMALL( ( heatA - preHeatA ) / ( c * c ) - ( hotA - mA ), 2e-7 );
+		ENSURE_SMALL( ( heatB - preHeatB ) / ( c * c ) - ( hotB - mB ), 2e-7 );
+		ENSURE( heatA > preHeatA && heatB > preHeatB );
+		ENSURE_SMALL( r3Body_GetRestMass( a ) - hotA, 4e-7 );
+		ENSURE_SMALL( r3Body_GetRestMass( b ) - hotB, 4e-7 );
+		ENSURE_SMALL( r3Body_GetLinearVelocity( a ).x - c * outA.x / outA.w, 1e-5 );
+		ENSURE_SMALL( r3Body_GetLinearVelocity( b ).x - c * outB.x / outB.w, 1e-5 );
+		ENSURE_SMALL( r3Body_GetProperTime( a ) - 0.125 * c * ( mA / inA.w + hotA / outA.w ),
+					  2e-7 );
+		ENSURE_SMALL( r3Body_GetProperTime( b ) - 0.125 * c * ( mB / inB.w + hotB / outB.w ),
+					  2e-7 );
+		double resultEnergy = r3Body_GetTotalEnergy( a ) + r3Body_GetTotalEnergy( b );
+		double resultMomentum = (double)r3Body_GetMomentum( a ).x + r3Body_GetMomentum( b ).x;
+		ENSURE_SMALL( resultEnergy / energy - 1.0, 2e-12 );
+		ENSURE_SMALL( resultMomentum - momentum, 2e-7 * energy / c );
+
+		r3EnergyBudget budget = r3World_GetEnergyBudget( world );
+		ENSURE_SMALL( budget.heatAdded - ( ( heatA - preHeatA ) + ( heatB - preHeatB ) ), 1e-10 );
+		ENSURE( budget.externalWork == 0.0 && budget.dampingLoss == 0.0 &&
+				budget.speedCapLoss == 0.0 );
+		if ( outgoingP == 0.0 )
+		{
+			ENSURE_SMALL( r3Body_GetLinearVelocity( a ).x - beta * c, 1e-5 );
+			ENSURE_SMALL( r3Body_GetLinearVelocity( b ).x - beta * c, 1e-5 );
+			ENSURE_SMALL( r3Body_GetRestMass( a ) + r3Body_GetRestMass( b ) - ( wA + wB ) / c,
+						  6e-7 );
+		}
+
+		// Fully inelastic spheres can remain overlapped as they drift together.
+		// Neither such an overlap nor a separating partial impact generates more heat.
+		r3World_Step( world, 0.125f, 2 );
+		ENSURE( r3Body_GetInternalEnergy( a ) == heatA && r3Body_GetInternalEnergy( b ) == heatB );
+		ENSURE( r3World_GetEnergyBudget( world ).heatAdded == 0.0 );
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
+static int PhysicalLightSpeedImpactTest( void )
+{
+	const double lightSpeed = 299792458.0;
+	double w = hypot( 80.0, lightSpeed );
+	r3Vec4d a = { 80.0, 0.0, 0.0, w };
+	r3Vec4d b = { -80.0, 0.0, 0.0, w };
+	double heat[2];
+	ENSURE( r3ResolveRelativisticSphereImpact( &a, 1.0, &b, 1.0, lightSpeed,
+											   (r3Vec3d){ 1.0, 0.0, 0.0 }, 0.25, heat ) );
+	// The Newtonian limit releases half the difference in squared momentum per
+	// unit mass, even at speeds where lab energy is almost all rest energy.
+	double expectedHeat = 0.5 * ( 80.0 * 80.0 - 20.0 * 20.0 );
+	ENSURE_SMALL( a.x + 20.0, 1e-12 );
+	ENSURE_SMALL( b.x - 20.0, 1e-12 );
+	ENSURE_SMALL( heat[0] - expectedHeat, 1e-9 );
+	ENSURE_SMALL( heat[1] - expectedHeat, 1e-9 );
+	return 0;
+}
+
+static int HeatedMassLifecycleTest( void )
+{
+	r3WorldDef def = ImpactWorldDef();
+	def.enableSleep = true;
+	r3WorldId world = r3CreateWorld( &def );
+	r3BodyId body =
+		MakeImpactBody( world, r3Pos_zero, (r3Vec3){ 30.0f, 0.0f, 0.0f }, 2.0f, false, NULL );
+	r3MassData cold = r3Body_GetMassData( body );
+	double cSquared = c * c;
+	r3Body_SetInternalEnergy( body, 0.5 * cSquared );
+	ENSURE( r3Body_GetRestMass( body ) == 2.5f );
+	ENSURE( r3Body_GetMassData( body ).mass == 2.0f );
+	ENSURE( r3Body_GetLinearVelocity( body ).x == 30.0f );
+	double gamma = 1.0 / sqrt( 1.0 - 0.3 * 0.3 );
+	ENSURE_SMALL( r3Body_GetGamma( body ) - gamma, 2e-12 );
+	ENSURE_SMALL( r3Body_GetTotalEnergy( body ) / cSquared - gamma * 2.5, 2e-12 );
+	ENSURE_SMALL( r3Body_GetKineticEnergy( body ) / cSquared - ( gamma - 1.0 ) * 2.5, 2e-12 );
+	ENSURE_SMALL( r3Body_GetInverseMass( body ) - 1.0 / 2.5, 2e-7 );
+	ENSURE_SMALL( r3Body_GetRestRotationalInertia( body ).cx.x / cold.inertia.cx.x - 1.25, 2e-7 );
+	ENSURE_SMALL( r3Body_GetWorldInverseRotationalInertia( body ).cx.x * cold.inertia.cx.x - 0.8,
+				  2e-7 );
+
+	r3World_SetRelativityMode( world, r3_relativityOff );
+	ENSURE( r3Body_GetRestMass( body ) == 2.0f && r3Body_GetInverseMass( body ) == 0.5f );
+	r3World_SetRelativityMode( world, r3_relativitySpecial );
+	r3World_SetSpeedOfLight( world, 2.0 * c );
+	ENSURE( r3Body_GetRestMass( body ) == 2.125f );
+	ENSURE( r3Body_GetLinearVelocity( body ).x == 30.0f );
+	r3World_SetSpeedOfLight( world, c );
+	ENSURE( r3Body_GetRestMass( body ) == 2.5f );
+
+	// A cold mass-data edit keeps the heat and reprojects the original velocity.
+	cold.mass = 3.0f;
+	r3Body_SetMassData( body, cold );
+	ENSURE( r3Body_GetRestMass( body ) == 3.5f );
+	ENSURE( r3Body_GetLinearVelocity( body ).x == 30.0f );
+	r3Body_SetAwake( body, false );
+	ENSURE_SMALL( r3Body_GetTotalEnergy( body ) / cSquared - 3.5, 1e-12 );
+	r3World_Step( world, 0.125f, 1 );
+	ENSURE_SMALL( r3Body_GetProperTime( body ) - 0.125, 1e-12 );
+	r3Body_Disable( body );
+	r3Body_Enable( body );
+	r3Body_ApplyLinearImpulseToCenter( body, (r3Vec3){ 70.0f, 0.0f, 0.0f }, true );
+	ENSURE_SMALL( r3Body_GetGamma( body ) - hypot( 1.0, 70.0 / ( 3.5 * c ) ), 2e-12 );
+	ENSURE_SMALL( r3Body_GetMomentum( body ).x - 70.0, 1e-5 );
+	r3Body_SetInternalEnergy( body, -1.0 );
+	ENSURE( r3Body_GetInternalEnergy( body ) == 0.5 * cSquared );
+	r3World_SetEnergyAccounting( world, false );
+	ENSURE( r3Body_GetRestMass( body ) == 3.5f );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int ExternalEnergyBudgetTest( void )
+{
+	r3WorldDef def = ImpactWorldDef();
+	def.maximumLinearSpeed = 40.0f;
+	def.gravityModel = r3_gravityModelUniformForce;
+	def.gravity = (r3Vec3){ 8.0f, 0.0f, 0.0f };
+	r3WorldId world = r3CreateWorld( &def );
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	bodyDef.type = r3_dynamicBody;
+	bodyDef.linearDamping = 1.0f;
+	r3BodyId body = r3CreateBody( world, &bodyDef );
+	r3MassData massData = { .mass = 2.0f };
+	r3Body_SetMassData( body, massData );
+	r3Body_SetInternalEnergy( body, 0.5 * c * c );
+	r3Body_SetLinearVelocity( body, (r3Vec3){ 20.0f, 0.0f, 0.0f } );
+	double p0 = r3Body_GetMomentum( body ).x;
+	double before = r3Body_GetTotalEnergy( body );
+	r3Body_ApplyForceToCenter( body, (r3Vec3){ 1200.0f, 0.0f, 0.0f }, true );
+	r3World_Step( world, 0.25f, 1 );
+
+	double mC = 2.5 * c;
+	double pKick = p0 + ( 1200.0 + 2.5 * 8.0 ) * 0.25;
+	double pDamped = pKick / 1.25;
+	double kicked = hypot( pKick, mC ) * c;
+	double damped = hypot( pDamped, mC ) * c;
+	double end = r3Body_GetTotalEnergy( body );
+	r3EnergyBudget budget = r3World_GetEnergyBudget( world );
+	ENSURE_SMALL( r3Body_GetSpeed( body ) - 40.0, 1e-12 );
+	ENSURE_SMALL( budget.externalWork - ( kicked - before ), 1e-3 );
+	ENSURE_SMALL( budget.dampingLoss - ( kicked - damped ), 1e-3 );
+	ENSURE_SMALL( budget.speedCapLoss - ( damped - end ), 1e-3 );
+	ENSURE( budget.externalWork > 0.0 && budget.dampingLoss > 0.0 && budget.speedCapLoss > 0.0 );
+	ENSURE( budget.heatAdded == 0.0 );
+	ENSURE_SMALL( end - before - ( budget.externalWork - budget.dampingLoss - budget.speedCapLoss ),
+				  2e-9 );
+	r3World_Step( world, 0.0f, 1 );
+	budget = r3World_GetEnergyBudget( world );
+	ENSURE( budget.externalWork == 0.0 && budget.dampingLoss == 0.0 && budget.speedCapLoss == 0.0 );
+	r3DestroyWorld( world );
+	return 0;
+}
+
 int RelativisticImpactTest( void )
 {
 	RUN_SUBTEST( ScalarBoostedObliqueTest );
@@ -535,5 +781,9 @@ int RelativisticImpactTest( void )
 	RUN_SUBTEST( TranslatedStepBoundaryImpactTest );
 	RUN_SUBTEST( OffsetSphereMassCenterTest );
 	RUN_SUBTEST( AcceleratedImpactConvergenceTest );
+	RUN_SUBTEST( InelasticWorldImpactTest );
+	RUN_SUBTEST( PhysicalLightSpeedImpactTest );
+	RUN_SUBTEST( HeatedMassLifecycleTest );
+	RUN_SUBTEST( ExternalEnergyBudgetTest );
 	return 0;
 }

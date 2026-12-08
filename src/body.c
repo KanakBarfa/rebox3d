@@ -73,8 +73,8 @@ static void r3SetRelativisticVelocity( r3World* world, const r3Body* body, r3Bod
 									   r3BodyState* state, r3Vec3d velocity )
 {
 	sim->momentum =
-		r3MomentumFromVelocity( velocity, r3BodyMomentumMass( body ), world->speedOfLight,
-								world->maxGamma, world->maxLinearSpeed );
+		r3MomentumFromVelocity( velocity, r3BodyMomentumMass( body, sim, world->speedOfLight ),
+								world->speedOfLight, world->maxGamma, world->maxLinearSpeed );
 	if ( state != NULL )
 	{
 		state->linearVelocity = r3SolverVelocityFromMomentum( sim->momentum, world->speedOfLight );
@@ -110,12 +110,16 @@ void r3WorldSyncRelativityState( r3World* world, double oldSpeedOfLight )
 		}
 
 		r3BodySim* sim = r3GetBodySim( world, body );
+		if ( sim->internalEnergy != 0.0 && oldSpeedOfLight != world->speedOfLight )
+		{
+			r3RefreshBodyEffectiveMass( world, body, sim );
+		}
 		r3BodyState* state = r3GetBodyState( world, body );
 		if ( oldSpeedOfLight == world->speedOfLight )
 		{
-			sim->momentum =
-				r3ClampMomentum( sim->momentum, r3BodyMomentumMass( body ), world->speedOfLight,
-								 world->maxGamma, world->maxLinearSpeed );
+			sim->momentum = r3ClampMomentum(
+				sim->momentum, r3BodyMomentumMass( body, sim, world->speedOfLight ),
+				world->speedOfLight, world->maxGamma, world->maxLinearSpeed );
 			if ( state != NULL )
 			{
 				state->linearVelocity =
@@ -1016,7 +1020,7 @@ static void r3UpdateCenterVelocity( r3World* world, r3Body* body, r3BodySim* sim
 		else if ( deltaLinear.x == 0.0f && deltaLinear.y == 0.0f && deltaLinear.z == 0.0f )
 		{
 			// A mass edit at a fixed center keeps the same proper velocity.
-			double mass = r3BodyMomentumMass( body );
+			double mass = r3BodyMomentumMass( body, sim, world->speedOfLight );
 			r3Vec3d p =
 				r3Scale3d( mass / previousMomentumMass, r3SpatialMomentum( sim->momentum ) );
 			sim->momentum = r3MomentumFromSpatial( p, mass, world->speedOfLight );
@@ -1035,6 +1039,32 @@ static void r3UpdateCenterVelocity( r3World* world, r3Body* body, r3BodySim* sim
 	{
 		state->linearVelocity = r3Add( state->linearVelocity, deltaLinear );
 	}
+}
+
+static double r3GetBodyMassScale( const r3World* world, const r3Body* body, const r3BodySim* sim )
+{
+	if ( world->relativityMode == r3_relativitySpecial && body->type == r3_dynamicBody &&
+		 body->mass > 0.0f && sim->internalEnergy != 0.0 )
+	{
+		return r3BodyMomentumMass( body, sim, world->speedOfLight ) / body->mass;
+	}
+	return 1.0;
+}
+
+void r3RefreshBodyEffectiveMass( const r3World* world, const r3Body* body, r3BodySim* sim )
+{
+	double massScale = r3GetBodyMassScale( world, body, sim );
+	sim->invMass = body->mass > 0.0f ? (float)( 1.0 / ( massScale * body->mass ) ) : 0.0f;
+
+	// The rest geometry is fixed and heat is uniformly distributed in that geometry.
+	// Keep the cold inertia for mass-data round trips and scale the solver's inverse tensor.
+	float det = r3Det( sim->inertia );
+	R3_ASSERT( det >= 0.0f );
+	sim->invInertiaLocal =
+		det > 0.0f ? r3MulSM( (float)( 1.0 / massScale ), r3InvertT( sim->inertia ) ) : r3Mat3_zero;
+	r3Matrix3 rotation = r3MakeMatrixFromQuat( sim->transform.q );
+	sim->invInertiaWorld =
+		r3MulMM( r3MulMM( rotation, sim->invInertiaLocal ), r3Transpose( rotation ) );
 }
 
 static void r3RecomputeBodyMassData( r3World* world, r3Body* body, double previousMomentumMass )
@@ -1149,17 +1179,7 @@ static void r3RecomputeBodyMassData( r3World* world, r3Body* body, double previo
 	r3StackFree( &world->stack, masses );
 	masses = NULL;
 
-	float det = r3Det( bodySim->inertia );
-	R3_ASSERT( det >= 0.0f );
-
-	if ( det > 0.0f )
-	{
-		// This call is faster than r3Invert
-		bodySim->invInertiaLocal = r3InvertT( bodySim->inertia );
-
-		r3Matrix3 rotationMatrix = r3MakeMatrixFromQuat( bodySim->transform.q );
-		bodySim->invInertiaWorld = r3MulMM( r3MulMM( rotationMatrix, bodySim->invInertiaLocal ), r3Transpose( rotationMatrix ) );
-	}
+	r3RefreshBodyEffectiveMass( world, body, bodySim );
 
 	// Move center of mass.
 	bodySim->localCenter = localCenter;
@@ -1207,7 +1227,8 @@ static void r3RecomputeBodyMassData( r3World* world, r3Body* body, double previo
 
 void r3UpdateBodyMassData( r3World* world, r3Body* body )
 {
-	r3RecomputeBodyMassData( world, body, r3BodyMomentumMass( body ) );
+	r3RecomputeBodyMassData(
+		world, body, r3BodyMomentumMass( body, r3GetBodySim( world, body ), world->speedOfLight ) );
 }
 
 r3Pos r3Body_GetPosition( r3BodyId bodyId )
@@ -1249,7 +1270,8 @@ r3AffineTransform r3Body_GetAffineTransform( r3BodyId bodyId )
 		 body->type != r3_staticBody )
 	{
 		r3Vec4d p = sim->momentum;
-		double restMomentum = r3BodyMomentumMass( body ) * world->speedOfLight;
+		double restMomentum =
+			r3BodyMomentumMass( body, sim, world->speedOfLight ) * world->speedOfLight;
 		r3Vec3d beta = r3Scale3d( 1.0 / p.w, r3SpatialMomentum( p ) );
 		r3Vec3d factor = r3Scale3d( 1.0 / ( p.w + restMomentum ), r3SpatialMomentum( p ) );
 		r3Matrix3 C = {
@@ -1640,10 +1662,11 @@ void r3Body_ApplyLinearImpulse( r3BodyId bodyId, r3Vec3 impulse, r3Pos point, bo
 
 		if ( world->relativityMode == r3_relativitySpecial && bodySim->invMass > 0.0f )
 		{
+			double mass = r3BodyMomentumMass( body, bodySim, world->speedOfLight );
 			r3Vec3d linearImpulse = r3ApplyLinearMotionLocks( state->flags, r3ToVec3d( impulse ) );
-			bodySim->momentum = r3AddImpulseToMomentum( bodySim->momentum, linearImpulse,
-														body->mass, world->speedOfLight );
-			bodySim->momentum = r3ClampMomentum( bodySim->momentum, body->mass, world->speedOfLight,
+			bodySim->momentum = r3AddImpulseToMomentum( bodySim->momentum, linearImpulse, mass,
+														world->speedOfLight );
+			bodySim->momentum = r3ClampMomentum( bodySim->momentum, mass, world->speedOfLight,
 												 world->maxGamma, world->maxLinearSpeed );
 			state->linearVelocity =
 				r3SolverVelocityFromMomentum( bodySim->momentum, world->speedOfLight );
@@ -1688,10 +1711,11 @@ void r3Body_ApplyLinearImpulseToCenter( r3BodyId bodyId, r3Vec3 impulse, bool wa
 
 		if ( world->relativityMode == r3_relativitySpecial && bodySim->invMass > 0.0f )
 		{
+			double mass = r3BodyMomentumMass( body, bodySim, world->speedOfLight );
 			r3Vec3d linearImpulse = r3ApplyLinearMotionLocks( state->flags, r3ToVec3d( impulse ) );
-			bodySim->momentum = r3AddImpulseToMomentum( bodySim->momentum, linearImpulse,
-														body->mass, world->speedOfLight );
-			bodySim->momentum = r3ClampMomentum( bodySim->momentum, body->mass, world->speedOfLight,
+			bodySim->momentum = r3AddImpulseToMomentum( bodySim->momentum, linearImpulse, mass,
+														world->speedOfLight );
+			bodySim->momentum = r3ClampMomentum( bodySim->momentum, mass, world->speedOfLight,
 												 world->maxGamma, world->maxLinearSpeed );
 			state->linearVelocity =
 				r3SolverVelocityFromMomentum( bodySim->momentum, world->speedOfLight );
@@ -1812,7 +1836,8 @@ void r3Body_SetType( r3BodyId bodyId, r3BodyType type )
 		}
 	}
 
-	double previousMomentumMass = r3BodyMomentumMass( body );
+	double previousMomentumMass =
+		r3BodyMomentumMass( body, r3GetBodySim( world, body ), world->speedOfLight );
 
 	// Stage 1: skip disabled bodies
 	if ( body->setIndex == r3_disabledSet )
@@ -2031,6 +2056,10 @@ float r3Body_GetMass( r3BodyId bodyId )
 {
 	r3World* world = r3GetWorld( bodyId.world0 );
 	r3Body* body = r3GetBodyFullId( world, bodyId );
+	if ( world->relativityMode == r3_relativitySpecial )
+	{
+		return (float)( body->mass * r3GetBodyMassScale( world, body, r3GetBodySim( world, body ) ) );
+	}
 	return body->mass;
 }
 
@@ -2054,8 +2083,7 @@ double r3Body_GetRelativisticMass( r3BodyId bodyId )
 	}
 
 	r3BodySim* sim = r3GetBodySim( world, body );
-	double gamma = r3GammaFromMomentum( sim->momentum, body->mass, world->speedOfLight );
-	return gamma * (double)body->mass;
+	return body->mass > 0.0f ? sim->momentum.w / world->speedOfLight : 0.0;
 }
 
 double r3Body_GetGamma( r3BodyId bodyId )
@@ -2073,7 +2101,8 @@ double r3Body_GetGamma( r3BodyId bodyId )
 	}
 
 	r3BodySim* sim = r3GetBodySim( world, body );
-	return r3GammaFromMomentum( sim->momentum, r3BodyMomentumMass( body ), world->speedOfLight );
+	return r3GammaFromMomentum( sim->momentum, r3BodyMomentumMass( body, sim, world->speedOfLight ),
+								world->speedOfLight );
 }
 
 double r3Body_GetSpeed( r3BodyId bodyId )
@@ -2179,7 +2208,8 @@ double r3Body_GetKineticEnergy( r3BodyId bodyId )
 	r3BodySim* sim = r3GetBodySim( world, body );
 	if ( world->relativityMode == r3_relativitySpecial )
 	{
-		return r3KineticEnergy( sim->momentum, body->mass, world->speedOfLight );
+		return r3KineticEnergy( sim->momentum, r3BodyMomentumMass( body, sim, world->speedOfLight ),
+								world->speedOfLight );
 	}
 
 	r3BodyState* state = r3GetBodyState( world, body );
@@ -2207,7 +2237,8 @@ double r3Body_GetRapidity( r3BodyId bodyId )
 	}
 
 	r3BodySim* sim = r3GetBodySim( world, body );
-	return r3RapidityFromMomentum( sim->momentum, r3BodyMomentumMass( body ), world->speedOfLight );
+	return r3RapidityFromMomentum(
+		sim->momentum, r3BodyMomentumMass( body, sim, world->speedOfLight ), world->speedOfLight );
 }
 
 double r3Body_GetProperTime( r3BodyId bodyId )
@@ -2238,6 +2269,10 @@ double r3Body_GetInternalEnergy( r3BodyId bodyId )
 
 void r3Body_SetInternalEnergy( r3BodyId bodyId, double internalEnergy )
 {
+	if ( !isfinite( internalEnergy ) || internalEnergy < 0.0 )
+	{
+		return;
+	}
 	r3World* world = r3GetUnlockedWorld( bodyId.world0 );
 	if ( world == NULL )
 	{
@@ -2246,7 +2281,22 @@ void r3Body_SetInternalEnergy( r3BodyId bodyId, double internalEnergy )
 
 	r3Body* body = r3GetBodyFullId( world, bodyId );
 	r3BodySim* sim = r3GetBodySim( world, body );
+	double c = world->speedOfLight;
+	double previousMass = r3BodyMomentumMass( body, sim, c );
 	sim->internalEnergy = internalEnergy;
+	if ( world->relativityMode == r3_relativitySpecial && body->type == r3_dynamicBody &&
+		 body->mass > 0.0f )
+	{
+		double mass = r3BodyMomentumMass( body, sim, c );
+		r3Vec3d p = r3Scale3d( mass / previousMass, r3SpatialMomentum( sim->momentum ) );
+		sim->momentum = r3MomentumFromSpatial( p, mass, c );
+		r3RefreshBodyEffectiveMass( world, body, sim );
+		r3BodyState* state = r3GetBodyState( world, body );
+		if ( state != NULL )
+		{
+			state->linearVelocity = r3SolverVelocityFromMomentum( sim->momentum, c );
+		}
+	}
 }
 
 r3Matrix3 r3Body_GetRestRotationalInertia( r3BodyId bodyId )
@@ -2254,15 +2304,12 @@ r3Matrix3 r3Body_GetRestRotationalInertia( r3BodyId bodyId )
 	r3World* world = r3GetWorld( bodyId.world0 );
 	r3Body* body = r3GetBodyFullId( world, bodyId );
 	r3BodySim* bodySim = r3GetBodySim( world, body );
-	return bodySim->inertia;
+	return r3MulSM( (float)r3GetBodyMassScale( world, body, bodySim ), bodySim->inertia );
 }
 
 r3Matrix3 r3Body_GetLocalRotationalInertia( r3BodyId bodyId )
 {
-	r3World* world = r3GetWorld( bodyId.world0 );
-	r3Body* body = r3GetBodyFullId( world, bodyId );
-	r3BodySim* bodySim = r3GetBodySim( world, body );
-	return bodySim->inertia;
+	return r3Body_GetRestRotationalInertia( bodyId );
 }
 
 float r3Body_GetInverseMass( r3BodyId bodyId )
@@ -2318,7 +2365,7 @@ void r3Body_SetMassData( r3BodyId bodyId, r3MassData massData )
 	body->flags &= ~r3_dirtyMass;
 	r3SyncBodyFlags( world, body );
 
-	double previousMomentumMass = r3BodyMomentumMass( body );
+	double previousMomentumMass = r3BodyMomentumMass( body, bodySim, world->speedOfLight );
 	body->mass = massData.mass;
 	bodySim->localCenter = massData.center;
 
@@ -2326,27 +2373,11 @@ void r3Body_SetMassData( r3BodyId bodyId, r3MassData massData )
 	r3Pos center = r3TransformWorldPoint( bodySim->transform, massData.center );
 	bodySim->center = center;
 	bodySim->center0 = center;
-	bodySim->invMass = body->mass > 0.0f ? 1.0f / body->mass : 0.0f;
 	bodySim->inertia = massData.inertia;
 
 	r3UpdateCenterVelocity( world, body, bodySim, previousMomentumMass, oldCenter );
 
-	float det = r3Det( bodySim->inertia );
-	R3_ASSERT( det >= 0.0f );
-
-	if ( det > 0.0f )
-	{
-		// This call is faster than r3Invert
-		bodySim->invInertiaLocal = r3InvertT( bodySim->inertia );
-
-		r3Matrix3 rotationMatrix = r3MakeMatrixFromQuat( bodySim->transform.q );
-		bodySim->invInertiaWorld = r3MulMM( r3MulMM( rotationMatrix, bodySim->invInertiaLocal ), r3Transpose( rotationMatrix ) );
-	}
-	else
-	{
-		bodySim->invInertiaLocal = r3Mat3_zero;
-		bodySim->invInertiaWorld = r3Mat3_zero;
-	}
+	r3RefreshBodyEffectiveMass( world, body, bodySim );
 
 	// Apply fixed rotation
 	if ( ( bodySim->flags & r3_fixedRotation ) == r3_fixedRotation )

@@ -29,8 +29,8 @@ static bool r3IsRelativisticSphereBody( const r3Body* body, const r3BodySim* sim
 		   r3SphereCenterMatchesMassCenter( shape->sphere.center.z, sim->localCenter.z );
 }
 
-bool r3UsesRelativisticSphereImpact( r3World* world, const r3Shape* a, const r3BodySim* simA,
-									 const r3Shape* b, const r3BodySim* simB )
+double r3GetRelativisticSphereRestitution( r3World* world, const r3Shape* a, const r3BodySim* simA,
+										   const r3Shape* b, const r3BodySim* simB )
 {
 	if ( world->relativityMode != r3_relativitySpecial ||
 		 !r3IsRelativisticSphereBody( world->bodies.data + simA->bodyId, simA, a ) ||
@@ -38,7 +38,7 @@ bool r3UsesRelativisticSphereImpact( r3World* world, const r3Shape* a, const r3B
 		 ( world->preSolveFcn != NULL &&
 		   ( ( a->flags | b->flags ) & r3_enablePreSolveEvents ) != 0 ) )
 	{
-		return false;
+		return -1.0;
 	}
 
 	if ( a->id > b->id )
@@ -49,11 +49,20 @@ bool r3UsesRelativisticSphereImpact( r3World* world, const r3Shape* a, const r3B
 	}
 	r3SurfaceMaterial ma = a->material;
 	r3SurfaceMaterial mb = b->material;
-	return ma.rollingResistance == 0.0f && mb.rollingResistance == 0.0f &&
-		   world->frictionCallback( ma.friction, ma.userMaterialId, mb.friction,
-									mb.userMaterialId ) == 0.0f &&
-		   world->restitutionCallback( ma.restitution, ma.userMaterialId, mb.restitution,
-									   mb.userMaterialId ) == 1.0f;
+	if ( ma.rollingResistance != 0.0f || mb.rollingResistance != 0.0f ||
+		 world->frictionCallback( ma.friction, ma.userMaterialId, mb.friction,
+								  mb.userMaterialId ) != 0.0f )
+	{
+		return -1.0;
+	}
+	double restitution = world->restitutionCallback( ma.restitution, ma.userMaterialId,
+													 mb.restitution, mb.userMaterialId );
+	if ( restitution == 1.0 ||
+		 ( world->enableEnergyAccounting && restitution >= 0.0 && restitution < 1.0 ) )
+	{
+		return restitution;
+	}
+	return -1.0;
 }
 
 static bool r3FilterRelativisticSpherePair( r3World* world, const r3Shape* a, const r3Shape* b )
@@ -85,7 +94,8 @@ static r3Vec3d r3SphereCenterDifference( const r3BodySim* a, const r3BodySim* b 
 static void r3UpdateSphereMotion( const r3World* world, const r3Body* body, const r3BodySim* sim,
 								  r3SphereDrift* drift )
 {
-	double inverseGamma = body->mass * world->speedOfLight / sim->momentum.w;
+	double inverseGamma = r3BodyMomentumMass( body, sim, world->speedOfLight ) *
+						  world->speedOfLight / sim->momentum.w;
 	r3Vec3d velocity = r3VelocityFromMomentum( sim->momentum, world->speedOfLight );
 	drift->inverseGamma = inverseGamma;
 	drift->motion.velocity = velocity;
@@ -188,9 +198,9 @@ void r3WakeRelativisticSphereTargets( r3World* world, float timeStep )
 				r3ComputeRelativisticSphereSweep( a.motion, b.motion, horizon );
 			if ( r3IsSphereImpactCandidate( sweep, world->enableContinuous, &a, &b ) &&
 				 r3Dot3d( a.motion.velocity, sweep.normal ) > 0.0 &&
-				 r3UsesRelativisticSphereImpact(
+				 r3GetRelativisticSphereRestitution(
 					 world, shape, world->solverSets.data[r3_awakeSet].bodySims.data + i,
-					 targetShape, targetSim ) &&
+					 targetShape, targetSim ) >= 0.0 &&
 				 r3FilterRelativisticSpherePair( world, shape, targetShape ) )
 			{
 				r3WakeBody( world, target );
@@ -213,14 +223,34 @@ static void r3AdvanceSpheres( r3StepContext* context, int count, double time )
 	}
 }
 
-static void r3SetSphereImpactMomentum( r3StepContext* context, int index, r3Vec4d outgoing )
+static void r3SetSphereImpactMomentum( r3StepContext* context, int index, r3Vec4d outgoing,
+									   double heat )
 {
 	r3World* world = context->world;
 	r3BodySim* sim = context->sims + index;
 	r3BodyState* state = context->states + index;
 	r3Body* body = world->bodies.data + sim->bodyId;
-	sim->momentum = r3ClampMomentum( outgoing, body->mass, world->speedOfLight, world->maxGamma,
+	if ( heat != 0.0 )
+	{
+		sim->internalEnergy += heat;
+		r3RefreshBodyEffectiveMass( world, body, sim );
+	}
+	double mass = r3BodyMomentumMass( body, sim, world->speedOfLight );
+	if ( heat != 0.0 )
+	{
+		// Use the accumulated heat as the source of truth for the new mass shell.
+		outgoing =
+			r3MomentumFromSpatial( r3SpatialMomentum( outgoing ), mass, world->speedOfLight );
+	}
+	sim->momentum = r3ClampMomentum( outgoing, mass, world->speedOfLight, world->maxGamma,
 									 world->maxLinearSpeed );
+	if ( context->energyBudgets != NULL )
+	{
+		r3EnergyBudget* budget = context->energyBudgets + index;
+		budget->heatAdded += heat;
+		budget->speedCapLoss +=
+			r3EnergyChangeAtFixedMass( sim->momentum, outgoing, world->speedOfLight );
+	}
 	if ( sim->momentum.w != outgoing.w )
 	{
 		state->flags |= r3_isSpeedCapped;
@@ -265,6 +295,7 @@ void r3IntegrateRelativisticSphereDrift( r3StepContext* context )
 		int hitB = R3_NULL_INDEX;
 		double earliest = world->enableContinuous ? remaining : 0.0;
 		r3Vec4d outgoingA = { 0 }, outgoingB = { 0 };
+		double heatA = 0.0, heatB = 0.0;
 		for ( int i = 0; i < count; ++i )
 		{
 			const r3SphereDrift* a = drifts + i;
@@ -290,17 +321,26 @@ void r3IntegrateRelativisticSphereDrift( r3StepContext* context )
 				r3RelativisticSphereSweep sweep =
 					r3ComputeRelativisticSphereSweep( a->motion, motionB, earliest );
 				if ( !r3IsSphereImpactCandidate( sweep, world->enableContinuous, a, b ) ||
-					 ( hitA != R3_NULL_INDEX && sweep.time >= earliest ) ||
-					 !r3UsesRelativisticSphereImpact( world, a->shape, simA, b->shape, simB ) )
+					 ( hitA != R3_NULL_INDEX && sweep.time >= earliest ) )
 				{
 					continue;
 				}
 
-				double massA = world->bodies.data[simA->bodyId].mass;
-				double massB = world->bodies.data[simB->bodyId].mass;
+				double restitution =
+					r3GetRelativisticSphereRestitution( world, a->shape, simA, b->shape, simB );
+				if ( restitution < 0.0 )
+				{
+					continue;
+				}
+
+				double massA = r3BodyMomentumMass( world->bodies.data + simA->bodyId, simA,
+												   world->speedOfLight );
+				double massB = r3BodyMomentumMass( world->bodies.data + simB->bodyId, simB,
+												   world->speedOfLight );
 				r3Vec4d pA = simA->momentum, pB = simB->momentum;
+				double heat[2];
 				if ( r3ResolveRelativisticSphereImpact( &pA, massA, &pB, massB, world->speedOfLight,
-														sweep.normal ) &&
+														sweep.normal, restitution, heat ) &&
 					 r3FilterRelativisticSpherePair( world, a->shape, b->shape ) )
 				{
 					earliest = sweep.time;
@@ -308,6 +348,8 @@ void r3IntegrateRelativisticSphereDrift( r3StepContext* context )
 					hitB = j;
 					outgoingA = pA;
 					outgoingB = pB;
+					heatA = heat[0];
+					heatB = heat[1];
 				}
 			}
 		}
@@ -319,8 +361,8 @@ void r3IntegrateRelativisticSphereDrift( r3StepContext* context )
 
 		r3AdvanceSpheres( context, count, earliest );
 		remaining -= earliest;
-		r3SetSphereImpactMomentum( context, hitA, outgoingA );
-		r3SetSphereImpactMomentum( context, hitB, outgoingB );
+		r3SetSphereImpactMomentum( context, hitA, outgoingA, heatA );
+		r3SetSphereImpactMomentum( context, hitB, outgoingB, heatB );
 	}
 	r3AdvanceSpheres( context, count, remaining );
 

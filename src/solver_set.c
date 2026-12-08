@@ -245,7 +245,9 @@ void r3TrySleepIsland( r3World* world, int islandId )
 			if ( world->relativityMode == r3_relativitySpecial )
 			{
 				sleepBodySim->momentum =
-					(r3Vec4d){ 0.0, 0.0, 0.0, r3BodyMomentumMass( body ) * world->speedOfLight };
+					(r3Vec4d){ 0.0, 0.0, 0.0,
+							   r3BodyMomentumMass( body, sleepBodySim, world->speedOfLight ) *
+								   world->speedOfLight };
 			}
 
 			int movedIndex = r3Array_RemoveSwap( awakeSet->bodySims, awakeBodyIndex );
@@ -586,8 +588,9 @@ void r3TransferBody( r3World* world, r3SolverSet* targetSet, r3SolverSet* source
 	memcpy( targetSim, sourceSim, sizeof( r3BodySim ) );
 	if ( world->relativityMode == r3_relativitySpecial && targetSet->setIndex != r3_awakeSet )
 	{
-		targetSim->momentum =
-			(r3Vec4d){ 0.0, 0.0, 0.0, r3BodyMomentumMass( body ) * world->speedOfLight };
+		targetSim->momentum = (r3Vec4d){
+			0.0, 0.0, 0.0,
+			r3BodyMomentumMass( body, targetSim, world->speedOfLight ) * world->speedOfLight };
 	}
 
 	// Clear transient body flags

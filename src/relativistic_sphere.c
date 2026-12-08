@@ -491,8 +491,17 @@ static double r3MomentumDeficit( double w, double parallel, r3Vec3d transverse,
 	return ( restMomentum * restMomentum + r3Dot3d( transverse, transverse ) ) / ( w + parallel );
 }
 
+static double r3RestHeatFromCOMShare( double share, double coldW, double restMomentum, double c )
+{
+	// Delta(m c)^2 = (coldW + share)^2 - coldW^2, at fixed outgoing COM momentum.
+	double deltaSquared = share * ( 2.0 * coldW + share );
+	double hotRestMomentum = sqrt( restMomentum * restMomentum + deltaSquared );
+	return c * ( deltaSquared / ( hotRestMomentum + restMomentum ) );
+}
+
 bool r3ResolveRelativisticSphereImpact( r3Vec4d* a, double massA, r3Vec4d* b, double massB,
-										double speedOfLight, r3Vec3d labNormal )
+										double speedOfLight, r3Vec3d labNormal, double restitution,
+										double heat[2] )
 {
 	r3Vec3d pA = r3SpatialMomentum( *a );
 	r3Vec3d pB = r3SpatialMomentum( *b );
@@ -546,11 +555,35 @@ bool r3ResolveRelativisticSphereImpact( r3Vec4d* a, double massA, r3Vec4d* b, do
 		return false;
 	}
 
-	// In the COM frame g = -p*_n (c/w*_A + c/w*_B). The reflection preserves
-	// both energies, so the exact effective mass for the change g -> -g is
-	// (c/w*_A + c/w*_B)^-1, and the impulse is J* = 2 p*_n.
-	// Boost just the transfer back. Rebuild on-shell lab energies from the new momenta.
-	r3Vec3d impulse = r3Scale3d( 2.0 * normalMomentum / normalLength, labNormal );
+	heat[0] = 0.0;
+	heat[1] = 0.0;
+	double impulseCOM = ( 1.0 + restitution ) * normalMomentum;
+	r3Vec3d impulse = r3Scale3d( impulseCOM / normalLength, labNormal );
+	if ( restitution < 1.0 )
+	{
+		r3Vec3d tangent = r3Sub3d( pCOM, r3Scale3d( normalMomentum, normalCOM ) );
+		double outgoingCOMMomentum =
+			r3Length3d( r3Sub3d( tangent, r3Scale3d( restitution * normalMomentum, normalCOM ) ) );
+		double coldA = hypot( outgoingCOMMomentum, restA );
+		double coldB = hypot( outgoingCOMMomentum, restB );
+		double lostSquared =
+			( 1.0 - restitution ) * ( 1.0 + restitution ) * normalMomentum * normalMomentum;
+		double incomingCOMMomentum = r3Length3d( pCOM );
+		double lostA = lostSquared / ( hypot( incomingCOMMomentum, restA ) + coldA );
+		double lostB = lostSquared / ( hypot( incomingCOMMomentum, restB ) + coldB );
+		double share = 0.5 * ( lostA + lostB );
+		heat[0] = r3RestHeatFromCOMShare( share, coldA, restA, speedOfLight );
+		heat[1] = r3RestHeatFromCOMShare( share, coldB, restB, speedOfLight );
+		massA += ( heat[0] / speedOfLight ) / speedOfLight;
+		massB += ( heat[1] / speedOfLight ) / speedOfLight;
+
+		// B gains (share - lostB) in scaled COM energy. Its boosted spatial
+		// transfer includes this time component in addition to the normal impulse.
+		double beta = totalLength / totalW;
+		impulse = r3Add3d( impulse, r3Scale3d( beta * ( share - lostB ) / inverseGamma, axis ) );
+	}
+
+	// B's spatial transfer is A's loss. Rebuild both lab energies on the hot mass shells.
 	*a = r3MomentumFromSpatial( r3Sub3d( pA, impulse ), massA, speedOfLight );
 	*b = r3MomentumFromSpatial( r3Add3d( pB, impulse ), massB, speedOfLight );
 	return true;

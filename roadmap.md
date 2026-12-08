@@ -7,11 +7,12 @@ ReBox3d is a 3D physics engine with a Box3D-style C API. The release goal is spe
 | Area | Evidence | Remaining work |
 | --- | --- | --- |
 | Stage 0 · Classical fork | The C17 fork preserves MIT attribution and ships `compat_box3d.h`. The local Box3D reference and ReBox3d produce the same classical determinism hash and sleep tick. | Make the comparison reproducible from a fresh checkout. |
-| Stage 1 · SR translation | Complete. Analytic free flight and constant-force convergence, high-gamma state, body lifecycle, and the classical limit pass the validation suite. The simulation guide documents the opt-in API. | Contracted spheres and elastic impacts in Stage 3. |
-| Stage 2 · Clock and radio rendezvous | Complete. The shared rendezvous driver (`rendezvous.h`), analytic clock/convergence and null-ray Doppler tests, and the runnable `Clock & Radio Rendezvous` sample pass in standard and double-precision builds. | Contracted spheres and elastic impacts in Stage 3. |
-| Stage 3 · Elastic sphere impacts | Complete. The scalar world solver advances smooth sphere pairs to swept contact and resolves their elastic response. Head-on and oblique solutions, boosted four-momentum, and accelerated impact convergence pass. | Inelastic impacts in Stage 4 and wider contact coverage in Stage 5. |
+| Stage 1 · SR translation | Complete. Analytic free flight and constant-force convergence, high-gamma state, body lifecycle, and the classical limit pass the validation suite. The simulation guide documents the opt-in API. | |
+| Stage 2 · Clock and radio rendezvous | Complete. The shared rendezvous driver (`rendezvous.h`), analytic clock/convergence and null-ray Doppler tests, and the runnable `Clock & Radio Rendezvous` sample pass in standard and double-precision builds. | |
+| Stage 3 · Elastic sphere impacts | Complete. The scalar world solver advances smooth sphere pairs to swept contact and resolves their elastic response. Head-on and oblique solutions, boosted four-momentum, and accelerated impact convergence pass. | Wider contact coverage in Stage 5. |
+| Stage 4 · Inelastic sphere impacts | Complete. The scalar sphere solver stores dissipated energy as heat, updates invariant mass and inertia, and passes four-momentum audits in the COM and boosted lab frames. | Dissipative friction and spin in Stage 6. |
 | Geometry and constraints | `r3Body_GetAffineTransform` exposes the contracted lab-time shape. The scalar sphere solver uses contracted contact geometry and CCD. | Built-in queries, broad-phase proxies, other contact pairs, and joints retain the classical geometry and constraint paths. |
-| Energy and replay | Body getters expose translational energy. The classical recording path and tests exist. | Model where dissipated energy goes and preserve SR configuration and state through replay and checkpoints. |
+| Energy and replay | Body getters expose heat and translational energy. The SR step budget reports force work, linear damping and speed-cap losses. The classical recording path and tests exist. | Preserve SR configuration and state through replay and checkpoints. |
 
 Keep the local `box3d/` reference untouched. Record the upstream revision and build settings for comparisons. Commit each roadmap stage when its exit criteria pass. Keep the remaining criteria visible for stages still in progress.
 
@@ -81,13 +82,27 @@ the lab and follows both outgoing trajectories for the rest of the substep.
 
 ## Stage 4 · Inelastic impacts and energy accounting
 
-Choose a model for where the lost translational energy goes. For isolated dissipative contacts, store heat as internal energy and include it in the affected bodies' invariant masses. Specify how heat is divided and how the resulting rest mass and inertia enter later steps. Audit external work and energy removed by damping and caps separately.
+In the COM frame, the scalar sphere solver maps the incoming normal momentum
+`p_n` to `-e * p_n` and keeps the tangential component. Here `e` is the mixed
+restitution in `[0, 1]`. Let `wCold_i` be the scaled energy required by the
+outgoing COM momentum at body `i`'s incoming mass. Each body receives half
+the difference between incoming total COM energy and the two cold outgoing
+energies. The hot outgoing energy and momentum determine a larger invariant
+mass through the mass shell. Boosting both hot momenta back to the lab
+preserves their total four-momentum.
 
-**Exit criteria**
+The increase in each body's rest energy is stored as heat. The model fixes
+the rest geometry and scales rest inertia by the ratio of hot to cold mass.
+Subsequent forces, impulses, contraction, and proper-time integration use
+the hot mass. The world step budget measures lab work, damping loss, and
+speed-cap loss separately. Heat is reported as rest-frame increments and
+already contributes to each body's total lab energy. [Simulation guide](docs/simulation.md#elastic-and-inelastic-sphere-impacts)
 
-- A fully inelastic head-on reference case reproduces the closed system's predicted center-of-momentum velocity and invariant mass. A partially elastic case accounts for the lost translational energy.
-- For the supported dissipative scenarios, the total four-momentum audit includes the change in internal energy and passes in the center-of-momentum frame and at least one boosted lab frame.
-- Document the supported material response and which external work or unsupported interactions fall outside each audit.
+**Verified exit criteria**
+
+- Fully inelastic unequal-mass head-on impacts reproduce the common outgoing COM velocity and total invariant mass. Partial rebound tests verify outgoing momenta and heat for head-on and oblique impacts, including preheated bodies. The physical-speed-of-light test verifies heat in the classical limit.
+- Closed-system world tests at rest in the COM and in longitudinally boosted labs verify relative total energy error below `2e-12` and momentum error from the float API below `2e-7 E_total/c`. The oblique scalar audit includes COM gamma near 24,000.
+- For force, linear damping, and speed capping, the step budget matches the independent mass-shell energy changes. A capped impact accounts for its speed-cap loss separately. The simulation guide describes the supported materials and the boundaries of the budget.
 
 ## Stage 5 · Shapes, queries, and contact coverage
 

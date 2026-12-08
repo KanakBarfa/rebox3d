@@ -70,8 +70,10 @@ r3RelativisticSphereSweep r3ComputeRelativisticSphereSweep( r3RelativisticSphere
 															r3RelativisticSphereMotion b,
 															double maxTime );
 
-// Reflect an approaching pair's relative momentum in its center-of-momentum frame.
-// The lab impulse is along the unit A-to-B contact normal. Masses must be positive, and
-// the incoming momenta must be on shell. Returns false when no impulse is needed.
+// Reverse and scale the normal COM momentum by restitution in [0, 1], preserving
+// transverse COM momentum. Split the released COM energy equally and return the
+// resulting rest-frame heat for each body. The input momenta are on shell.
+// The output momenta include that heat in their masses.
 bool r3ResolveRelativisticSphereImpact( r3Vec4d* a, double massA, r3Vec4d* b, double massB,
-										double speedOfLight, r3Vec3d labNormal );
+										double speedOfLight, r3Vec3d labNormal, double restitution,
+										double heat[2] );

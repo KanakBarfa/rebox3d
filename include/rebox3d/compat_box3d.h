@@ -774,6 +774,7 @@
 #define b3PrismaticJoint_SetSpringHertz r3PrismaticJoint_SetSpringHertz
 #define b3PrismaticJoint_SetTargetTranslation r3PrismaticJoint_SetTargetTranslation
 #define b3Profile r3Profile
+#define b3EnergyBudget r3EnergyBudget
 #define b3Quat r3Quat
 #define b3Quat_identity r3Quat_identity
 #define b3QueryCompound r3QueryCompound
@@ -1227,6 +1228,7 @@
 #define b3World_GetContractShapes r3World_GetContractShapes
 #define b3World_SetEnergyAccounting r3World_SetEnergyAccounting
 #define b3World_GetEnergyAccounting r3World_GetEnergyAccounting
+#define b3World_GetEnergyBudget r3World_GetEnergyBudget
 #define b3Body_GetAffineTransform r3Body_GetAffineTransform
 #define b3Body_GetRestMass r3Body_GetRestMass
 #define b3Body_GetRelativisticMass r3Body_GetRelativisticMass

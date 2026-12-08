@@ -178,7 +178,8 @@ default speed of light is 299,792,458 meters per second, scaled by the configure
 length units per meter. Set the mode and speed of light before the first step
 that advances time. The `timeStep` argument to `r3World_Step` is lab time in seconds.
 
-Dynamic-body mass is rest mass. The force APIs apply lab-frame three-force, with
+Dynamic-body mass is rest mass, including stored internal energy divided by
+the squared speed of light. The force APIs apply lab-frame three-force, with
 units of mass times length divided by seconds squared. The linear impulse APIs
 add lab-frame three-momentum, with units of mass times length per second. With
 `r3_gravityModelUniformForce`, including the default gravity model for SR worlds,
@@ -204,35 +205,70 @@ solver and local point velocities retain their classical behavior.
 With `contractShapes` enabled, `r3Body_GetAffineTransform` maps the rest shape to
 a contracted lab-time shape for rendering or custom queries.
 
-### Elastic sphere impacts
+### Elastic and inelastic sphere impacts
 
 In an SR world, the scalar solver handles a pair of dynamic bodies when each
 has one solid sphere centered at its center of mass, the mixed friction is zero,
-both rolling resistances are zero, and the mixed restitution is one. Set both
-shape materials to friction `0.0f` and restitution `1.0f` to select this response
-with the default material mixing. Bodies with joints or linear motion locks
-and pairs with an active pre-solve callback use the classical contact path.
-Collision filters and enabled custom filtering apply.
+both rolling resistances are zero, and mixed restitution is in `[0, 1]`.
+Set both shapes' friction to `0.0f` to select this response with the default
+material mixing. The default mix takes the higher of the two restitution
+values. Bodies with joints or linear motion locks and pairs with an active
+pre-solve callback use the classical contact path. Collision filters and
+enabled custom filtering apply.
 
 With continuous collision enabled, both centers advance at their current lab
-velocities until the first contact of the incoming shapes. The solver reflects
-the normal component of the relative momentum in the center-of-momentum frame,
-preserving each rest mass and the total four-momentum. It then advances the
-remaining lab time with the outgoing momenta. Each clock integrates its
+velocities until first contact. The scalar solver computes the outgoing
+four-momenta in the center-of-momentum frame and advances the remaining
+lab time with the outgoing lab velocities. Each clock integrates its
 incoming and outgoing rates on the corresponding intervals. This works for
 ordinary dynamic spheres as well as bullets. Disabling contraction uses the
-rest radii with the same elastic response. Disabling continuous collision
+rest radii with the same momentum response. Disabling continuous collision
 checks the contact at the start of each substep, so a fast pair can tunnel.
 
-The contact normal comes from the spheres on an equal-lab-time slice. The
-solver chooses a momentum transfer along that normal in the lab and projects
-it into the center-of-momentum frame, where its energy component is zero.
+The contact normal comes from the spheres on an equal-lab-time slice. Its
+direction in the center-of-momentum frame is obtained by shrinking the
+component parallel to the boost by the reciprocal Lorentz factor and
+normalizing. The response preserves transverse COM momentum and maps the
+normal component from `p_n` to `-restitution * p_n`. Restitution is a COM
+momentum ratio. At one, each rest mass is preserved. At zero in a head-on
+collision, both bodies leave with the common COM velocity. They retain
+separate body IDs.
+
+For restitution below one, the solver first computes the energies required
+by the outgoing momenta at the incoming masses. The COM energy left over
+is divided equally between the bodies in that frame. Each body's resulting
+energy and outgoing momentum determine its new invariant mass, and the
+increase in rest energy is stored as heat. This construction conserves total
+four-momentum in the absence of external exchanges. Equal shares measured
+in the COM frame can give different rest-frame heat increments.
+
+Heat leaves rest geometry and the center of mass fixed. The rest mass is
+`coldMass + internalEnergy / c²`, and the rest inertia tensor scales by
+`restMass / coldMass`. `r3Body_GetMassData` and `r3Body_SetMassData` use the
+heat-free mass and inertia, so callers can round-trip those properties.
+`r3Body_GetRestMass`, `r3Body_GetRestRotationalInertia`, and
+`r3Body_GetTotalEnergy` include stored heat. A direct
+`r3Body_SetInternalEnergy` edit changes the mass shell at fixed lab velocity.
+Disabling energy accounting routes inelastic pairs through the classical
+path. Existing heat still contributes to mass and inertia in SR mode.
+
 Different labs take different equal-time slices. A transverse boost can
 therefore change the predicted contact time, even in a symmetric case where
-the outgoing momenta agree after transformation. Forces and damping act
-before each drift. Contraction is fixed along each drift segment and updated
-at an impulse. World speed caps can remove momentum and energy when the
-elastic solution exceeds an imposed limit.
+the outgoing momenta agree after transformation. Contraction is fixed along
+each drift segment and updated at an impulse.
+
+#### Per-step energy budget
+
+`r3World_GetEnergyBudget` reports the latest step's signed applied-force
+work (including uniform-force gravity), linear damping loss, and speed-cap
+loss in the lab. Force, damping, and capping are measured in that order
+before each drift. Capping after a scalar sphere impact also contributes.
+`heatAdded` is the sum of each body's rest-frame heat increment.
+`r3Body_GetTotalEnergy` already includes the lab energy of the stored heat.
+For a system with only the supported sphere impacts and these exchanges,
+the change in total lab energy equals work minus damping and cap losses.
+Direct state edits and impulses between steps, prescribed motion, sleep,
+angular work, and classical contacts and joints fall outside this budget.
 
 The supported scenarios are isolated, smooth, non-spinning impacts.
 Continuous collision resolves entry through the incoming surface. It also
@@ -242,9 +278,9 @@ solver supplies no depenetration for these overlaps. Sleeping targets can be
 woken by a sweep of the incoming velocities at the start of the world step.
 Keep both bodies awake for impacts driven by acceleration within that step.
 The scalar pair search is exhaustive and the event loop has a per-substep
-limit. Simultaneous contacts, contact and hit events for elastic sphere pairs,
-built-in contracted queries and broad-phase proxies, spin and friction,
-dissipative impacts, and SR replay belong to later stages.
+limit. Simultaneous contacts, contact and hit events for scalar sphere
+pairs, built-in contracted queries and broad-phase proxies, spin and
+friction, and SR replay belong to later stages.
 
 ## Rigid Bodies
 Rigid bodies, or just *bodies*, have position and velocity. You can apply forces, torques,

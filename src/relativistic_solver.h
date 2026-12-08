@@ -21,8 +21,9 @@ typedef struct r3SphereDrift
 	double inverseGamma;
 } r3SphereDrift;
 
-bool r3UsesRelativisticSphereImpact( r3World* world, const r3Shape* a, const r3BodySim* simA,
-									 const r3Shape* b, const r3BodySim* simB );
+// A negative result denotes a pair handled by the classical solver.
+double r3GetRelativisticSphereRestitution( r3World* world, const r3Shape* a, const r3BodySim* simA,
+										   const r3Shape* b, const r3BodySim* simB );
 void r3WakeRelativisticSphereTargets( r3World* world, float timeStep );
 void r3IntegrateRelativisticSphereDrift( r3StepContext* context );
 void r3SyncRelativisticSolverVelocity( const r3World* world, const r3Body* body, r3BodySim* sim,

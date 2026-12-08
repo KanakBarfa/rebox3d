@@ -25,6 +25,7 @@
 #include <limits.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 
 // these are useful for solver testing
 #define ITERATIONS 1
@@ -82,8 +83,9 @@ void r3SyncRelativisticSolverVelocity( const r3World* world, const r3Body* body,
 		velocity.x = edited.x != old.x ? (double)edited.x : velocity.x;
 		velocity.y = edited.y != old.y ? (double)edited.y : velocity.y;
 		velocity.z = edited.z != old.z ? (double)edited.z : velocity.z;
-		sim->momentum = r3MomentumFromVelocity( velocity, r3BodyMomentumMass( body ), c,
-												world->maxGamma, world->maxLinearSpeed );
+		sim->momentum =
+			r3MomentumFromVelocity( velocity, r3BodyMomentumMass( body, sim, world->speedOfLight ),
+									c, world->maxGamma, world->maxLinearSpeed );
 	}
 
 	state->linearVelocity = r3SolverVelocityFromMomentum( sim->momentum, c );
@@ -132,7 +134,7 @@ static void r3IntegrateVelocitiesTask( r3SolverBlock block, r3StepContext* conte
 
 			if ( body->type == r3_dynamicBody && body->mass > 0.0f )
 			{
-				double m = (double)body->mass;
+				double m = r3BodyMomentumMass( body, sim, speedOfLight );
 				r3Vec3d force = r3ToVec3d( sim->force );
 				if ( isUniformForceGravity )
 				{
@@ -141,13 +143,26 @@ static void r3IntegrateVelocitiesTask( r3SolverBlock block, r3StepContext* conte
 				}
 
 				force = r3ApplyLinearMotionLocks( state->flags, force );
+				r3Vec4d beforeKick = sim->momentum;
 				r3Vec3d p =
 					r3Add3d( r3SpatialMomentum( sim->momentum ), r3Scale3d( (double)h, force ) );
+				r3Vec3d kickedMomentum = p;
 				double dampingFactor = 1.0 / ( 1.0 + (double)h * (double)sim->linearDamping );
 				p = r3Scale3d( dampingFactor, p );
 				r3Vec4d momentum = r3MomentumFromSpatial( p, m, speedOfLight );
 				sim->momentum = r3ClampMomentum( momentum, m, speedOfLight, world->maxGamma,
 												 world->maxLinearSpeed );
+				if ( context->energyBudgets != NULL )
+				{
+					r3EnergyBudget* budget = context->energyBudgets + i;
+					r3Vec4d kicked = r3MomentumFromSpatial( kickedMomentum, m, speedOfLight );
+					budget->externalWork +=
+						r3EnergyChangeAtFixedMass( beforeKick, kicked, speedOfLight );
+					budget->dampingLoss +=
+						r3EnergyChangeAtFixedMass( momentum, kicked, speedOfLight );
+					budget->speedCapLoss +=
+						r3EnergyChangeAtFixedMass( sim->momentum, momentum, speedOfLight );
+				}
 				if ( sim->momentum.x != p.x || sim->momentum.y != p.y || sim->momentum.z != p.z )
 				{
 					state->flags |= r3_isSpeedCapped;
@@ -176,6 +191,7 @@ static void r3IntegrateVelocitiesTask( r3SolverBlock block, r3StepContext* conte
 		// cross(w2, I * w2) ~= 0, so this can be skipped.
 		if ( sim->flags & r3_enableGyroscopicTorque )
 		{
+			// Uniform heat scaling cancels from the torque-free angular equation.
 			// Get current rotation.
 			r3Quat q0 = sim->transform.q;
 			r3Quat q = r3MulQuat( state->deltaRotation, q0 );
@@ -273,8 +289,9 @@ static void r3IntegratePositionsTask( r3SolverBlock block, r3StepContext* contex
 			{
 				const r3Body* body = world->bodies.data + sim->bodyId;
 				r3SyncRelativisticSolverVelocity( world, body, sim, state );
-				double gamma = r3GammaFromMomentum( sim->momentum, r3BodyMomentumMass( body ),
-													world->speedOfLight );
+				double gamma = r3GammaFromMomentum(
+					sim->momentum, r3BodyMomentumMass( body, sim, world->speedOfLight ),
+					world->speedOfLight );
 				sim->properTime += properTimeStep / gamma;
 
 				r3Vec3d velocity = r3VelocityFromMomentum( sim->momentum, world->speedOfLight );
@@ -469,8 +486,8 @@ static bool r3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 	r3BodySim* bodySim = r3GetBodySim( world, body );
 	R3_ASSERT( body->type == r3_staticBody || ( fastBodySim->flags & r3_isBullet ) );
 
-	if ( !isSensor &&
-		 r3UsesRelativisticSphereImpact( world, fastShape, fastBodySim, shape, bodySim ) )
+	if ( !isSensor && r3GetRelativisticSphereRestitution( world, fastShape, fastBodySim, shape,
+														  bodySim ) >= 0.0 )
 	{
 		return true;
 	}
@@ -1604,6 +1621,13 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 		// Prepare buffers for continuous collision (fast bodies)
 		r3AtomicStoreInt( &stepContext->bulletBodyCount, 0 );
 		stepContext->bulletBodies = r3StackAlloc( &world->stack, awakeBodyCount * sizeof( int ), "bullet bodies" );
+		if ( world->relativityMode == r3_relativitySpecial && world->enableEnergyAccounting )
+		{
+			size_t size = awakeBodyCount * sizeof( r3EnergyBudget );
+			stepContext->energyBudgets =
+				r3StackAlloc( &world->stack, size, "relativistic energy budgets" );
+			memset( stepContext->energyBudgets, 0, size );
+		}
 		if ( world->relativityMode == r3_relativitySpecial && awakeBodyCount > 1 )
 		{
 			stepContext->sphereDrifts =
@@ -2117,6 +2141,18 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 		// Finalize bodies. Must happen after the constraint solver and after island splitting.
 		r3ParallelFor( world, &r3FinalizeBodiesTask, awakeBodyCount, 8, stepContext, "ccd" );
 
+		if ( stepContext->energyBudgets != NULL )
+		{
+			for ( int i = 0; i < awakeBodyCount; ++i )
+			{
+				const r3EnergyBudget* budget = stepContext->energyBudgets + i;
+				world->energyBudget.externalWork += budget->externalWork;
+				world->energyBudget.dampingLoss += budget->dampingLoss;
+				world->energyBudget.speedCapLoss += budget->speedCapLoss;
+				world->energyBudget.heatAdded += budget->heatAdded;
+			}
+		}
+
 		// Free in reverse order
 		r3StackFree( &world->stack, graphBlocks );
 		r3StackFree( &world->stack, jointBlocks );
@@ -2382,6 +2418,10 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 	if ( stepContext->sphereDrifts != NULL )
 	{
 		r3StackFree( &world->stack, stepContext->sphereDrifts );
+	}
+	if ( stepContext->energyBudgets != NULL )
+	{
+		r3StackFree( &world->stack, stepContext->energyBudgets );
 	}
 	r3StackFree( &world->stack, stepContext->bulletBodies );
 	stepContext->bulletBodies = NULL;

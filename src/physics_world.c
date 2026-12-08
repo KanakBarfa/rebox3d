@@ -687,7 +687,7 @@ static void r3CollideTask( int startIndex, int endIndex, int workerIndex, void* 
 
 		bool wasTouching = ( contact->flags & r3_simTouchingFlag );
 		bool useSphereImpact =
-			r3UsesRelativisticSphereImpact( world, shapeA, bodySimA, shapeB, bodySimB );
+			r3GetRelativisticSphereRestitution( world, shapeA, bodySimA, shapeB, bodySimB ) >= 0.0;
 
 		r3WorldTransform transformA = bodySimA->transform;
 		r3WorldTransform transformB = bodySimB->transform;
@@ -1123,6 +1123,7 @@ void r3World_Step( r3WorldId worldId, float timeStep, int subStepCount )
 	r3Array_Clear( world->jointEvents );
 
 	world->profile = (r3Profile){ 0 };
+	world->energyBudget = (r3EnergyBudget){ 0 };
 
 	world->activeTaskCount = 0;
 	world->taskCount = 0;
@@ -2302,7 +2303,25 @@ void r3World_SetRelativityMode( r3WorldId worldId, r3RelativityMode mode )
 	}
 
 	r3UpdateAutomaticLinearSpeedLimit( world );
-	r3WorldSyncRelativityState( world, oldSpeedOfLight );
+	if ( mode == r3_relativityOff && oldSpeedOfLight > 0.0 )
+	{
+		for ( int i = 0; i < world->bodies.count; ++i )
+		{
+			r3Body* body = world->bodies.data + i;
+			if ( body->id != R3_NULL_INDEX )
+			{
+				r3BodySim* sim = r3GetBodySim( world, body );
+				if ( sim->internalEnergy != 0.0 )
+				{
+					r3RefreshBodyEffectiveMass( world, body, sim );
+				}
+			}
+		}
+	}
+	else
+	{
+		r3WorldSyncRelativityState( world, oldSpeedOfLight );
+	}
 }
 
 r3RelativityMode r3World_GetRelativityMode( r3WorldId worldId )
@@ -2418,6 +2437,12 @@ bool r3World_GetEnergyAccounting( r3WorldId worldId )
 {
 	r3World* world = r3GetWorldFromId( worldId );
 	return world->enableEnergyAccounting;
+}
+
+r3EnergyBudget r3World_GetEnergyBudget( r3WorldId worldId )
+{
+	const r3World* world = r3GetUnlockedWorldFromId( worldId );
+	return world != NULL ? world->energyBudget : (r3EnergyBudget){ 0 };
 }
 
 void r3World_SetIsotropicInertiaTolerance( r3WorldId worldId, float tolerance )

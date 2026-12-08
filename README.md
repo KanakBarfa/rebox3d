@@ -2,7 +2,7 @@
 
 ReBox3d is a 3D physics engine for games, forked from [Box3D](https://github.com/erincatto/box3d).
 
-The engine starts from the classical Box3D baseline and adds opt-in special-relativistic mechanics incrementally. Stage 3 adds swept elastic impacts for smooth spheres alongside proper-time clocks, null-ray radio signals, and the clock and radio rendezvous sample. See the [roadmap](roadmap.md) for the current scope.
+The engine starts from the classical Box3D baseline and adds opt-in special-relativistic mechanics incrementally. Stage 4 adds inelastic impacts and heat accounting for smooth spheres. See the [roadmap](roadmap.md) for the current scope.
 
 ## Features
 
@@ -35,9 +35,10 @@ Special relativity is opt-in and under active development.
 - Proper-time clocks and Lorentz-contracted rest-shape rendering
 - Null-ray pulse propagation with relativistic Doppler
 - Clock and radio rendezvous sample
+- Swept elastic and inelastic impacts between smooth spheres
+- Invariant mass from stored heat and a per-step energy budget
 
-Collisions, joints, and queries still use the classical solver paths until the
-roadmap reaches their stages.
+Other collision pairs, joints, and built-in spatial queries use the classical paths.
 
 ### System
 

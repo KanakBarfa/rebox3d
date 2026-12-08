@@ -198,11 +198,11 @@ typedef struct r3WorldDef
 	/// holds their lab-frame linear speed at zero.
 	double maxGamma;
 
-	/// Include the lab-frame Lorentz contraction of moving bodies in r3Body_GetAffineTransform.
-	/// Built-in collision detection and queries currently use rigid transforms.
+	/// Include lab-frame contraction in r3Body_GetAffineTransform and scalar sphere collisions.
+	/// Built-in spatial queries use rigid transforms.
 	bool contractShapes;
 
-	/// Track internal energy from dissipative interactions. Required for energy audits.
+	/// Enable inelastic sphere heating and the per-step energy budget in special relativity mode.
 	bool enableEnergyAccounting;
 
 	/// Restitution speed threshold, usually in m/s. Collisions above this
@@ -625,6 +625,21 @@ typedef struct r3ShapeDef
 /// Use this to initialize your shape definition
 /// @ingroup shape
 R3_API r3ShapeDef r3DefaultShapeDef( void );
+
+/// Energy changes measured during the latest special-relativity world step.
+/// All values use the world's energy units (mass times squared speed).
+/// @ingroup world
+typedef struct r3EnergyBudget
+{
+	/// Signed lab-frame work of applied forces, including uniform-force gravity.
+	double externalWork;
+	/// Lab-frame energy removed by linear momentum damping.
+	double dampingLoss;
+	/// Lab-frame energy removed by speed caps after integration or scalar sphere impacts.
+	double speedCapLoss;
+	/// Sum of heat added by scalar sphere impacts, each contribution in its own rest frame.
+	double heatAdded;
+} r3EnergyBudget;
 
 /// Profiling data. Times are in milliseconds.
 /// @ingroup world
