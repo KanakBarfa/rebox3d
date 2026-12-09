@@ -792,7 +792,7 @@ static void r3SolveContinuous( r3StepContext* stepContext, int bodySimIndex,
 			// Must recompute aabb at the interpolated transform
 			r3AABB aabb = r3ComputeFatShapeAABB( shape, transform, speculativeScalar );
 			shape->aabb = aabb;
-			aabb = r3ExpandShapeRayBounds( world, fastBody, fastBodySim, shape, aabb );
+			aabb = r3ExpandShapeQueryBounds( world, fastBody, fastBodySim, shape, aabb );
 
 			r3AABB* shapeFatAABB = world->fatAABBs.data + shapeId;
 			if ( r3AABB_Contains( *shapeFatAABB, aabb ) == false )
@@ -832,7 +832,7 @@ static void r3SolveContinuous( r3StepContext* stepContext, int bodySimIndex,
 
 			r3AABB* shapeFatAABB = world->fatAABBs.data + shapeId;
 			r3AABB bounds =
-				r3ExpandShapeRayBounds( world, fastBody, fastBodySim, shape, shape->aabb );
+				r3ExpandShapeQueryBounds( world, fastBody, fastBodySim, shape, shape->aabb );
 			if ( r3AABB_Contains( *shapeFatAABB, bounds ) == false )
 			{
 				*shapeFatAABB = r3AABB_Inflate( bounds, shape->aabbMargin );
@@ -1048,7 +1048,7 @@ static void r3FinalizeBodiesTask( int startIndex, int endIndex, int workerIndex,
 
 				r3AABB aabb = r3ComputeFatShapeAABB( shape, transform, speculativeScalar );
 				shape->aabb = aabb;
-				aabb = r3ExpandShapeRayBounds( world, body, sim, shape, aabb );
+				aabb = r3ExpandShapeQueryBounds( world, body, sim, shape, aabb );
 
 				r3AABB* shapeFatAABB = world->fatAABBs.data + shapeId;
 				if ( r3AABB_Contains( *shapeFatAABB, aabb ) == false )

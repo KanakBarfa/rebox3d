@@ -203,20 +203,25 @@ bodies pause their clocks. The clock model covers translation. The rotation
 solver and local point velocities retain their classical behavior.
 
 With `contractShapes` enabled, `r3Body_GetAffineTransform` maps the rest shape to
-a contracted lab-time shape for rendering or custom queries.
-`r3Shape_RayCast`, `r3Body_CastRay`, `r3World_CastRay`, and
-`r3World_CastRayClosest` use that same contraction for moving spheres,
-capsules, and hulls, including the child shapes of runtime compounds. Each
-ray queries an instantaneous lab-time configuration. It uses the body's
-current velocity even if the body cast receives a different pose. Ray
-fractions are measured along the original lab-space ray, and normals are
-transformed back with the inverse transpose.
+a contracted lab-time shape for rendering or custom queries. Ray casts, body
+and world shape casts and overlaps, and convex closest-point queries use that
+same contraction for moving spheres, capsules, and hulls, including the child
+shapes of runtime compounds. Queries use the target's current velocity even
+when given a different target pose. The target is fixed at that lab-time
+configuration for the duration of the query.
 
-Moving convex proxies conservatively enclose every contraction axis, so a
-velocity or mass-center edit can be followed immediately by a ray cast. In
-double-precision SR worlds the ray traversal retains the full world origin
-to avoid dropping candidates at large coordinates. Shape casts and overlaps
-still use rigid geometry.
+The query proxy and its radius are specified in lab coordinates relative to
+the supplied origin. The target's rounding is applied in rest space before
+contraction. Cast fractions measure progress along the supplied translation,
+and hit points and normals are reported in lab coordinates. The body
+closest-point query measures distance to convex cores. The shape closest-point
+query includes the shape's rounding.
+
+Moving convex proxies conservatively enclose every contraction axis, so
+queries see velocity and mass-center edits immediately. In double-precision
+SR worlds, ray and shape-cast traversal retain the full world origin to avoid
+dropping candidates at large coordinates. Sensors and character-mover collision
+queries continue to use rigid geometry.
 
 ### Elastic and inelastic sphere impacts
 
@@ -300,7 +305,7 @@ clipped sphere during the same step. The coupled response is deferred.
 Other classical interactions use their existing paths.
 The scalar pair search is exhaustive and the event loop has a per-substep
 limit. Simultaneous contacts, contact and hit events for scalar sphere
-pairs, contracted shape casts and overlaps, tighter proxy bounds, spin and
+pairs, wider CCD, tighter proxy bounds, spin and
 friction, and SR replay belong to later stages.
 
 ## Rigid Bodies

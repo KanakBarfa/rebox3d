@@ -51,6 +51,7 @@ extern int NameCacheTest( void );
 extern int RecordingTest( void );
 extern int RelativisticImpactTest( void );
 extern int RelativisticRayTest( void );
+extern int RelativisticQueryTest( void );
 extern int RelativityTest( void );
 extern int RestitutionTest( void );
 extern int SeparatingAxisTest( void );
@@ -133,6 +134,7 @@ int main( int argc, char** argv )
 	MAYBE_RUN_TEST( RecordingTest );
 	MAYBE_RUN_TEST( RelativisticImpactTest );
 	MAYBE_RUN_TEST( RelativisticRayTest );
+	MAYBE_RUN_TEST( RelativisticQueryTest );
 	MAYBE_RUN_TEST( RelativityTest );
 	MAYBE_RUN_TEST( RestitutionTest );
 	MAYBE_RUN_TEST( SeparatingAxisTest );

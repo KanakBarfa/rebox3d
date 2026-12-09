@@ -113,7 +113,7 @@ void r3WorldSyncRelativityState( r3World* world, double oldSpeedOfLight )
 		r3BodySim* sim = r3GetBodySim( world, body );
 		if ( oldSpeedOfLight == 0.0 )
 		{
-			r3RefreshBodyRayBounds( world, body, sim );
+			r3RefreshBodyQueryBounds( world, body, sim );
 		}
 		if ( sim->internalEnergy != 0.0 && oldSpeedOfLight != world->speedOfLight )
 		{
@@ -639,8 +639,8 @@ float r3Body_GetClosestPoint( r3BodyId bodyId, r3Vec3* result, r3Vec3 target )
 	}
 
 	r3Body* body = r3GetBodyFullId( world, bodyId );
-	r3WorldTransform worldTransform = r3GetBodyTransform( world, body->id );
-	r3Transform transform = r3ToRelativeTransform( worldTransform, r3Pos_zero );
+	const r3BodySim* sim = r3GetBodySim( world, body );
+	r3Transform transform = r3ToRelativeTransform( sim->transform, r3Pos_zero );
 
 	float closestDistance = FLT_MAX;
 	r3Vec3 closestPoint = transform.p;
@@ -664,14 +664,21 @@ float r3Body_GetClosestPoint( r3BodyId bodyId, r3Vec3* result, r3Vec3 target )
 			continue;
 		}
 
-		input.proxyB = r3MakeShapeProxy( shape );
-
-		r3SimplexCache cache = { 0 };
-		r3DistanceOutput output = r3ShapeDistance( &input, &cache, NULL, 0 );
-		if ( output.distance < closestDistance )
+		r3Vec3 point;
+		float distance;
+		if ( !r3ClosestPointOnContractedShape( world, body, sim, shape, target, false, &point,
+											   &distance ) )
 		{
-			closestDistance = output.distance;
-			closestPoint = output.pointB;
+			input.proxyB = r3MakeShapeProxy( shape );
+			r3SimplexCache cache = { 0 };
+			r3DistanceOutput output = r3ShapeDistance( &input, &cache, NULL, 0 );
+			point = output.pointB;
+			distance = output.distance;
+		}
+		if ( distance < closestDistance )
+		{
+			closestDistance = distance;
+			closestPoint = point;
 		}
 	}
 
@@ -750,8 +757,7 @@ r3BodyCastResult r3Body_CastShape( r3BodyId bodyId, r3Pos origin, const r3ShapeP
 
 	r3BodyCastResult result = { 0 };
 	r3Body* body = r3GetBodyFullId( world, bodyId );
-
-	r3Transform transform = r3ToRelativeTransform( bodyTransform, origin );
+	const r3BodySim* sim = r3GetBodySim( world, body );
 
 	r3ShapeCastInput shapeInput = { 0 };
 	shapeInput.proxy = *proxy;
@@ -770,7 +776,8 @@ r3BodyCastResult r3Body_CastShape( r3BodyId bodyId, r3Pos origin, const r3ShapeP
 			continue;
 		}
 
-		r3CastOutput shapeOutput = r3ShapeCastShape( shape, transform, &shapeInput );
+		r3WorldCastOutput shapeOutput =
+			r3CastBodyShape( world, body, sim, shape, &bodyTransform, origin, &shapeInput );
 
 		if ( shapeOutput.hit == false )
 		{
@@ -789,7 +796,7 @@ r3BodyCastResult r3Body_CastShape( r3BodyId bodyId, r3Pos origin, const r3ShapeP
 
 		result = (r3BodyCastResult){
 			.shapeId = id,
-			.point = r3OffsetPos( origin, shapeOutput.point ),
+			.point = shapeOutput.point,
 			.normal = shapeOutput.normal,
 			.fraction = shapeOutput.fraction,
 			.triangleIndex = shapeOutput.triangleIndex,
@@ -814,7 +821,7 @@ bool r3Body_OverlapShape( r3BodyId bodyId, r3Pos origin, const r3ShapeProxy* pro
 	}
 
 	r3Body* body = r3GetBodyFullId( world, bodyId );
-	r3Transform transform = r3ToRelativeTransform( bodyTransform, origin );
+	const r3BodySim* sim = r3GetBodySim( world, body );
 
 	int shapeId = body->headShapeId;
 	while ( shapeId != R3_NULL_INDEX )
@@ -827,7 +834,8 @@ bool r3Body_OverlapShape( r3BodyId bodyId, r3Pos origin, const r3ShapeProxy* pro
 			continue;
 		}
 
-		bool overlaps = r3OverlapShape( shape, transform, proxy );
+		bool overlaps =
+			r3OverlapBodyShape( world, body, sim, shape, &bodyTransform, origin, proxy );
 		if ( overlaps )
 		{
 			return true;
@@ -1186,7 +1194,7 @@ static void r3RecomputeBodyMassData( r3World* world, r3Body* body, double previo
 	bodySim->center0 = bodySim->center;
 
 	r3UpdateCenterVelocity( world, body, bodySim, previousMomentumMass, oldCenter );
-	r3RefreshBodyRayBounds( world, body, bodySim );
+	r3RefreshBodyQueryBounds( world, body, bodySim );
 
 	// Compute body extents relative to center of mass
 	shapeId = body->headShapeId;
@@ -1347,7 +1355,7 @@ void r3Body_SetTransform( r3BodyId bodyId, r3Pos position, r3Quat rotation )
 		r3Shape* shape = r3Array_Get( world->shapes, shapeId );
 		r3AABB aabb = r3ComputeFatShapeAABB( shape, transform, speculativeDistance );
 		shape->aabb = aabb;
-		aabb = r3ExpandShapeRayBounds( world, body, bodySim, shape, aabb );
+		aabb = r3ExpandShapeQueryBounds( world, body, bodySim, shape, aabb );
 
 		r3AABB* shapeFatAABB = world->fatAABBs.data + shapeId;
 		if ( r3AABB_Contains( *shapeFatAABB, aabb ) == false )
@@ -2391,7 +2399,7 @@ void r3Body_SetMassData( r3BodyId bodyId, r3MassData massData )
 	bodySim->inertia = massData.inertia;
 
 	r3UpdateCenterVelocity( world, body, bodySim, previousMomentumMass, oldCenter );
-	r3RefreshBodyRayBounds( world, body, bodySim );
+	r3RefreshBodyQueryBounds( world, body, bodySim );
 
 	r3RefreshBodyEffectiveMass( world, body, bodySim );
 

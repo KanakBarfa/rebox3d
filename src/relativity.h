@@ -50,6 +50,11 @@ static inline double r3Dot3d( r3Vec3d a, r3Vec3d b )
 	return a.x * b.x + a.y * b.y + a.z * b.z;
 }
 
+static inline r3Vec3d r3Cross3d( r3Vec3d a, r3Vec3d b )
+{
+	return (r3Vec3d){ a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x };
+}
+
 static inline double r3Length3d( r3Vec3d a )
 {
 	return sqrt( r3Dot3d( a, a ) );

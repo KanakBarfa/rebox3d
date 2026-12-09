@@ -3015,11 +3015,11 @@ static bool r3TreeOverlapCallback( int proxyId, uint64_t userData, void* context
 		return true;
 	}
 
-	// Re-center on the query origin so the overlap test stays in float precision far from the origin
 	r3Body* body = r3Array_Get( world->bodies, shape->bodyId );
-	r3Transform transform = r3ToRelativeTransform( r3GetBodyTransformQuick( world, body ), worldContext->origin );
+	const r3BodySim* sim = r3GetBodySim( world, body );
 
-	bool overlapping = r3OverlapShape( shape, transform, &worldContext->proxy );
+	bool overlapping = r3OverlapBodyShape( world, body, sim, shape, NULL, worldContext->origin,
+										   &worldContext->proxy );
 	if ( overlapping == false )
 	{
 		return true;
@@ -3419,11 +3419,11 @@ static float r3ShapeCastCallback( const r3BoxCastInput* input, int proxyId, uint
 	r3ShapeCastInput localInput = worldContext->input;
 	localInput.maxFraction = input->maxFraction;
 
-	// Re-center on the query origin so the per-shape cast stays in float precision far from the origin
 	r3Body* body = r3Array_Get( world->bodies, shape->bodyId );
-	r3Transform transform = r3ToRelativeTransform( r3GetBodyTransformQuick( world, body ), worldContext->origin );
+	const r3BodySim* sim = r3GetBodySim( world, body );
 
-	r3CastOutput output = r3ShapeCastShape( shape, transform, &localInput );
+	r3WorldCastOutput output =
+		r3CastBodyShape( world, body, sim, shape, NULL, worldContext->origin, &localInput );
 
 	if ( output.hit )
 	{
@@ -3433,11 +3433,12 @@ static float r3ShapeCastCallback( const r3BoxCastInput* input, int proxyId, uint
 
 		int triangleIndex = output.triangleIndex;
 		int childIndex = output.childIndex;
-		float fraction = worldContext->fcn( id, r3OffsetPos( worldContext->origin, output.point ), output.normal, output.fraction,
-											userMaterialId, triangleIndex, childIndex, worldContext->userContext );
+		float fraction =
+			worldContext->fcn( id, output.point, output.normal, output.fraction, userMaterialId,
+							   triangleIndex, childIndex, worldContext->userContext );
 
 		// The user may return -1 to skip this shape
-		if ( 0.0f <= fraction && fraction <= 1.0f )
+		if ( 0.0f <= fraction && fraction <= input->maxFraction )
 		{
 			worldContext->fraction = fraction;
 		}
@@ -3446,6 +3447,22 @@ static float r3ShapeCastCallback( const r3BoxCastInput* input, int proxyId, uint
 	}
 
 	return input->maxFraction;
+}
+
+static r3TreeStats r3CastShapeAgainstTree( const r3DynamicTree* tree, const r3BoxCastInput* input,
+										   WorldShapeCastContext* context )
+{
+#if defined( RBOX3D_DOUBLE_PRECISION )
+	if ( context->world->relativityMode == r3_relativitySpecial )
+	{
+		return r3DynamicTree_BoxCastWorld( tree, input, context->origin, context->filter.maskBits,
+										   r3ShapeCastCallback, context );
+	}
+#endif
+	r3BoxCastInput worldInput = *input;
+	worldInput.box = r3OffsetAABB( input->box, context->origin );
+	return r3DynamicTree_BoxCast( tree, &worldInput, context->filter.maskBits, false,
+								  r3ShapeCastCallback, context );
 }
 
 r3TreeStats r3World_CastShape( r3WorldId worldId, r3Pos origin, const r3ShapeProxy* proxy, r3Vec3 translation,
@@ -3489,16 +3506,14 @@ r3TreeStats r3World_CastShape( r3WorldId worldId, r3Pos origin, const r3ShapePro
 	worldContext.input.canEncroach = false;
 	worldContext.userContext = context;
 
-	// Bound the proxy in origin relative space then lift to a conservative world float box. The tree
-	// node boxes use the same directed rounding, so the swept box never clips a shape far from the
-	// origin. Per shape casts re-difference at full precision against the carried origin.
+	// Carry a local box and origin separately for the precise SR sweep.
 	r3AABB localBox = r3MakeAABB( proxy->points, proxy->count, proxy->radius );
-	r3BoxCastInput treeInput = { r3OffsetAABB( localBox, origin ), translation, 1.0f };
+	r3BoxCastInput treeInput = { localBox, translation, 1.0f };
 
 	for ( int i = 0; i < r3_bodyTypeCount; ++i )
 	{
-		r3TreeStats treeResult = r3DynamicTree_BoxCast( world->broadPhase.trees + i, &treeInput, filter.maskBits, false,
-														r3ShapeCastCallback, &worldContext );
+		r3TreeStats treeResult =
+			r3CastShapeAgainstTree( world->broadPhase.trees + i, &treeInput, &worldContext );
 		treeStats.nodeVisits += treeResult.nodeVisits;
 		treeStats.leafVisits += treeResult.leafVisits;
 

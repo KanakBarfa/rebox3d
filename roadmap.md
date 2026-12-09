@@ -11,7 +11,7 @@ ReBox3d is a 3D physics engine with a Box3D-style C API. The release goal is spe
 | Stage 2 · Clock and radio rendezvous | Complete. The shared rendezvous driver (`rendezvous.h`), analytic clock/convergence and null-ray Doppler tests, and the runnable `Clock & Radio Rendezvous` sample pass in standard and double-precision builds. | |
 | Stage 3 · Elastic sphere impacts | Complete. The scalar world solver advances smooth sphere pairs to swept contact and resolves their elastic response. Head-on and oblique solutions, boosted four-momentum, and accelerated impact convergence pass. | Wider contact coverage in Stage 5. |
 | Stage 4 · Inelastic sphere impacts | Complete. The scalar sphere solver stores dissipated energy as heat, updates invariant mass and inertia, and passes four-momentum audits in the COM and boosted lab frames. | Dissipative friction and spin in Stage 6. |
-| Stage 5 · Shapes, queries, and contact coverage | In progress. Built-in ray casts use contracted geometry for moving spheres, capsules, hulls, and runtime compounds, with conservative broad-phase bounds. | Convex distance and shape casts, overlaps, manifolds, wider CCD, sensors, movers, and hit events. |
+| Stage 5 · Shapes, queries, and contact coverage | In progress. Ray casts, convex closest-point queries, shape casts, and overlaps use contracted geometry for moving spheres, capsules, hulls, and runtime compounds. | Contracted manifolds, wider CCD, contact recycling, lab-static geometry interactions, sensors, movers, and hit events. |
 | Geometry and constraints | The scalar sphere solver uses contracted contact geometry and CCD. Ray casts share the rendering contraction. | Tighter contracted proxies, other contact pairs, and joints. |
 | Energy and replay | Body getters expose heat and translational energy. The SR step budget reports force work, linear damping and speed-cap losses. The classical recording path and tests exist. | Preserve SR configuration and state through replay and checkpoints. |
 
@@ -114,6 +114,12 @@ Extend the validated sphere path to capsules, hulls, and runtime compounds. Reus
 - Shape, body, and world rays agree with analytic contracted sphere hits at rest, at `0.8c`, and near the configured maximum gamma. Tests verify lab-space hit points and normals, user material IDs, and initial-overlap conventions.
 - Contracted hull and runtime compound rays find hits beyond the old rigid bounds. Tests cover immediate velocity and mass-center edits, moving proxies, and caller-supplied poses.
 - Double-precision traversal reproduces the shape hit for an oblique ray at a billion-unit offset where narrowing the ray origin to float previously skipped the leaf.
+
+**Second increment**
+
+- Body and world shape casts and overlaps use double-precision convex support with rest-space rounding on the contracted target. The query proxy remains lab-space geometry. Convex closest-point queries use the same support mapping.
+- Analytic tests cover a rounded probe against a contracted sphere, the bounds of an obliquely contracted hull, and capsule and runtime compound queries. Additional cases cover initial overlap, encroachment, and the gamma ceiling.
+- A separate world origin and local sweep bounds preserve oblique shape casts at billion-unit offsets in double-precision builds.
 
 **Exit criteria**
 

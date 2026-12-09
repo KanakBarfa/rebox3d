@@ -84,7 +84,8 @@ R3_API r3TreeStats r3World_OverlapAABB( r3WorldId worldId, r3AABB aabb, r3QueryF
 										r3OverlapResultFcn* fcn, void* context );
 
 /// Overlap test for all shapes that overlap the provided shape proxy. The proxy points are relative
-/// to the world origin, which lets the query stay precise far from the world origin.
+/// to the supplied origin, which lets the query stay precise far from the world origin.
+/// In special relativity mode, the target uses its current lab-time contraction.
 R3_API r3TreeStats r3World_OverlapShape( r3WorldId worldId, r3Pos origin, const r3ShapeProxy* proxy,
 										 r3QueryFilter filter, r3OverlapResultFcn* fcn,
 										 void* context );
@@ -114,6 +115,7 @@ R3_API r3RayResult r3World_CastRayClosest( r3WorldId worldId, r3Pos origin, r3Ve
 /// point. The proxy points are relative to the origin and the hit points come back as world
 /// positions, so the cast stays precise far from the world origin. Ignores back-side collision on
 /// meshes and height-fields.
+/// In special relativity mode, the target uses its current lab-time contraction.
 ///	@see r3World_CastRay
 R3_API r3TreeStats r3World_CastShape( r3WorldId worldId, r3Pos origin, const r3ShapeProxy* proxy,
 									  r3Vec3 translation, r3QueryFilter filter,
@@ -613,7 +615,7 @@ R3_API r3WorldTransform r3Body_GetTransform( r3BodyId bodyId );
 
 /// Get the lab-time affine transform. In special relativity mode with contraction enabled this
 /// includes Lorentz contraction of the body's rest shape for use by rendering or custom queries.
-/// Built-in collision detection and queries currently use rigid transforms.
+/// Built-in ray casts and convex shape queries use the same contraction on supported targets.
 R3_API r3AffineTransform r3Body_GetAffineTransform( r3BodyId bodyId );
 
 /// Set the world transform of a body. This acts as a teleport and is fairly expensive.
@@ -917,7 +919,8 @@ R3_API r3Vec3 r3Body_GetMaxExtent( r3BodyId bodyId );
 /// The maximum extent vector from any point on the body shapes to the body origin. Conservative.
 R3_API r3Vec3 r3Body_GetMaxExtentOrigin( r3BodyId bodyId );
 
-/// Get the closest point on a body to a world target.
+/// Get the closest point and distance to the body's convex shape cores in world coordinates.
+/// In special relativity mode, moving cores use the body's current lab-time contraction.
 R3_API float r3Body_GetClosestPoint( r3BodyId bodyId, r3Vec3* result, r3Vec3 target );
 
 /// Cast a ray at a specific body using a specified body transform.
@@ -929,12 +932,14 @@ R3_API r3BodyCastResult r3Body_CastRay( r3BodyId bodyId, r3Pos origin, r3Vec3 tr
 
 /// Cast a shape at a specific body using a specified body transform.
 /// Ignores back-side collision on meshes and height-fields.
+/// For a moving SR body, the supplied pose uses the body's current lab-time contraction.
 R3_API r3BodyCastResult r3Body_CastShape( r3BodyId bodyId, r3Pos origin, const r3ShapeProxy* proxy,
 										  r3Vec3 translation, r3QueryFilter filter,
 										  float maxFraction, bool canEncroach,
 										  r3WorldTransform bodyTransform );
 
 /// Overlap a shape with a specific body using a specified body transform.
+/// For a moving SR body, the supplied pose uses the body's current lab-time contraction.
 R3_API bool r3Body_OverlapShape( r3BodyId bodyId, r3Pos origin, const r3ShapeProxy* proxy,
 								 r3QueryFilter filter, r3WorldTransform bodyTransform );
 
@@ -1205,6 +1210,7 @@ R3_API r3AABB r3Shape_GetAABB( r3ShapeId shapeId );
 R3_API r3MassData r3Shape_ComputeMassData( r3ShapeId shapeId );
 
 /// Get the closest point on a shape to a target point. Target and result are in world space.
+/// In special relativity mode, moving convex shapes use the body's current lab-time contraction.
 R3_API r3Vec3 r3Shape_GetClosestPoint( r3ShapeId shapeId, r3Vec3 target );
 
 /// Apply a wind force to the body for this shape using the density of air. This considers

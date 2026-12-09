@@ -12,6 +12,10 @@
 r3TreeStats r3DynamicTree_RayCastWorld( const r3DynamicTree* tree, const r3RayCastInput* input,
 										r3Pos origin, uint64_t maskBits,
 										r3TreeRayCastCallbackFcn* callback, void* context );
+// The swept box is relative to the separate world origin.
+r3TreeStats r3DynamicTree_BoxCastWorld( const r3DynamicTree* tree, const r3BoxCastInput* input,
+										r3Pos origin, uint64_t maskBits,
+										r3TreeBoxCastCallbackFcn* callback, void* context );
 #endif
 
 // Used to mark a node as being moved such that pairs need to be generated and the tree

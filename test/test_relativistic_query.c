@@ -1,0 +1,295 @@
+// SPDX-FileCopyrightText: 2026 ReBox3d contributors
+// SPDX-License-Identifier: MIT
+
+#include "test_macros.h"
+
+#include "rebox3d/rebox3d.h"
+
+typedef struct QueryResult
+{
+	r3ShapeId shape;
+	r3Pos point;
+	r3Vec3 normal;
+	float fraction;
+	uint64_t material;
+	int count;
+} QueryResult;
+
+static r3WorldId CreateQueryWorld( void )
+{
+	r3WorldDef def = r3DefaultWorldDef();
+	def.relativityMode = r3_relativitySpecial;
+	def.speedOfLight = 100.0;
+	def.gravityModel = r3_gravityModelOff;
+	return r3CreateWorld( &def );
+}
+
+static bool RecordOverlap( r3ShapeId shape, void* context )
+{
+	QueryResult* result = context;
+	result->shape = shape;
+	result->count += 1;
+	return true;
+}
+
+static float RecordShapeCast( r3ShapeId shape, r3Pos point, r3Vec3 normal, float fraction,
+							  uint64_t material, int triangle, int child, void* context )
+{
+	MAYBE_UNUSED( triangle );
+	MAYBE_UNUSED( child );
+	QueryResult* result = context;
+	*result = (QueryResult){ shape, point, normal, fraction, material, result->count + 1 };
+	return fraction;
+}
+
+static int ContractedSphereQueryTest( void )
+{
+	r3WorldId world = CreateQueryWorld();
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	bodyDef.type = r3_dynamicBody;
+	bodyDef.linearVelocity.x = 80.0f;
+	r3BodyId body = r3CreateBody( world, &bodyDef );
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	shapeDef.baseMaterial.userMaterialId = 93;
+	r3Sphere sphere = { .radius = 1.0f };
+	r3ShapeId shape = r3CreateSphereShape( body, &shapeDef, &sphere );
+
+	// The lab target is an ellipsoid with semiaxes .6, 1, 1. Choose a
+	// surface normal and derive its support point and the probe's touching center.
+	r3Vec3 n = { 0.6f, 0.8f, 0.0f };
+	float support = sqrtf( 0.36f * n.x * n.x + n.y * n.y );
+	r3Vec3 contact = { 0.36f * n.x / support, n.y / support, 0.0f };
+	r3Vec3 zero = r3Vec3_zero;
+	r3ShapeProxy probe = { &zero, 1, 0.25f };
+	r3Vec3 start = r3MulAdd( contact, probe.radius + 2.0f, n );
+	r3Pos origin = { start.x, start.y, start.z };
+	r3Vec3 translation = r3MulSV( -4.0f, n );
+	r3QueryFilter filter = r3DefaultQueryFilter();
+	r3WorldTransform pose = r3Body_GetTransform( body );
+	r3Vec3 point = r3Shape_GetClosestPoint( shape, r3MulAdd( contact, 0.4f, n ) );
+	ENSURE( r3Distance( point, contact ) < 2e-6f );
+
+	r3BodyCastResult hit =
+		r3Body_CastShape( body, origin, &probe, translation, filter, 1.0f, false, pose );
+	ENSURE( hit.hit && R3_ID_EQUALS( hit.shapeId, shape ) && hit.userMaterialId == 93 );
+	ENSURE_SMALL( hit.fraction - 0.5f, 2e-6f );
+	ENSURE_SMALL( hit.point.x - contact.x, 4e-4f );
+	ENSURE_SMALL( hit.point.y - contact.y, 4e-4f );
+	ENSURE( r3Distance( hit.normal, n ) < 2e-3f );
+	ENSURE(
+		!r3Body_CastShape( body, origin, &probe, translation, filter, 0.49f, false, pose ).hit );
+	r3BodyCastResult initial =
+		r3Body_CastShape( body, r3Pos_zero, &probe, translation, filter, 1.0f, false, pose );
+	ENSURE( initial.hit && initial.fraction == 0.0f && r3LengthSquared( initial.normal ) == 0.0f );
+
+	// Encroachment permits a touching rounded probe to slide or move away.
+	r3Pos touching = { 0.85, 0.0, 0.0 };
+	r3Vec3 lateral = { 0.0f, 1.0f, 0.0f };
+	ENSURE( r3Body_CastShape( body, touching, &probe, lateral, filter, 1.0f, false, pose ).hit );
+	ENSURE( !r3Body_CastShape( body, touching, &probe, lateral, filter, 1.0f, true, pose ).hit );
+	r3Vec3 inward = { -1.0f, 0.0f, 0.0f };
+	r3BodyCastResult encroaching =
+		r3Body_CastShape( body, touching, &probe, inward, filter, 1.0f, true, pose );
+	ENSURE( encroaching.hit );
+	ENSURE_SMALL( encroaching.fraction - R3_LINEAR_SLOP, 2e-6f );
+	ENSURE_SMALL( encroaching.point.x - 0.6, 2e-6 );
+	probe.radius = 0.0f;
+	touching.x = 0.6;
+	encroaching = r3Body_CastShape( body, touching, &probe, inward, filter, 1.0f, true, pose );
+	ENSURE( encroaching.hit );
+	ENSURE_SMALL( encroaching.fraction - 0.6 * R3_LINEAR_SLOP, 2e-6 );
+	ENSURE_SMALL( encroaching.point.x - 0.6, 2e-6 );
+	probe.radius = 0.25f;
+
+	QueryResult result = { 0 };
+	r3World_CastShape( world, origin, &probe, translation, filter, RecordShapeCast, &result );
+	ENSURE( result.count == 1 && R3_ID_EQUALS( result.shape, shape ) && result.material == 93 );
+	ENSURE( result.fraction == hit.fraction );
+
+	// X = .9 overlaps the rigid sphere but clears the contracted sphere plus probe.
+	r3Pos x = { 0.9, 0.0, 0.0 };
+	ENSURE( !r3Body_OverlapShape( body, x, &probe, filter, pose ) );
+	result.count = 0;
+	r3World_OverlapShape( world, x, &probe, filter, RecordOverlap, &result );
+	ENSURE( result.count == 0 );
+	x.x = 0.8;
+	ENSURE( r3Body_OverlapShape( body, x, &probe, filter, pose ) );
+	r3World_OverlapShape( world, x, &probe, filter, RecordOverlap, &result );
+	ENSURE( result.count == 1 && R3_ID_EQUALS( result.shape, shape ) );
+	r3World_SetContractShapes( world, false );
+	x.x = 0.9;
+	ENSURE( r3Body_OverlapShape( body, x, &probe, filter, pose ) );
+	r3World_OverlapShape( world, x, &probe, filter, RecordOverlap, &result );
+	ENSURE( result.count == 2 );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int ContractedHullQueryTest( void )
+{
+	r3WorldId world = CreateQueryWorld();
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	bodyDef.type = r3_kinematicBody;
+	bodyDef.linearVelocity = (r3Vec3){ 56.5685425f, 56.5685425f, 0.0f };
+	r3BodyId body = r3CreateBody( world, &bodyDef );
+	r3BoxHull box = r3MakeBoxHull( 3.0f, 0.1f, 0.4f );
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	r3ShapeId shape = r3CreateHullShape( body, &shapeDef, &box.base );
+	r3QueryFilter filter = r3DefaultQueryFilter();
+	r3Vec3 ends[] = { { 0.0f, 0.0f, 0.25f }, { 0.0f, 0.0f, -0.25f } };
+	r3ShapeProxy probe = { ends, 2, 0.1f };
+
+	// The proxy reaches the contracted hull outside its rigid y bounds.
+	QueryResult result = { 0 };
+	r3World_OverlapShape( world, (r3Pos){ 1.6, -0.4, 0.66 }, &probe, filter, RecordOverlap,
+						  &result );
+	ENSURE( result.count == 1 && R3_ID_EQUALS( result.shape, shape ) );
+	result.count = 0;
+	r3World_CastShape( world, (r3Pos){ 1.6, -0.4, 3.0 }, &probe, (r3Vec3){ 0, 0, -6 }, filter,
+					   RecordShapeCast, &result );
+	ENSURE( result.count == 1 && R3_ID_EQUALS( result.shape, shape ) );
+	ENSURE_SMALL( result.fraction - 2.25f / 6.0f, 2e-6f );
+	ENSURE_SMALL( result.point.z - 0.4, 2e-6f );
+	ENSURE_SMALL( result.normal.z - 1.0f, 2e-4f );
+
+	r3WorldTransform pose = {
+		.p = { 0.0, 0.0, 5.0 },
+		.q = r3MakeQuatFromAxisAngle( (r3Vec3){ 0.0f, 0.0f, 1.0f }, 0.5f * R3_PI ),
+	};
+	ENSURE( r3Body_OverlapShape( body, (r3Pos){ -0.4, 1.6, 5.66 }, &probe, filter, pose ) );
+	r3BodyCastResult hit = r3Body_CastShape( body, (r3Pos){ -0.4, 1.6, 8.0 }, &probe,
+											 (r3Vec3){ 0, 0, -6 }, filter, 1.0f, false, pose );
+	ENSURE( hit.hit && R3_ID_EQUALS( hit.shapeId, shape ) );
+	ENSURE_SMALL( hit.point.z - 5.4, 2e-6f );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int ContractedCapsuleAndCompoundQueryTest( void )
+{
+	r3WorldId world = CreateQueryWorld();
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	bodyDef.type = r3_kinematicBody;
+	bodyDef.linearVelocity.x = 80.0f;
+	r3BodyId body = r3CreateBody( world, &bodyDef );
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	r3Capsule capsule = { { -2.0f, -1.0f, 0.0f }, { -2.0f, 1.0f, 0.0f }, 0.5f };
+	r3ShapeId capsuleId = r3CreateCapsuleShape( body, &shapeDef, &capsule );
+	r3Sphere sphere = { { 4.0f, 0.0f, 0.0f }, 0.5f };
+	r3CreateSphereShape( body, &shapeDef, &sphere );
+
+	r3QueryFilter filter = r3DefaultQueryFilter();
+	r3Vec3 zero = r3Vec3_zero;
+	r3ShapeProxy probe = { &zero, 1, 0.25f };
+	r3Pos start = { -3.0, 0.5, 0.0 };
+	r3Vec3 translation = { 6.0f, 0.0f, 0.0f };
+	r3WorldTransform pose = r3Body_GetTransform( body );
+	r3BodyCastResult hit =
+		r3Body_CastShape( body, start, &probe, translation, filter, 1.0f, false, pose );
+	ENSURE( hit.hit && R3_ID_EQUALS( hit.shapeId, capsuleId ) );
+	ENSURE_SMALL( hit.point.x + 1.5, 2e-6f );
+	ENSURE_SMALL( hit.fraction - 1.25f / 6.0f, 2e-6f );
+	r3Vec3 closest;
+	float coreDistance = r3Body_GetClosestPoint( body, &closest, (r3Vec3){ -2.0f, 0.5f, 0.0f } );
+	ENSURE_SMALL( closest.x + 1.2f, 2e-6f );
+	ENSURE_SMALL( coreDistance - 0.8f, 2e-6f );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int GammaCeilingShapeCastTest( void )
+{
+	r3WorldId world = CreateQueryWorld();
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	bodyDef.type = r3_dynamicBody;
+	r3BodyId body = r3CreateBody( world, &bodyDef );
+	r3Sphere sphere = { .radius = 1.0f };
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	r3CreateSphereShape( body, &shapeDef, &sphere );
+	r3Body_SetLinearVelocity( body, (r3Vec3){ 100.0f, 0.0f, 0.0f } );
+	r3Vec3 zero = r3Vec3_zero;
+	r3ShapeProxy probe = { &zero, 1, 0.0f };
+	r3QueryFilter filter = r3DefaultQueryFilter();
+	r3WorldTransform pose = r3Body_GetTransform( body );
+	r3BodyCastResult hit =
+		r3Body_CastShape( body, (r3Pos){ -1.0, 0.0, 0.0 }, &probe, (r3Vec3){ 2.0f, 0.0f, 0.0f },
+						  filter, 1.0f, false, pose );
+	ENSURE( hit.hit );
+	ENSURE_SMALL( hit.point.x + 1e-6, 1e-8 );
+	ENSURE_SMALL( hit.fraction - 0.4999995, 1e-7 );
+	ENSURE_SMALL( hit.normal.x + 1.0f, 1e-6f );
+
+	// An off-center chord of the near-degenerate ellipsoid is narrower again.
+	hit = r3Body_CastShape( body, (r3Pos){ -1.0, 0.6, 0.0 }, &probe, (r3Vec3){ 2.0f, 0.0f, 0.0f },
+							filter, 1.0f, false, pose );
+	ENSURE( hit.hit );
+	ENSURE_SMALL( hit.point.x + 8e-7, 1e-8 );
+	ENSURE_SMALL( hit.fraction - 0.4999996, 1e-7 );
+	ENSURE_SMALL( hit.normal.y - 7.5e-7, 2e-7 );
+
+	// An exactly tangent point sweep still reports the surface normal, even
+	// when the distance tolerance is comparable to the width near the tip.
+	r3Vec3 localPoint = { 0.0f, 0.75f, 0.0f };
+	probe.points = &localPoint;
+	hit = r3Body_CastShape( body, (r3Pos){ -1.0, 0.25, 0.0 }, &probe, (r3Vec3){ 2.0f, 0.0f, 0.0f },
+							filter, 1.0f, false, pose );
+	ENSURE( hit.hit );
+	ENSURE_SMALL( hit.fraction - 0.5f, 1e-7f );
+	ENSURE_SMALL( hit.point.y - 1.0, 1e-7 );
+	ENSURE_SMALL( hit.normal.y - 1.0f, 1e-6f );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+#if defined( RBOX3D_DOUBLE_PRECISION )
+static int LargeWorldShapeCastTest( void )
+{
+	r3WorldId world = CreateQueryWorld();
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	bodyDef.type = r3_dynamicBody;
+	bodyDef.position = (r3Pos){ 1300000840.1877172, -1199999605.6170733, 1100000783.0992239 };
+	bodyDef.linearVelocity.x = 80.0f;
+	r3BodyId body = r3CreateBody( world, &bodyDef );
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	r3Sphere sphere = { .radius = 0.25f };
+	r3ShapeId shape = r3CreateSphereShape( body, &shapeDef, &sphere );
+
+	// A rounded world-float box center moves this oblique cast off the leaf.
+	r3Vec3 translation = { 274.070618f, -151.679672f, -103.27916f };
+	const double centerFraction = 0.82695206800799448;
+	r3Pos center = bodyDef.position;
+	r3Pos origin = { center.x - centerFraction * translation.x,
+					 center.y - centerFraction * translation.y,
+					 center.z - centerFraction * translation.z };
+	r3Vec3 zero = r3Vec3_zero;
+	r3ShapeProxy probe = { &zero, 1, 0.0f };
+	r3QueryFilter filter = r3DefaultQueryFilter();
+	r3BodyCastResult bodyHit = r3Body_CastShape( body, origin, &probe, translation, filter, 1.0f,
+												 false, r3Body_GetTransform( body ) );
+	ENSURE( bodyHit.hit && R3_ID_EQUALS( bodyHit.shapeId, shape ) );
+	double vx = translation.x / 0.6;
+	double speed = sqrt( vx * vx + (double)translation.y * translation.y +
+						 (double)translation.z * translation.z );
+	double expected = centerFraction - sphere.radius / speed;
+	ENSURE_SMALL( bodyHit.fraction - expected, 2e-7 );
+
+	QueryResult result = { 0 };
+	r3World_CastShape( world, origin, &probe, translation, filter, RecordShapeCast, &result );
+	ENSURE( result.count == 1 && R3_ID_EQUALS( result.shape, shape ) );
+	ENSURE( result.fraction == bodyHit.fraction );
+	r3DestroyWorld( world );
+	return 0;
+}
+#endif
+
+int RelativisticQueryTest( void )
+{
+	RUN_SUBTEST( ContractedSphereQueryTest );
+	RUN_SUBTEST( ContractedHullQueryTest );
+	RUN_SUBTEST( ContractedCapsuleAndCompoundQueryTest );
+	RUN_SUBTEST( GammaCeilingShapeCastTest );
+#if defined( RBOX3D_DOUBLE_PRECISION )
+	RUN_SUBTEST( LargeWorldShapeCastTest );
+#endif
+	return 0;
+}

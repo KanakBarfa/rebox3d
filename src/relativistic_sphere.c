@@ -15,11 +15,6 @@ r3RelativisticSphere r3MakeRelativisticSphere( double radius, r3Vec3d velocity,
 	return (r3RelativisticSphere){ r3Scale3d( 1.0 / speed, velocity ), radius, inverseGamma };
 }
 
-static r3Vec3d r3Cross3d( r3Vec3d a, r3Vec3d b )
-{
-	return (r3Vec3d){ a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x };
-}
-
 r3Vec3d r3RelativisticSphereSupport( r3RelativisticSphere sphere, r3Vec3d direction )
 {
 	// For the symmetric contraction C, the support of C applied to a rest sphere is

@@ -3,6 +3,8 @@
 
 // Dirk Gregorius contributed portions of this code
 
+#include "distance.h"
+
 #include "math_internal.h"
 
 #include "rebox3d/collision.h"
@@ -708,6 +710,184 @@ static void r3ComputeWitnessPoints( const r3Simplex* simplex, r3Vec3* vertexA, r
 			R3_ASSERT( !"Should never get here!" );
 			break;
 	}
+}
+
+typedef struct r3SupportVertex
+{
+	r3SupportPair points;
+	r3Vec3d difference;
+} r3SupportVertex;
+
+static r3SupportVertex r3GetSupportVertex( r3SupportPairFcn* support, const void* context,
+										   r3Vec3d axis )
+{
+	r3SupportPair pair = support( context, axis );
+	return (r3SupportVertex){ pair, r3Sub3d( pair.b, pair.a ) };
+}
+
+// Find the projection in the affine span of a simplex feature. Nonnegative
+// barycentric weights mean the projection lies inside the feature.
+static bool r3ProjectSupportFeature( const r3SupportVertex* vertices, const int* indices, int count,
+									 double* weights, r3Vec3d* closest )
+{
+	r3Vec3d a = vertices[indices[0]].difference;
+	weights[0] = 1.0;
+	*closest = a;
+	if ( count == 1 )
+	{
+		return true;
+	}
+
+	r3Vec3d ab = r3Sub3d( vertices[indices[1]].difference, a );
+	r3Vec3d ao = r3Scale3d( -1.0, a );
+	if ( count == 2 )
+	{
+		double lengthSquared = r3Dot3d( ab, ab );
+		if ( lengthSquared == 0.0 )
+		{
+			return false;
+		}
+		weights[1] = r3Dot3d( ao, ab ) / lengthSquared;
+		*closest = r3Add3d( a, r3Scale3d( weights[1], ab ) );
+	}
+	else
+	{
+		r3Vec3d ac = r3Sub3d( vertices[indices[2]].difference, a );
+		r3Vec3d normal = r3Cross3d( ab, ac );
+		if ( count == 3 )
+		{
+			double lengthSquared = r3Dot3d( normal, normal );
+			if ( lengthSquared == 0.0 )
+			{
+				return false;
+			}
+			weights[1] = r3Dot3d( r3Cross3d( ao, ac ), normal ) / lengthSquared;
+			weights[2] = r3Dot3d( r3Cross3d( ab, ao ), normal ) / lengthSquared;
+			*closest = r3Scale3d( r3Dot3d( a, normal ) / lengthSquared, normal );
+		}
+		else
+		{
+			r3Vec3d ad = r3Sub3d( vertices[indices[3]].difference, a );
+			double determinant = r3Dot3d( normal, ad );
+			if ( determinant == 0.0 )
+			{
+				return false;
+			}
+			weights[1] = r3Dot3d( r3Cross3d( ao, ac ), ad ) / determinant;
+			weights[2] = r3Dot3d( r3Cross3d( ab, ao ), ad ) / determinant;
+			weights[3] = r3Dot3d( normal, ao ) / determinant;
+			*closest = (r3Vec3d){ 0 };
+		}
+	}
+
+	for ( int i = 1; i < count; ++i )
+	{
+		weights[0] -= weights[i];
+		if ( weights[i] < 0.0 )
+		{
+			return false;
+		}
+	}
+	return weights[0] >= 0.0;
+}
+
+static r3Vec3d r3ReduceSupportSimplex( r3SupportVertex* vertices, int* count,
+									   r3SupportPair* witness )
+{
+	double best = DBL_MAX;
+	int bestCount = 0;
+	int bestIndices[R3_MAX_SIMPLEX_VERTICES];
+	double bestWeights[R3_MAX_SIMPLEX_VERTICES];
+	r3Vec3d bestPoint = { 0 };
+
+	// Check the boundary features as well as the whole simplex so coincident
+	// or coplanar support points still provide a valid projection.
+	for ( int mask = 1; mask < ( 1 << *count ); ++mask )
+	{
+		int indices[R3_MAX_SIMPLEX_VERTICES];
+		int size = 0;
+		for ( int i = 0; i < *count; ++i )
+		{
+			if ( ( mask & ( 1 << i ) ) != 0 )
+			{
+				indices[size++] = i;
+			}
+		}
+		double weights[R3_MAX_SIMPLEX_VERTICES];
+		r3Vec3d closest;
+		if ( r3ProjectSupportFeature( vertices, indices, size, weights, &closest ) )
+		{
+			double distanceSquared = r3Dot3d( closest, closest );
+			if ( distanceSquared < best )
+			{
+				best = distanceSquared;
+				bestCount = size;
+				bestPoint = closest;
+				for ( int i = 0; i < size; ++i )
+				{
+					bestIndices[i] = indices[i];
+					bestWeights[i] = weights[i];
+				}
+				if ( best == 0.0 )
+				{
+					break;
+				}
+			}
+		}
+	}
+
+	R3_ASSERT( bestCount > 0 );
+	*witness = (r3SupportPair){ 0 };
+	for ( int i = 0; i < bestCount; ++i )
+	{
+		r3SupportVertex vertex = vertices[bestIndices[i]];
+		vertices[i] = vertex;
+		witness->a = r3Add3d( witness->a, r3Scale3d( bestWeights[i], vertex.points.a ) );
+		witness->b = r3Add3d( witness->b, r3Scale3d( bestWeights[i], vertex.points.b ) );
+	}
+	*count = bestCount;
+	return bestPoint;
+}
+
+r3SupportDistanceResult r3SupportDistance( r3SupportPairFcn* support, const void* context,
+										   r3Vec3d initialAxis, double tolerance )
+{
+	r3SupportVertex vertices[R3_MAX_SIMPLEX_VERTICES];
+	vertices[0] = r3GetSupportVertex( support, context, initialAxis );
+	int count = 1;
+	r3SupportDistanceResult result = { .distance = DBL_MAX };
+
+	for ( int i = 0; i < 2 * R3_MAX_GJK_ITERATIONS; ++i )
+	{
+		r3SupportPair witness;
+		r3Vec3d closest = r3ReduceSupportSimplex( vertices, &count, &witness );
+		double distance = r3Length3d( closest );
+		if ( distance >= result.distance )
+		{
+			break;
+		}
+
+		result = (r3SupportDistanceResult){ .witness = witness, .distance = distance };
+		if ( distance <= tolerance )
+		{
+			break;
+		}
+
+		result.normal = r3Scale3d( 1.0 / distance, closest );
+		r3SupportVertex vertex =
+			r3GetSupportVertex( support, context, r3Scale3d( -1.0, result.normal ) );
+		result.separation = r3Dot3d( vertex.difference, result.normal );
+		// Smooth support points can share a core vertex index. Measure
+		// convergence with the upper and lower distance bounds.
+		if ( distance - result.separation <= tolerance + 8.0 * DBL_EPSILON * distance )
+		{
+			break;
+		}
+
+		R3_ASSERT( count < R3_MAX_SIMPLEX_VERTICES );
+		vertices[count++] = vertex;
+	}
+	return result;
 }
 
 r3DistanceOutput r3ShapeDistance( const r3DistanceInput* input, r3SimplexCache* cache, r3Simplex* simplexes, int simplexCapacity )

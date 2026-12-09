@@ -88,7 +88,7 @@ static void r3UpdateShapeAABBs( r3World* world, r3Shape* shape, r3AABB* fatAABB,
 	if ( world->relativityMode == r3_relativitySpecial && proxyType != r3_staticBody )
 	{
 		r3Body* body = world->bodies.data + shape->bodyId;
-		aabb = r3ExpandShapeRayBounds( world, body, r3GetBodySim( world, body ), shape, aabb );
+		aabb = r3ExpandShapeQueryBounds( world, body, r3GetBodySim( world, body ), shape, aabb );
 	}
 
 	// Smaller margin for static bodies. Cannot be zero due to TOI tolerance.
@@ -1859,8 +1859,16 @@ r3Vec3 r3Shape_GetClosestPoint( r3ShapeId shapeId, r3Vec3 target )
 
 	r3Shape* shape = r3GetShape( world, shapeId );
 	r3Body* body = r3Array_Get( world->bodies, shape->bodyId );
+	const r3BodySim* sim = r3GetBodySim( world, body );
+	r3Vec3 point;
+	float distance;
+	if ( r3ClosestPointOnContractedShape( world, body, sim, shape, target, true, &point,
+										  &distance ) )
+	{
+		return point;
+	}
 	// Low level closest point query is a documented float carve-out far from the origin
-	r3Transform transform = r3ToRelativeTransform( r3GetBodyTransformQuick( world, body ), r3Pos_zero );
+	r3Transform transform = r3ToRelativeTransform( sim->transform, r3Pos_zero );
 
 	r3DistanceInput input;
 	input.proxyA = r3MakeShapeProxy( shape );

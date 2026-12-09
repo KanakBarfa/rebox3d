@@ -5,10 +5,12 @@
 
 #include "aabb.h"
 #include "body.h"
+#include "distance.h"
 #include "physics_world.h"
 #include "shape.h"
 
-static bool r3UsesContractedRays( const r3World* world, const r3Body* body, const r3Shape* shape )
+static bool r3UsesContractedQueries( const r3World* world, const r3Body* body,
+									 const r3Shape* shape )
 {
 	// Runtime compounds consist of the individual convex shapes on a body.
 	return world->relativityMode == r3_relativitySpecial && body->type != r3_staticBody &&
@@ -84,7 +86,7 @@ static bool r3ClipRestRay( r3AABB bounds, r3Vec3d origin, r3Vec3d translation, d
 	return true;
 }
 
-static r3WorldCastOutput r3LiftRayHit( r3CastOutput output, r3Pos point )
+static r3WorldCastOutput r3LiftCastHit( r3CastOutput output, r3Pos point )
 {
 	return (r3WorldCastOutput){
 		.normal = output.normal,
@@ -106,36 +108,33 @@ static bool r3IsCurrentPose( r3WorldTransform pose, const r3BodySim* sim )
 		   pose.q.v.z == current.q.v.z && pose.q.s == current.q.s;
 }
 
-r3WorldCastOutput r3RayCastBodyShape( const r3World* world, const r3Body* body,
-									  const r3BodySim* sim, const r3Shape* shape,
-									  const r3WorldTransform* poseOverride, r3Pos rayOrigin,
-									  r3Vec3 translation, float maxFraction )
+static r3Pos r3QueryCenterReference( const r3BodySim* sim, const r3WorldTransform* poseOverride,
+									 r3Matrix3 rotation, r3Vec3d* centerOffset )
 {
-	r3WorldTransform pose = poseOverride != NULL ? *poseOverride : sim->transform;
-	r3Contraction contraction = { .inverseGamma = 1.0 };
-	if ( r3UsesContractedRays( world, body, shape ) )
+	if ( poseOverride == NULL || r3IsCurrentPose( *poseOverride, sim ) )
 	{
-		contraction = r3GetBodyContraction( world, body, sim );
+		*centerOffset = (r3Vec3d){ 0 };
+		return sim->center;
 	}
-	if ( contraction.inverseGamma == 1.0 )
-	{
-		r3RayCastInput input = { r3Vec3_zero, translation, maxFraction };
-		r3CastOutput output =
-			r3RayCastShape( shape, r3ToRelativeTransform( pose, rayOrigin ), &input );
-		return r3LiftRayHit( output, r3OffsetPos( rayOrigin, output.point ) );
-	}
+	*centerOffset = r3MulMatrix3d( rotation, r3ToVec3d( sim->localCenter ) );
+	return poseOverride->p;
+}
 
-	r3Matrix3 rotation = r3MakeMatrixFromQuat( pose.q );
+static r3Vec3d r3QueryOriginFromCenter( r3Pos origin, r3Pos centerReference, r3Vec3d centerOffset )
+{
+	r3Vec3d offset = { (double)origin.x - centerReference.x, (double)origin.y - centerReference.y,
+					   (double)origin.z - centerReference.z };
+	return r3Sub3d( offset, centerOffset );
+}
+
+static r3WorldCastOutput r3CastContractedRay( const r3Shape* shape, r3Contraction contraction,
+											  r3Matrix3 rotation, r3Vec3d localCenter,
+											  r3Vec3d fromCenter, r3Pos rayOrigin,
+											  r3Vec3 originOffset, r3Vec3 translation,
+											  float maxFraction )
+{
 	r3Matrix3 inverseRotation = r3Transpose( rotation );
-	r3Vec3d localCenter = r3ToVec3d( sim->localCenter );
-	bool useStoredCenter = poseOverride == NULL || r3IsCurrentPose( pose, sim );
-	r3Pos reference = useStoredCenter ? sim->center : pose.p;
-	r3Vec3d fromCenter = { (double)rayOrigin.x - reference.x, (double)rayOrigin.y - reference.y,
-						   (double)rayOrigin.z - reference.z };
-	if ( !useStoredCenter )
-	{
-		fromCenter = r3Sub3d( fromCenter, r3MulMatrix3d( rotation, localCenter ) );
-	}
+	fromCenter = r3Add3d( fromCenter, r3ToVec3d( originOffset ) );
 
 	// Inverting the projection expands the component along the lab velocity.
 	// Apply it in double precision directly, without inverting a float matrix.
@@ -175,16 +174,310 @@ r3WorldCastOutput r3RayCastBodyShape( const r3World* world, const r3Body* body,
 			output.normal = r3Vec3From3d( r3Scale3d( 1.0 / length, normal ) );
 		}
 		r3Pos point = {
-			fma( fraction, translation.x, rayOrigin.x ),
-			fma( fraction, translation.y, rayOrigin.y ),
-			fma( fraction, translation.z, rayOrigin.z ),
+			fma( fraction, translation.x, rayOrigin.x ) + originOffset.x,
+			fma( fraction, translation.y, rayOrigin.y ) + originOffset.y,
+			fma( fraction, translation.z, rayOrigin.z ) + originOffset.z,
 		};
-		return r3LiftRayHit( output, point );
+		return r3LiftCastHit( output, point );
 	}
 	return (r3WorldCastOutput){ 0 };
 }
 
-static float r3RoundRayBound( double value, bool upper )
+r3WorldCastOutput r3RayCastBodyShape( const r3World* world, const r3Body* body,
+									  const r3BodySim* sim, const r3Shape* shape,
+									  const r3WorldTransform* poseOverride, r3Pos rayOrigin,
+									  r3Vec3 translation, float maxFraction )
+{
+	r3WorldTransform pose = poseOverride != NULL ? *poseOverride : sim->transform;
+	r3Contraction contraction = { .inverseGamma = 1.0 };
+	if ( r3UsesContractedQueries( world, body, shape ) )
+	{
+		contraction = r3GetBodyContraction( world, body, sim );
+	}
+	if ( contraction.inverseGamma == 1.0 )
+	{
+		r3RayCastInput input = { r3Vec3_zero, translation, maxFraction };
+		r3CastOutput output =
+			r3RayCastShape( shape, r3ToRelativeTransform( pose, rayOrigin ), &input );
+		return r3LiftCastHit( output, r3OffsetPos( rayOrigin, output.point ) );
+	}
+
+	r3Matrix3 rotation = r3MakeMatrixFromQuat( pose.q );
+	r3Vec3d centerOffset;
+	r3Pos centerReference = r3QueryCenterReference( sim, poseOverride, rotation, &centerOffset );
+	r3Vec3d fromCenter = r3QueryOriginFromCenter( rayOrigin, centerReference, centerOffset );
+	return r3CastContractedRay( shape, contraction, rotation, r3ToVec3d( sim->localCenter ),
+								fromCenter, rayOrigin, r3Vec3_zero, translation, maxFraction );
+}
+
+typedef struct r3ConvexQuery
+{
+	r3Contraction contraction;
+	r3Matrix3 rotation;
+	r3Matrix3 inverseRotation;
+	r3ShapeProxy target;
+	r3ShapeProxy proxy;
+	r3Vec3d localCenter;
+	r3Pos centerReference;
+	r3Vec3d centerOffset;
+	r3Vec3d originFromCenter;
+	r3Vec3d offset;
+} r3ConvexQuery;
+
+static bool r3MakeConvexQuery( r3ConvexQuery* query, const r3World* world, const r3Body* body,
+							   const r3BodySim* sim, const r3Shape* shape,
+							   const r3WorldTransform* poseOverride, r3Pos origin,
+							   const r3ShapeProxy* proxy )
+{
+	if ( !r3UsesContractedQueries( world, body, shape ) )
+	{
+		return false;
+	}
+
+	r3Contraction contraction = r3GetBodyContraction( world, body, sim );
+	if ( contraction.inverseGamma == 1.0 )
+	{
+		return false;
+	}
+
+	r3WorldTransform pose = poseOverride != NULL ? *poseOverride : sim->transform;
+	r3Matrix3 rotation = r3MakeMatrixFromQuat( pose.q );
+	r3Vec3d centerOffset;
+	r3Pos centerReference = r3QueryCenterReference( sim, poseOverride, rotation, &centerOffset );
+	r3Vec3d fromCenter = r3QueryOriginFromCenter( origin, centerReference, centerOffset );
+	*query = (r3ConvexQuery){
+		.contraction = contraction,
+		.rotation = rotation,
+		.inverseRotation = r3Transpose( rotation ),
+		.target = r3MakeShapeProxy( shape ),
+		.proxy = *proxy,
+		.localCenter = r3ToVec3d( sim->localCenter ),
+		.centerReference = centerReference,
+		.centerOffset = centerOffset,
+		.originFromCenter = fromCenter,
+		.offset = fromCenter,
+	};
+	return true;
+}
+
+static r3Vec3d r3GetProxySupportPoint( const r3ShapeProxy* proxy, r3Vec3d direction )
+{
+	R3_ASSERT( proxy->count > 0 );
+	r3Vec3d first = r3ToVec3d( proxy->points[0] );
+	int best = 0;
+	double maxProjection = 0.0;
+	for ( int i = 1; i < proxy->count; ++i )
+	{
+		double projection = r3Dot3d( r3Sub3d( r3ToVec3d( proxy->points[i] ), first ), direction );
+		if ( projection > maxProjection )
+		{
+			maxProjection = projection;
+			best = i;
+		}
+	}
+	return r3ToVec3d( proxy->points[best] );
+}
+
+static r3Vec3d r3QueryToRestDirection( const r3ConvexQuery* query, r3Vec3d direction )
+{
+	return r3MulMatrix3d( query->inverseRotation,
+						  r3ApplyContraction( query->contraction, direction ) );
+}
+
+static r3Vec3d r3QueryToLabOffset( const r3ConvexQuery* query, r3Vec3d offset )
+{
+	return r3ApplyContraction( query->contraction, r3MulMatrix3d( query->rotation, offset ) );
+}
+
+static r3SupportPair r3SupportConvexQuery( const void* context, r3Vec3d direction )
+{
+	const r3ConvexQuery* query = context;
+
+	// Support of an affine image uses the transpose on the search direction.
+	// Include the rest radius before mapping back so a rounded target remains
+	// round in rest space and becomes ellipsoidal in lab space.
+	r3Vec3d restDirection = r3QueryToRestDirection( query, r3Scale3d( -1.0, direction ) );
+	r3Vec3d rest =
+		r3Sub3d( r3GetProxySupportPoint( &query->target, restDirection ), query->localCenter );
+	if ( query->target.radius > 0.0f )
+	{
+		rest = r3Add3d(
+			rest, r3Scale3d( query->target.radius / r3Length3d( restDirection ), restDirection ) );
+	}
+	r3Vec3d a = r3QueryToLabOffset( query, rest );
+
+	r3Vec3d b = r3Add3d( query->offset, r3Add3d( r3GetProxySupportPoint( &query->proxy, direction ),
+												 r3Scale3d( query->proxy.radius, direction ) ) );
+	return (r3SupportPair){ a, b };
+}
+
+static r3SupportDistanceResult r3ConvexQueryDistance( const r3ConvexQuery* query, double tolerance )
+{
+	r3Vec3d offset = r3Add3d( query->offset, r3ToVec3d( query->proxy.points[0] ) );
+	double length = r3Length3d( offset );
+	r3Vec3d axis = length > 0.0 ? r3Scale3d( -1.0 / length, offset ) : (r3Vec3d){ 1.0, 0.0, 0.0 };
+	return r3SupportDistance( r3SupportConvexQuery, query, axis, tolerance );
+}
+
+bool r3OverlapBodyShape( const r3World* world, const r3Body* body, const r3BodySim* sim,
+						 const r3Shape* shape, const r3WorldTransform* poseOverride, r3Pos origin,
+						 const r3ShapeProxy* proxy )
+{
+	r3ConvexQuery query;
+	if ( !r3MakeConvexQuery( &query, world, body, sim, shape, poseOverride, origin, proxy ) )
+	{
+		r3WorldTransform pose = poseOverride != NULL ? *poseOverride : sim->transform;
+		return r3OverlapShape( shape, r3ToRelativeTransform( pose, origin ), proxy );
+	}
+
+	r3SupportDistanceResult output = r3ConvexQueryDistance( &query, 1.0e-6 * R3_OVERLAP_SLOP );
+	return output.distance < R3_OVERLAP_SLOP;
+}
+
+bool r3ClosestPointOnContractedShape( const r3World* world, const r3Body* body,
+									  const r3BodySim* sim, const r3Shape* shape, r3Vec3 target,
+									  bool useRadius, r3Vec3* point, float* distance )
+{
+	r3Vec3 zero = r3Vec3_zero;
+	r3ShapeProxy proxy = { &zero, 1, 0.0f };
+	r3Pos origin = { target.x, target.y, target.z };
+	r3ConvexQuery query;
+	if ( !r3MakeConvexQuery( &query, world, body, sim, shape, NULL, origin, &proxy ) )
+	{
+		return false;
+	}
+	if ( !useRadius )
+	{
+		query.target.radius = 0.0f;
+	}
+
+	double tolerance = 1.0e-12 * r3GetLengthUnitsPerMeter();
+	r3SupportDistanceResult output = r3ConvexQueryDistance( &query, tolerance );
+	*point = (r3Vec3){ sim->center.x + output.witness.a.x, sim->center.y + output.witness.a.y,
+					   sim->center.z + output.witness.a.z };
+	*distance = output.distance;
+	return true;
+}
+
+r3WorldCastOutput r3CastBodyShape( const r3World* world, const r3Body* body, const r3BodySim* sim,
+								   const r3Shape* shape, const r3WorldTransform* poseOverride,
+								   r3Pos origin, const r3ShapeCastInput* input )
+{
+	r3ConvexQuery query;
+	if ( !r3MakeConvexQuery( &query, world, body, sim, shape, poseOverride, origin,
+							 &input->proxy ) )
+	{
+		r3WorldTransform pose = poseOverride != NULL ? *poseOverride : sim->transform;
+		r3CastOutput output =
+			r3ShapeCastShape( shape, r3ToRelativeTransform( pose, origin ), input );
+		return r3LiftCastHit( output, r3OffsetPos( origin, output.point ) );
+	}
+
+	query.proxy.count = r3MinInt( query.proxy.count, R3_MAX_SHAPE_CAST_POINTS );
+	double lengthUnits = r3GetLengthUnitsPerMeter();
+	double initialTolerance = 4.0e-7 * lengthUnits;
+	double tolerance = 4.0e-9 * lengthUnits;
+	double distanceTolerance = 1.0e-12 * lengthUnits;
+	r3SupportDistanceResult distance = r3ConvexQueryDistance( &query, distanceTolerance );
+	if ( query.proxy.count == 1 && query.proxy.radius == 0.0f &&
+		 distance.distance > initialTolerance )
+	{
+		// With no initial overlap a point sweep can use the ray kernel to
+		// resolve grazing normals, even on very thin contracted targets.
+		r3WorldCastOutput ray = r3CastContractedRay(
+			shape, query.contraction, query.rotation, query.localCenter, query.originFromCenter,
+			origin, query.proxy.points[0], input->translation, input->maxFraction );
+		if ( ray.hit )
+		{
+			ray.triangleIndex = R3_NULL_INDEX;
+			return ray;
+		}
+	}
+	bool encroaching = false;
+	double targetInset = 0.0;
+	if ( input->canEncroach && distance.distance <= initialTolerance &&
+		 ( query.proxy.radius > 0.0f || query.target.radius > 0.0f ) )
+	{
+		// Give a touching rounded pair a small clearance for sliding. If the
+		// inset still overlaps, retain the ordinary initial-overlap result.
+		r3ConvexQuery inset = query;
+		float* radius = inset.proxy.radius > 0.0f ? &inset.proxy.radius : &inset.target.radius;
+		*radius -= r3MinFloat( R3_LINEAR_SLOP, 0.5f * *radius );
+		r3SupportDistanceResult insetDistance = r3ConvexQueryDistance( &inset, distanceTolerance );
+		if ( insetDistance.separation > tolerance )
+		{
+			encroaching = true;
+			targetInset = query.target.radius - inset.target.radius;
+			query = inset;
+			distance = insetDistance;
+		}
+	}
+
+	double fraction = 0.0;
+	r3Vec3d normal = { 0 };
+	r3Vec3d translation = r3ToVec3d( input->translation );
+	for ( int i = 0; i < 40; ++i )
+	{
+		double hitTolerance = i == 0 && !encroaching ? initialTolerance : tolerance;
+		if ( distance.distance <= hitTolerance )
+		{
+			r3Vec3d point = distance.witness.a;
+			if ( i == 0 )
+			{
+				point = r3Scale3d( 0.5, r3Add3d( point, distance.witness.b ) );
+			}
+			else if ( distance.separation > 0.999999 * distance.distance )
+			{
+				normal = distance.normal;
+			}
+			if ( targetInset > 0.0 )
+			{
+				r3Vec3d restDirection = r3QueryToRestDirection( &query, normal );
+				r3Vec3d insetOffset =
+					r3Scale3d( targetInset / r3Length3d( restDirection ), restDirection );
+				point = r3Add3d( point, r3QueryToLabOffset( &query, insetOffset ) );
+			}
+			r3Vec3d offset = r3Add3d( query.centerOffset, point );
+			return (r3WorldCastOutput){
+				.normal = r3Vec3From3d( normal ),
+				.point = { query.centerReference.x + offset.x, query.centerReference.y + offset.y,
+						   query.centerReference.z + offset.z },
+				.fraction = (float)fraction,
+				.iterations = i + 1,
+				.triangleIndex = R3_NULL_INDEX,
+				.hit = true,
+			};
+		}
+
+		// Advance to the support plane, which bounds the earliest possible hit.
+		double approach = -r3Dot3d( distance.normal, translation );
+		if ( approach <= 0.0 || distance.separation <= 0.0 )
+		{
+			break;
+		}
+		double next = fraction + distance.separation / approach;
+		if ( ( next - input->maxFraction ) * approach > tolerance )
+		{
+			break;
+		}
+		next = fmin( next, input->maxFraction );
+		if ( next <= fraction )
+		{
+			break;
+		}
+		fraction = next;
+		normal = distance.normal;
+		query.offset = (r3Vec3d){
+			fma( fraction, input->translation.x, query.originFromCenter.x ),
+			fma( fraction, input->translation.y, query.originFromCenter.y ),
+			fma( fraction, input->translation.z, query.originFromCenter.z ),
+		};
+		distance = r3ConvexQueryDistance( &query, distanceTolerance );
+	}
+	return (r3WorldCastOutput){ 0 };
+}
+
+static float r3RoundQueryBound( double value, bool upper )
 {
 	float bound = (float)value;
 	return ( upper ? bound < value : bound > value )
@@ -192,10 +485,10 @@ static float r3RoundRayBound( double value, bool upper )
 			   : bound;
 }
 
-r3AABB r3ExpandShapeRayBounds( const r3World* world, const r3Body* body, const r3BodySim* sim,
-							   const r3Shape* shape, r3AABB rigidBounds )
+r3AABB r3ExpandShapeQueryBounds( const r3World* world, const r3Body* body, const r3BodySim* sim,
+								 const r3Shape* shape, r3AABB rigidBounds )
 {
-	if ( !r3UsesContractedRays( world, body, shape ) )
+	if ( !r3UsesContractedQueries( world, body, shape ) )
 	{
 		return rigidBounds;
 	}
@@ -221,17 +514,20 @@ r3AABB r3ExpandShapeRayBounds( const r3World* world, const r3Body* body, const r
 	// is in [(x_i - |x|)/2, (x_i + |x|)/2]. Finite contractions lie
 	// between x and that projection. This envelope survives velocity edits.
 	return (r3AABB){
-		{ r3RoundRayBound( 0.5 * ( rigidBounds.lowerBound.x + (double)center.x - radius ), false ),
-		  r3RoundRayBound( 0.5 * ( rigidBounds.lowerBound.y + (double)center.y - radius ), false ),
-		  r3RoundRayBound( 0.5 * ( rigidBounds.lowerBound.z + (double)center.z - radius ),
-						   false ) },
-		{ r3RoundRayBound( 0.5 * ( rigidBounds.upperBound.x + (double)center.x + radius ), true ),
-		  r3RoundRayBound( 0.5 * ( rigidBounds.upperBound.y + (double)center.y + radius ), true ),
-		  r3RoundRayBound( 0.5 * ( rigidBounds.upperBound.z + (double)center.z + radius ), true ) },
+		{ r3RoundQueryBound( 0.5 * ( rigidBounds.lowerBound.x + (double)center.x - radius ),
+							 false ),
+		  r3RoundQueryBound( 0.5 * ( rigidBounds.lowerBound.y + (double)center.y - radius ),
+							 false ),
+		  r3RoundQueryBound( 0.5 * ( rigidBounds.lowerBound.z + (double)center.z - radius ),
+							 false ) },
+		{ r3RoundQueryBound( 0.5 * ( rigidBounds.upperBound.x + (double)center.x + radius ), true ),
+		  r3RoundQueryBound( 0.5 * ( rigidBounds.upperBound.y + (double)center.y + radius ), true ),
+		  r3RoundQueryBound( 0.5 * ( rigidBounds.upperBound.z + (double)center.z + radius ),
+							 true ) },
 	};
 }
 
-void r3RefreshBodyRayBounds( r3World* world, const r3Body* body, const r3BodySim* sim )
+void r3RefreshBodyQueryBounds( r3World* world, const r3Body* body, const r3BodySim* sim )
 {
 	if ( world->relativityMode != r3_relativitySpecial || body->type == r3_staticBody ||
 		 body->setIndex == r3_disabledSet )
@@ -243,7 +539,7 @@ void r3RefreshBodyRayBounds( r3World* world, const r3Body* body, const r3BodySim
 	{
 		r3Shape* shape = world->shapes.data + shapeId;
 		r3AABB* fat = world->fatAABBs.data + shapeId;
-		r3AABB bounds = r3ExpandShapeRayBounds( world, body, sim, shape, shape->aabb );
+		r3AABB bounds = r3ExpandShapeQueryBounds( world, body, sim, shape, shape->aabb );
 		if ( shape->proxyKey != R3_NULL_INDEX && !r3AABB_Contains( *fat, bounds ) )
 		{
 			*fat = r3AABB_Inflate( bounds, shape->aabbMargin );

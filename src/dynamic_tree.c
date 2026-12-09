@@ -1071,19 +1071,21 @@ R3_FORCE_INLINE r3TreeStats r3QueryClosestTreeView( const r3TreeView* view, r3Ve
 }
 
 #if defined( RBOX3D_DOUBLE_PRECISION )
-static bool r3TestWorldRayBounds( r3AABB bounds, r3Pos origin, r3Vec3 translation,
-								  float maxFraction )
+static bool r3TestWorldSweepBounds( r3AABB bounds, r3Pos origin, r3AABB localBox,
+									r3Vec3 translation, float maxFraction )
 {
 	const double lo[] = { bounds.lowerBound.x, bounds.lowerBound.y, bounds.lowerBound.z };
 	const double hi[] = { bounds.upperBound.x, bounds.upperBound.y, bounds.upperBound.z };
 	const double p[] = { origin.x, origin.y, origin.z };
 	const double d[] = { translation.x, translation.y, translation.z };
+	const double boxLo[] = { localBox.lowerBound.x, localBox.lowerBound.y, localBox.lowerBound.z };
+	const double boxHi[] = { localBox.upperBound.x, localBox.upperBound.y, localBox.upperBound.z };
 	double entry = 0.0;
 	double exit = maxFraction;
 	for ( int i = 0; i < 3; ++i )
 	{
-		double lower = lo[i] - p[i];
-		double upper = hi[i] - p[i];
+		double lower = ( lo[i] - p[i] ) - boxHi[i];
+		double upper = ( hi[i] - p[i] ) - boxLo[i];
 		if ( d[i] == 0.0 )
 		{
 			if ( lower > 0.0 || upper < 0.0 )
@@ -1158,7 +1160,8 @@ R3_FORCE_INLINE r3TreeStats r3RayCastTreeView( const r3TreeView* view, const r3R
 			if ( worldOrigin != NULL )
 			{
 				if ( r3IsEmptyNode( node ) ||
-					 !r3TestWorldRayBounds( node->aabb, *worldOrigin, d, maxFraction ) )
+					 !r3TestWorldSweepBounds( node->aabb, *worldOrigin, (r3AABB){ 0 }, d,
+											  maxFraction ) )
 				{
 					continue;
 				}
@@ -1258,9 +1261,10 @@ R3_FORCE_INLINE r3TreeStats r3RayCastTreeView( const r3TreeView* view, const r3R
 }
 
 // Follows structure of ray cast with small tweaks to handle a swept box.
-R3_FORCE_INLINE r3TreeStats r3BoxCastTreeView( const r3TreeView* view, const r3BoxCastInput* input, uint64_t maskBits,
-											   bool requireAllBits, r3TreeBoxCastCallbackFcn* callback, void* context,
-											   bool hasProxies )
+R3_FORCE_INLINE r3TreeStats r3BoxCastTreeView( const r3TreeView* view, const r3BoxCastInput* input,
+											   uint64_t maskBits, bool requireAllBits,
+											   r3TreeBoxCastCallbackFcn* callback, void* context,
+											   bool hasProxies, const r3Pos* worldOrigin )
 {
 	r3TreeStats result = { 0 };
 
@@ -1273,6 +1277,7 @@ R3_FORCE_INLINE r3TreeStats r3BoxCastTreeView( const r3TreeView* view, const r3B
 	r3AABB originAABB = input->box;
 
 	r3Vec3 p1 = r3AABB_Center( originAABB );
+	r3Vec3 sortOrigin = worldOrigin != NULL ? r3ToVec3( r3OffsetPos( *worldOrigin, p1 ) ) : p1;
 	r3Vec3 extension = r3AABB_Extents( originAABB );
 
 	r3Vec3 d = input->translation;
@@ -1311,18 +1316,32 @@ R3_FORCE_INLINE r3TreeStats r3BoxCastTreeView( const r3TreeView* view, const r3B
 		{
 			const r3TreeNode* node = nodes + pair + i;
 
-			if ( r3OverlapNode( boxv, node ) == false )
+#if defined( RBOX3D_DOUBLE_PRECISION )
+			if ( worldOrigin != NULL )
 			{
-				continue;
+				if ( r3IsEmptyNode( node ) ||
+					 !r3TestWorldSweepBounds( node->aabb, *worldOrigin, originAABB, d,
+											  maxFraction ) )
+				{
+					continue;
+				}
 			}
-
-			// radius extension is added to the node in this case
-			r3AABB nodeAABB = node->aabb;
-			r3V32 lower = r3SubV( r3LoadV( &nodeAABB.lowerBound.x ), ev );
-			r3V32 upper = r3AddV( r3LoadV( &nodeAABB.upperBound.x ), ev );
-			if ( r3TestBoundsRayOverlap( lower, upper, pv1, dv ) == false )
+			else
+#endif
 			{
-				continue;
+				if ( r3OverlapNode( boxv, node ) == false )
+				{
+					continue;
+				}
+
+				// Add the swept box's extension to the node.
+				r3AABB nodeAABB = node->aabb;
+				r3V32 lower = r3SubV( r3LoadV( &nodeAABB.lowerBound.x ), ev );
+				r3V32 upper = r3AddV( r3LoadV( &nodeAABB.upperBound.x ), ev );
+				if ( r3TestBoundsRayOverlap( lower, upper, pv1, dv ) == false )
+				{
+					continue;
+				}
 			}
 
 			isLeaf[hitCount] = r3IsLeaf( node );
@@ -1334,8 +1353,8 @@ R3_FORCE_INLINE r3TreeStats r3BoxCastTreeView( const r3TreeView* view, const r3B
 		{
 			r3Vec3 center1 = r3AABB_Center( hit[0]->aabb );
 			r3Vec3 center2 = r3AABB_Center( hit[1]->aabb );
-			float d1 = r3DistanceSquared( center1, p1 );
-			float d2 = r3DistanceSquared( center2, p1 );
+			float d1 = r3DistanceSquared( center1, sortOrigin );
+			float d2 = r3DistanceSquared( center2, sortOrigin );
 
 			// Want to push the closest one last. Both have the same isLeaf, so they don't swap.
 			if ( d1 < d2 )
@@ -1458,8 +1477,24 @@ r3TreeStats r3DynamicTree_BoxCast( const r3DynamicTree* tree, const r3BoxCastInp
 	}
 
 	r3TreeView view = r3MakeTreeView( tree );
-	return r3BoxCastTreeView( &view, input, maskBits, requireAllBits, callback, context, true );
+	return r3BoxCastTreeView( &view, input, maskBits, requireAllBits, callback, context, true,
+							  NULL );
 }
+
+#if defined( RBOX3D_DOUBLE_PRECISION )
+r3TreeStats r3DynamicTree_BoxCastWorld( const r3DynamicTree* tree, const r3BoxCastInput* input,
+										r3Pos origin, uint64_t maskBits,
+										r3TreeBoxCastCallbackFcn* callback, void* context )
+{
+	if ( tree->proxyCount == 0 )
+	{
+		return (r3TreeStats){ 0 };
+	}
+
+	r3TreeView view = r3MakeTreeView( tree );
+	return r3BoxCastTreeView( &view, input, maskBits, false, callback, context, true, &origin );
+}
+#endif
 
 r3TreeStats r3TreeView_Query( const r3TreeView* view, r3AABB aabb, uint64_t maskBits, bool requireAllBits,
 							  r3TreeQueryCallbackFcn* callback, void* context )
@@ -1501,10 +1536,12 @@ r3TreeStats r3TreeView_BoxCast( const r3TreeView* view, const r3BoxCastInput* in
 {
 	if ( view->proxies == NULL )
 	{
-		return r3BoxCastTreeView( view, input, maskBits, requireAllBits, callback, context, false );
+		return r3BoxCastTreeView( view, input, maskBits, requireAllBits, callback, context, false,
+								  NULL );
 	}
 
-	return r3BoxCastTreeView( view, input, maskBits, requireAllBits, callback, context, true );
+	return r3BoxCastTreeView( view, input, maskBits, requireAllBits, callback, context, true,
+							  NULL );
 }
 
 // Median split == 0, Surface area heuristic == 1

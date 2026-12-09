@@ -32,6 +32,7 @@ set(RBOX3D_SOURCE_FILES
 	ctz.h
 	distance_joint.c
 	distance.c
+	distance.h
 	dynamic_tree.c
 	dynamic_tree.h
 	height_field.c
