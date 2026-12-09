@@ -17,6 +17,7 @@
 #include "parallel_for.h"
 #include "physics_world.h"
 #include "platform.h"
+#include "relativistic_geometry.h"
 #include "relativistic_solver.h"
 #include "sensor.h"
 #include "shape.h"
@@ -791,6 +792,7 @@ static void r3SolveContinuous( r3StepContext* stepContext, int bodySimIndex,
 			// Must recompute aabb at the interpolated transform
 			r3AABB aabb = r3ComputeFatShapeAABB( shape, transform, speculativeScalar );
 			shape->aabb = aabb;
+			aabb = r3ExpandShapeRayBounds( world, fastBody, fastBodySim, shape, aabb );
 
 			r3AABB* shapeFatAABB = world->fatAABBs.data + shapeId;
 			if ( r3AABB_Contains( *shapeFatAABB, aabb ) == false )
@@ -829,9 +831,11 @@ static void r3SolveContinuous( r3StepContext* stepContext, int bodySimIndex,
 			// shape->aabb is still valid from above
 
 			r3AABB* shapeFatAABB = world->fatAABBs.data + shapeId;
-			if ( r3AABB_Contains( *shapeFatAABB, shape->aabb ) == false )
+			r3AABB bounds =
+				r3ExpandShapeRayBounds( world, fastBody, fastBodySim, shape, shape->aabb );
+			if ( r3AABB_Contains( *shapeFatAABB, bounds ) == false )
 			{
-				*shapeFatAABB = r3AABB_Inflate( shape->aabb, shape->aabbMargin );
+				*shapeFatAABB = r3AABB_Inflate( bounds, shape->aabbMargin );
 
 				if ( isBullet == false )
 				{
@@ -1044,6 +1048,7 @@ static void r3FinalizeBodiesTask( int startIndex, int endIndex, int workerIndex,
 
 				r3AABB aabb = r3ComputeFatShapeAABB( shape, transform, speculativeScalar );
 				shape->aabb = aabb;
+				aabb = r3ExpandShapeRayBounds( world, body, sim, shape, aabb );
 
 				r3AABB* shapeFatAABB = world->fatAABBs.data + shapeId;
 				if ( r3AABB_Contains( *shapeFatAABB, aabb ) == false )

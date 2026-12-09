@@ -198,8 +198,8 @@ typedef struct r3WorldDef
 	/// holds their lab-frame linear speed at zero.
 	double maxGamma;
 
-	/// Include lab-frame contraction in r3Body_GetAffineTransform and scalar sphere collisions.
-	/// Built-in spatial queries use rigid transforms.
+	/// Include lab-frame contraction in r3Body_GetAffineTransform, ray casts, and scalar sphere
+	/// collisions. Shape casts and overlaps still use rigid transforms.
 	bool contractShapes;
 
 	/// Enable inelastic sphere heating and the per-step energy budget in special relativity mode.

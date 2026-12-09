@@ -11,7 +11,8 @@ ReBox3d is a 3D physics engine with a Box3D-style C API. The release goal is spe
 | Stage 2 · Clock and radio rendezvous | Complete. The shared rendezvous driver (`rendezvous.h`), analytic clock/convergence and null-ray Doppler tests, and the runnable `Clock & Radio Rendezvous` sample pass in standard and double-precision builds. | |
 | Stage 3 · Elastic sphere impacts | Complete. The scalar world solver advances smooth sphere pairs to swept contact and resolves their elastic response. Head-on and oblique solutions, boosted four-momentum, and accelerated impact convergence pass. | Wider contact coverage in Stage 5. |
 | Stage 4 · Inelastic sphere impacts | Complete. The scalar sphere solver stores dissipated energy as heat, updates invariant mass and inertia, and passes four-momentum audits in the COM and boosted lab frames. | Dissipative friction and spin in Stage 6. |
-| Geometry and constraints | `r3Body_GetAffineTransform` exposes the contracted lab-time shape. The scalar sphere solver uses contracted contact geometry and CCD. | Built-in queries, broad-phase proxies, other contact pairs, and joints retain the classical geometry and constraint paths. |
+| Stage 5 · Shapes, queries, and contact coverage | In progress. Built-in ray casts use contracted geometry for moving spheres, capsules, hulls, and runtime compounds, with conservative broad-phase bounds. | Convex distance and shape casts, overlaps, manifolds, wider CCD, sensors, movers, and hit events. |
+| Geometry and constraints | The scalar sphere solver uses contracted contact geometry and CCD. Ray casts share the rendering contraction. | Tighter contracted proxies, other contact pairs, and joints. |
 | Energy and replay | Body getters expose heat and translational energy. The SR step budget reports force work, linear damping and speed-cap losses. The classical recording path and tests exist. | Preserve SR configuration and state through replay and checkpoints. |
 
 Keep the local `box3d/` reference untouched. Record the upstream revision and build settings for comparisons. Commit each roadmap stage when its exit criteria pass. Keep the remaining criteria visible for stages still in progress.
@@ -107,6 +108,12 @@ already contributes to each body's total lab energy. [Simulation guide](docs/sim
 ## Stage 5 · Shapes, queries, and contact coverage
 
 Extend the validated sphere path to capsules, hulls, and runtime compounds. Reuse convex support tests and lab-time affine maps for distance, casts, manifolds, and conservative advancement. Add interaction with lab-static meshes and height fields. Make collision recycling sensitive to contraction changes. Port sensors, mover queries, hit events, and robust multi-contact behavior.
+
+**First increment**
+
+- Shape, body, and world rays agree with analytic contracted sphere hits at rest, at `0.8c`, and near the configured maximum gamma. Tests verify lab-space hit points and normals, user material IDs, and initial-overlap conventions.
+- Contracted hull and runtime compound rays find hits beyond the old rigid bounds. Tests cover immediate velocity and mass-center edits, moving proxies, and caller-supplied poses.
+- Double-precision traversal reproduces the shape hit for an oblique ray at a billion-unit offset where narrowing the ray origin to float previously skipped the leaf.
 
 **Exit criteria**
 

@@ -8,6 +8,12 @@
 
 #define R3_TREE_STACK_SIZE 512
 
+#if defined( RBOX3D_DOUBLE_PRECISION )
+r3TreeStats r3DynamicTree_RayCastWorld( const r3DynamicTree* tree, const r3RayCastInput* input,
+										r3Pos origin, uint64_t maskBits,
+										r3TreeRayCastCallbackFcn* callback, void* context );
+#endif
+
 // Used to mark a node as being moved such that pairs need to be generated and the tree
 // may need to be rebuilt. This mark comes from a few sources:
 // - updating the transform and AABB in the solver from movement

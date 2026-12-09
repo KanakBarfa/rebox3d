@@ -92,6 +92,7 @@ R3_API r3TreeStats r3World_OverlapShape( r3WorldId worldId, r3Pos origin, const 
 /// Cast a ray into the world to collect shapes in the path of the ray.
 /// Your callback function controls whether you get the closest point, any point, or n-points.
 /// Ignores back-side collision on meshes and height-fields.
+/// In special relativity mode, uses the current lab-time contraction of moving convex shapes.
 /// @note The callback function may receive shapes in any order
 /// @param worldId The world to cast the ray against
 /// @param origin The start point of the ray
@@ -253,8 +254,8 @@ R3_API void r3World_SetMaxGamma( r3WorldId worldId, double maxGamma );
 /// Get the maximum Lorentz factor for translating bodies in special relativity mode.
 R3_API double r3World_GetMaxGamma( r3WorldId worldId );
 
-/// Enable or disable lab-time shape contraction in r3Body_GetAffineTransform and the scalar sphere
-/// solver.
+/// Enable or disable lab-time contraction in r3Body_GetAffineTransform, ray casts, and scalar
+/// sphere collisions.
 R3_API void r3World_SetContractShapes( r3WorldId worldId, bool flag );
 
 /// Is lab-time shape contraction enabled?
@@ -921,6 +922,7 @@ R3_API float r3Body_GetClosestPoint( r3BodyId bodyId, r3Vec3* result, r3Vec3 tar
 
 /// Cast a ray at a specific body using a specified body transform.
 /// Ignores back-side collision on meshes and height-fields.
+/// For a moving SR body, the supplied pose uses the body's current lab contraction.
 R3_API r3BodyCastResult r3Body_CastRay( r3BodyId bodyId, r3Pos origin, r3Vec3 translation,
 										r3QueryFilter filter, float maxFraction,
 										r3WorldTransform bodyTransform );
@@ -1130,6 +1132,7 @@ R3_API bool r3Shape_AreHitEventsEnabled( r3ShapeId shapeId );
 
 /// Ray cast a shape directly. The ray runs from origin to origin + translation and the hit point
 /// comes back as a world position, so the cast stays precise far from the world origin.
+/// In special relativity mode, uses the current lab-time contraction of moving convex shapes.
 R3_API r3WorldCastOutput r3Shape_RayCast( r3ShapeId shapeId, r3Pos origin, r3Vec3 translation );
 
 /// Get a copy of the shape's sphere. Asserts the type is correct.

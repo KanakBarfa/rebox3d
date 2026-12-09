@@ -37,8 +37,9 @@ Special relativity is opt-in and under active development.
 - Clock and radio rendezvous sample
 - Swept elastic and inelastic impacts between smooth spheres
 - Invariant mass from stored heat and a per-step energy budget
+- Contracted ray casts for moving convex shapes and runtime compounds
 
-Other collision pairs, joints, and built-in spatial queries use the classical paths.
+Other collision pairs, joints, and non-ray spatial queries use the classical paths.
 
 ### System
 

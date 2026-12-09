@@ -11,6 +11,7 @@
 #include "joint.h"
 #include "physics_world.h"
 #include "recording.h"
+#include "relativistic_geometry.h"
 #include "sensor.h"
 #include "shape.h"
 #include "solver_set.h"
@@ -110,6 +111,10 @@ void r3WorldSyncRelativityState( r3World* world, double oldSpeedOfLight )
 		}
 
 		r3BodySim* sim = r3GetBodySim( world, body );
+		if ( oldSpeedOfLight == 0.0 )
+		{
+			r3RefreshBodyRayBounds( world, body, sim );
+		}
 		if ( sim->internalEnergy != 0.0 && oldSpeedOfLight != world->speedOfLight )
 		{
 			r3RefreshBodyEffectiveMass( world, body, sim );
@@ -685,14 +690,7 @@ r3BodyCastResult r3Body_CastRay( r3BodyId bodyId, r3Pos origin, r3Vec3 translati
 
 	r3BodyCastResult result = { 0 };
 	r3Body* body = r3GetBodyFullId( world, bodyId );
-
-	// The consistent framing is to center on the ray origin.
-	r3RayCastInput shapeInput = { 0 };
-	shapeInput.origin = r3Vec3_zero;
-	shapeInput.translation = translation;
-	shapeInput.maxFraction = maxFraction;
-
-	r3Transform transform = r3ToRelativeTransform( bodyTransform, origin );
+	const r3BodySim* sim = r3GetBodySim( world, body );
 
 	int shapeId = body->headShapeId;
 	while ( shapeId != R3_NULL_INDEX )
@@ -705,14 +703,15 @@ r3BodyCastResult r3Body_CastRay( r3BodyId bodyId, r3Pos origin, r3Vec3 translati
 			continue;
 		}
 
-		r3CastOutput shapeOutput = r3RayCastShape( shape, transform, &shapeInput );
+		r3WorldCastOutput shapeOutput = r3RayCastBodyShape( world, body, sim, shape, &bodyTransform,
+															origin, translation, maxFraction );
 
 		if ( shapeOutput.hit == false )
 		{
 			continue;
 		}
 
-		if ( shapeOutput.fraction > shapeInput.maxFraction )
+		if ( shapeOutput.fraction > maxFraction )
 		{
 			continue;
 		}
@@ -725,7 +724,7 @@ r3BodyCastResult r3Body_CastRay( r3BodyId bodyId, r3Pos origin, r3Vec3 translati
 
 		result = (r3BodyCastResult){
 			.shapeId = id,
-			.point = r3OffsetPos( origin, shapeOutput.point ),
+			.point = shapeOutput.point,
 			.normal = shapeOutput.normal,
 			.fraction = shapeOutput.fraction,
 			.triangleIndex = shapeOutput.triangleIndex,
@@ -734,7 +733,7 @@ r3BodyCastResult r3Body_CastRay( r3BodyId bodyId, r3Pos origin, r3Vec3 translati
 			.hit = true,
 		};
 
-		shapeInput.maxFraction = shapeOutput.fraction;
+		maxFraction = shapeOutput.fraction;
 	}
 
 	return result;
@@ -1187,6 +1186,7 @@ static void r3RecomputeBodyMassData( r3World* world, r3Body* body, double previo
 	bodySim->center0 = bodySim->center;
 
 	r3UpdateCenterVelocity( world, body, bodySim, previousMomentumMass, oldCenter );
+	r3RefreshBodyRayBounds( world, body, bodySim );
 
 	// Compute body extents relative to center of mass
 	shapeId = body->headShapeId;
@@ -1266,23 +1266,14 @@ r3AffineTransform r3Body_GetAffineTransform( r3BodyId bodyId )
 	r3BodySim* sim = r3GetBodySim( world, body );
 	r3Matrix3 R = r3MakeMatrixFromQuat( sim->transform.q );
 
-	if ( world->relativityMode == r3_relativitySpecial && world->contractShapes &&
-		 body->type != r3_staticBody )
+	r3Contraction contraction = r3GetBodyContraction( world, body, sim );
+	if ( contraction.inverseGamma != 1.0 )
 	{
-		r3Vec4d p = sim->momentum;
-		double restMomentum =
-			r3BodyMomentumMass( body, sim, world->speedOfLight ) * world->speedOfLight;
-		r3Vec3d beta = r3Scale3d( 1.0 / p.w, r3SpatialMomentum( p ) );
-		r3Vec3d factor = r3Scale3d( 1.0 / ( p.w + restMomentum ), r3SpatialMomentum( p ) );
-		r3Matrix3 C = {
-			r3Vec3From3d(
-				(r3Vec3d){ 1.0 - beta.x * factor.x, -beta.y * factor.x, -beta.z * factor.x } ),
-			r3Vec3From3d(
-				(r3Vec3d){ -beta.x * factor.y, 1.0 - beta.y * factor.y, -beta.z * factor.y } ),
-			r3Vec3From3d(
-				(r3Vec3d){ -beta.x * factor.z, -beta.y * factor.z, 1.0 - beta.z * factor.z } ),
+		r3Matrix3 linear = {
+			r3Vec3From3d( r3ApplyContraction( contraction, r3ToVec3d( R.cx ) ) ),
+			r3Vec3From3d( r3ApplyContraction( contraction, r3ToVec3d( R.cy ) ) ),
+			r3Vec3From3d( r3ApplyContraction( contraction, r3ToVec3d( R.cz ) ) ),
 		};
-		r3Matrix3 linear = r3MulMM( C, R );
 		r3Pos translation = r3OffsetPos( sim->center, r3Neg( r3MulMV( linear, sim->localCenter ) ) );
 		return r3MakeAffineTransform( linear, translation );
 	}
@@ -1356,6 +1347,7 @@ void r3Body_SetTransform( r3BodyId bodyId, r3Pos position, r3Quat rotation )
 		r3Shape* shape = r3Array_Get( world->shapes, shapeId );
 		r3AABB aabb = r3ComputeFatShapeAABB( shape, transform, speculativeDistance );
 		shape->aabb = aabb;
+		aabb = r3ExpandShapeRayBounds( world, body, bodySim, shape, aabb );
 
 		r3AABB* shapeFatAABB = world->fatAABBs.data + shapeId;
 		if ( r3AABB_Contains( *shapeFatAABB, aabb ) == false )
@@ -2399,6 +2391,7 @@ void r3Body_SetMassData( r3BodyId bodyId, r3MassData massData )
 	bodySim->inertia = massData.inertia;
 
 	r3UpdateCenterVelocity( world, body, bodySim, previousMomentumMass, oldCenter );
+	r3RefreshBodyRayBounds( world, body, bodySim );
 
 	r3RefreshBodyEffectiveMass( world, body, bodySim );
 

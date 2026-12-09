@@ -17,6 +17,7 @@
 #include "parallel_for.h"
 #include "platform.h"
 #include "recording.h"
+#include "relativistic_geometry.h"
 #include "relativistic_solver.h"
 #include "scheduler.h"
 #include "sensor.h"
@@ -3204,19 +3205,17 @@ static float RayCastCallback( const r3RayCastInput* input, int proxyId, uint64_t
 	}
 
 	r3Body* body = r3Array_Get( world->bodies, shape->bodyId );
-	r3WorldTransform bodyTransform = r3GetBodyTransformQuick( world, body );
-	r3Transform transform = r3ToRelativeTransform( bodyTransform, worldContext->origin );
-
-	r3RayCastInput localInput = *input;
-	localInput.origin = r3Vec3_zero;
-	r3CastOutput output = r3RayCastShape( shape, transform, &localInput );
+	const r3BodySim* sim = r3GetBodySim( world, body );
+	r3WorldCastOutput output =
+		r3RayCastBodyShape( world, body, sim, shape, NULL, worldContext->origin, input->translation,
+							input->maxFraction );
 
 	if ( output.hit )
 	{
 		R3_ASSERT( output.fraction <= input->maxFraction );
 
 		r3ShapeId id = { shapeId + 1, world->worldId, shape->generation };
-		r3Pos point = r3OffsetPos( worldContext->origin, output.point );
+		r3Pos point = output.point;
 		int materialIndex = r3ClampInt( output.materialIndex, 0, shape->materialCount - 1 );
 		uint64_t userMaterialId = r3GetShapeMaterials( shape )[materialIndex].userMaterialId;
 
@@ -3226,7 +3225,7 @@ static float RayCastCallback( const r3RayCastInput* input, int proxyId, uint64_t
 											worldContext->userContext );
 
 		// The user may return -1 to skip this shape
-		if ( 0.0f <= fraction && fraction <= 1.0f )
+		if ( 0.0f <= fraction && fraction <= input->maxFraction )
 		{
 			worldContext->fraction = fraction;
 		}
@@ -3235,6 +3234,20 @@ static float RayCastCallback( const r3RayCastInput* input, int proxyId, uint64_t
 	}
 
 	return input->maxFraction;
+}
+
+static r3TreeStats r3CastRayAgainstTree( const r3DynamicTree* tree, const r3RayCastInput* input,
+										 WorldRayCastContext* context )
+{
+#if defined( RBOX3D_DOUBLE_PRECISION )
+	if ( context->world->relativityMode == r3_relativitySpecial )
+	{
+		return r3DynamicTree_RayCastWorld( tree, input, context->origin, context->filter.maskBits,
+										   RayCastCallback, context );
+	}
+#endif
+	return r3DynamicTree_RayCast( tree, input, context->filter.maskBits, false, RayCastCallback,
+								  context );
 }
 
 r3TreeStats r3World_CastRay( r3WorldId worldId, r3Pos origin, r3Vec3 translation, r3QueryFilter filter, r3CastResultFcn* fcn,
@@ -3265,8 +3278,7 @@ r3TreeStats r3World_CastRay( r3WorldId worldId, r3Pos origin, r3Vec3 translation
 		context = &recWriter;
 	}
 
-	// The tree traverses in float relative to the world origin. Each shape is then re-differenced at
-	// full precision against the origin, so a hit stays accurate far from the origin.
+	// The precise origin lives in the context for SR tree traversal and for the shape query.
 	r3RayCastInput input = { r3ToVec3( origin ), translation, 1.0f };
 
 	WorldRayCastContext worldContext = { world, fcn, filter, 1.0f, origin, context };
@@ -3274,7 +3286,7 @@ r3TreeStats r3World_CastRay( r3WorldId worldId, r3Pos origin, r3Vec3 translation
 	for ( int i = 0; i < r3_bodyTypeCount; ++i )
 	{
 		r3TreeStats treeResult =
-			r3DynamicTree_RayCast( world->broadPhase.trees + i, &input, filter.maskBits, false, RayCastCallback, &worldContext );
+			r3CastRayAgainstTree( world->broadPhase.trees + i, &input, &worldContext );
 		treeStats.nodeVisits += treeResult.nodeVisits;
 		treeStats.leafVisits += treeResult.leafVisits;
 
@@ -3331,8 +3343,7 @@ r3RayResult r3World_CastRayClosest( r3WorldId worldId, r3Pos origin, r3Vec3 tran
 	R3_ASSERT( r3IsValidPosition( origin ) );
 	R3_ASSERT( r3IsValidVec3( translation ) );
 
-	// The tree traverses in float relative to the world origin. Each shape is then re-differenced at
-	// full precision against its body, so a hit stays accurate far from the origin.
+	// The precise origin lives in the context for SR tree traversal and for the shape query.
 	r3RayCastInput input = { r3ToVec3( origin ), translation, 1.0f };
 	WorldRayCastContext worldContext = {
 		.world = world,
@@ -3346,7 +3357,7 @@ r3RayResult r3World_CastRayClosest( r3WorldId worldId, r3Pos origin, r3Vec3 tran
 	for ( int i = 0; i < r3_bodyTypeCount; ++i )
 	{
 		r3TreeStats treeResult =
-			r3DynamicTree_RayCast( world->broadPhase.trees + i, &input, filter.maskBits, false, RayCastCallback, &worldContext );
+			r3CastRayAgainstTree( world->broadPhase.trees + i, &input, &worldContext );
 		result.nodeVisits += treeResult.nodeVisits;
 		result.leafVisits += treeResult.leafVisits;
 

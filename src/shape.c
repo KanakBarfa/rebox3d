@@ -8,6 +8,7 @@
 #include "contact.h"
 #include "physics_world.h"
 #include "recording.h"
+#include "relativistic_geometry.h"
 #include "sensor.h"
 
 // needed for dll export
@@ -75,7 +76,8 @@ static float r3ComputeShapeMargin( r3Shape* shape )
 	return r3MinFloat( R3_MAX_AABB_MARGIN, R3_AABB_MARGIN_FRACTION * margin );
 }
 
-static void r3UpdateShapeAABBs( r3Shape* shape, r3AABB* fatAABB, r3WorldTransform transform, r3BodyType proxyType )
+static void r3UpdateShapeAABBs( r3World* world, r3Shape* shape, r3AABB* fatAABB,
+								r3WorldTransform transform, r3BodyType proxyType )
 {
 	// Compute a bounding box with a speculative margin
 	const float speculativeDistance = R3_SPECULATIVE_DISTANCE;
@@ -83,6 +85,11 @@ static void r3UpdateShapeAABBs( r3Shape* shape, r3AABB* fatAABB, r3WorldTransfor
 
 	r3AABB aabb = r3ComputeFatShapeAABB( shape, transform, speculativeDistance );
 	shape->aabb = aabb;
+	if ( world->relativityMode == r3_relativitySpecial && proxyType != r3_staticBody )
+	{
+		r3Body* body = world->bodies.data + shape->bodyId;
+		aabb = r3ExpandShapeRayBounds( world, body, r3GetBodySim( world, body ), shape, aabb );
+	}
 
 	// Smaller margin for static bodies. Cannot be zero due to TOI tolerance.
 	float margin = proxyType == r3_staticBody ? speculativeDistance : aabbMargin;
@@ -1023,7 +1030,7 @@ void r3CreateShapeProxy( r3World* world, r3Shape* shape, r3BodyType type, r3Worl
 	R3_ASSERT( shape->proxyKey == R3_NULL_INDEX );
 
 	r3AABB* fatAABB = world->fatAABBs.data + shape->id;
-	r3UpdateShapeAABBs( shape, fatAABB, transform, type );
+	r3UpdateShapeAABBs( world, shape, fatAABB, transform, type );
 
 	// Create proxies in the broad-phase.
 	shape->proxyKey = r3BroadPhase_CreateProxy( &world->broadPhase, type, *fatAABB, shape->filter.categoryBits, shape->id,
@@ -1190,7 +1197,6 @@ bool r3Shape_IsSensor( r3ShapeId shapeId )
 	return shape->sensorIndex != R3_NULL_INDEX;
 }
 
-// todo no tests
 r3WorldCastOutput r3Shape_RayCast( r3ShapeId shapeId, r3Pos origin, r3Vec3 translation )
 {
 	R3_ASSERT( r3IsValidPosition( origin ) );
@@ -1199,25 +1205,10 @@ r3WorldCastOutput r3Shape_RayCast( r3ShapeId shapeId, r3Pos origin, r3Vec3 trans
 	r3World* world = r3GetWorld( shapeId.world0 );
 	r3Shape* shape = r3GetShape( world, shapeId );
 
-	// Re-center on the origin so the cast runs in float precision far from the world origin
-	r3Transform transform = r3ToRelativeTransform( r3GetBodyTransform( world, shape->bodyId ), origin );
+	r3Body* body = world->bodies.data + shape->bodyId;
+	const r3BodySim* sim = r3GetBodySim( world, body );
 
-	// The ray starts at the origin, so its origin in the re-centered frame is zero
-	r3RayCastInput input = { r3Vec3_zero, translation, 1.0f };
-
-	// Lift the re-centered float result back to a world position
-	r3CastOutput local = r3RayCastShape( shape, transform, &input );
-	r3WorldCastOutput output;
-	output.normal = local.normal;
-	output.point = r3OffsetPos( origin, local.point );
-	output.fraction = local.fraction;
-	output.iterations = local.iterations;
-	output.triangleIndex = local.triangleIndex;
-	output.childIndex = local.childIndex;
-	output.materialIndex = local.materialIndex;
-	output.hit = local.hit;
-
-	return output;
+	return r3RayCastBodyShape( world, body, sim, shape, NULL, origin, translation, 1.0f );
 }
 
 void r3Shape_SetDensity( r3ShapeId shapeId, float density, bool updateBodyMass )
@@ -1376,7 +1367,7 @@ static void r3ResetProxy( r3World* world, r3Shape* shape, bool wakeBodies, bool 
 	{
 		r3BodyType proxyType = R3_PROXY_TYPE( shape->proxyKey );
 		r3AABB* fatAABB = world->fatAABBs.data + shapeId;
-		r3UpdateShapeAABBs( shape, fatAABB, transform, proxyType );
+		r3UpdateShapeAABBs( world, shape, fatAABB, transform, proxyType );
 
 		if ( destroyProxy )
 		{
@@ -1394,7 +1385,7 @@ static void r3ResetProxy( r3World* world, r3Shape* shape, bool wakeBodies, bool 
 	else
 	{
 		r3BodyType proxyType = body->type;
-		r3UpdateShapeAABBs( shape, world->fatAABBs.data + shapeId, transform, proxyType );
+		r3UpdateShapeAABBs( world, shape, world->fatAABBs.data + shapeId, transform, proxyType );
 	}
 
 	r3ValidateSolverSets( world );

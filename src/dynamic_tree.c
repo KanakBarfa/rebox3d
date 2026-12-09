@@ -1070,11 +1070,48 @@ R3_FORCE_INLINE r3TreeStats r3QueryClosestTreeView( const r3TreeView* view, r3Ve
 	return result;
 }
 
+#if defined( RBOX3D_DOUBLE_PRECISION )
+static bool r3TestWorldRayBounds( r3AABB bounds, r3Pos origin, r3Vec3 translation,
+								  float maxFraction )
+{
+	const double lo[] = { bounds.lowerBound.x, bounds.lowerBound.y, bounds.lowerBound.z };
+	const double hi[] = { bounds.upperBound.x, bounds.upperBound.y, bounds.upperBound.z };
+	const double p[] = { origin.x, origin.y, origin.z };
+	const double d[] = { translation.x, translation.y, translation.z };
+	double entry = 0.0;
+	double exit = maxFraction;
+	for ( int i = 0; i < 3; ++i )
+	{
+		double lower = lo[i] - p[i];
+		double upper = hi[i] - p[i];
+		if ( d[i] == 0.0 )
+		{
+			if ( lower > 0.0 || upper < 0.0 )
+			{
+				return false;
+			}
+			continue;
+		}
+
+		double a = lower / d[i];
+		double b = upper / d[i];
+		entry = fmax( entry, fmin( a, b ) );
+		exit = fmin( exit, fmax( a, b ) );
+		if ( entry > exit )
+		{
+			return false;
+		}
+	}
+	return true;
+}
+#endif
+
 // A lot of optimization work went into this. The children of a popped pair are both tested
 // before either is followed, then the survivors are ordered so the closer one narrows first.
-R3_FORCE_INLINE r3TreeStats r3RayCastTreeView( const r3TreeView* view, const r3RayCastInput* input, uint64_t maskBits,
-											   bool requireAllBits, r3TreeRayCastCallbackFcn* callback, void* context,
-											   bool hasProxies )
+R3_FORCE_INLINE r3TreeStats r3RayCastTreeView( const r3TreeView* view, const r3RayCastInput* input,
+											   uint64_t maskBits, bool requireAllBits,
+											   r3TreeRayCastCallbackFcn* callback, void* context,
+											   bool hasProxies, const r3Pos* worldOrigin )
 {
 	r3TreeStats result = { 0 };
 
@@ -1117,17 +1154,32 @@ R3_FORCE_INLINE r3TreeStats r3RayCastTreeView( const r3TreeView* view, const r3R
 		{
 			const r3TreeNode* node = nodes + pair + i;
 
-			if ( r3OverlapNode( boxv, node ) == false )
+#if defined( RBOX3D_DOUBLE_PRECISION )
+			if ( worldOrigin != NULL )
 			{
-				continue;
+				if ( r3IsEmptyNode( node ) ||
+					 !r3TestWorldRayBounds( node->aabb, *worldOrigin, d, maxFraction ) )
+				{
+					continue;
+				}
 			}
-
-			r3AABB nodeAABB = node->aabb;
-			r3V32 lower = r3LoadV( &nodeAABB.lowerBound.x );
-			r3V32 upper = r3LoadV( &nodeAABB.upperBound.x );
-			if ( r3TestBoundsRayOverlap( lower, upper, pv1, dv ) == false )
+			else
+#else
+			R3_UNUSED( worldOrigin );
+#endif
 			{
-				continue;
+				if ( r3OverlapNode( boxv, node ) == false )
+				{
+					continue;
+				}
+
+				r3AABB nodeAABB = node->aabb;
+				r3V32 lower = r3LoadV( &nodeAABB.lowerBound.x );
+				r3V32 upper = r3LoadV( &nodeAABB.upperBound.x );
+				if ( r3TestBoundsRayOverlap( lower, upper, pv1, dv ) == false )
+				{
+					continue;
+				}
 			}
 
 			isLeaf[hitCount] = r3IsLeaf( node );
@@ -1378,8 +1430,24 @@ r3TreeStats r3DynamicTree_RayCast( const r3DynamicTree* tree, const r3RayCastInp
 	}
 
 	r3TreeView view = r3MakeTreeView( tree );
-	return r3RayCastTreeView( &view, input, maskBits, requireAllBits, callback, context, true );
+	return r3RayCastTreeView( &view, input, maskBits, requireAllBits, callback, context, true,
+							  NULL );
 }
+
+#if defined( RBOX3D_DOUBLE_PRECISION )
+r3TreeStats r3DynamicTree_RayCastWorld( const r3DynamicTree* tree, const r3RayCastInput* input,
+										r3Pos origin, uint64_t maskBits,
+										r3TreeRayCastCallbackFcn* callback, void* context )
+{
+	if ( tree->proxyCount == 0 )
+	{
+		return (r3TreeStats){ 0 };
+	}
+
+	r3TreeView view = r3MakeTreeView( tree );
+	return r3RayCastTreeView( &view, input, maskBits, false, callback, context, true, &origin );
+}
+#endif
 
 r3TreeStats r3DynamicTree_BoxCast( const r3DynamicTree* tree, const r3BoxCastInput* input, uint64_t maskBits, bool requireAllBits,
 								   r3TreeBoxCastCallbackFcn* callback, void* context )
@@ -1420,10 +1488,12 @@ r3TreeStats r3TreeView_RayCast( const r3TreeView* view, const r3RayCastInput* in
 {
 	if ( view->proxies == NULL )
 	{
-		return r3RayCastTreeView( view, input, maskBits, requireAllBits, callback, context, false );
+		return r3RayCastTreeView( view, input, maskBits, requireAllBits, callback, context, false,
+								  NULL );
 	}
 
-	return r3RayCastTreeView( view, input, maskBits, requireAllBits, callback, context, true );
+	return r3RayCastTreeView( view, input, maskBits, requireAllBits, callback, context, true,
+							  NULL );
 }
 
 r3TreeStats r3TreeView_BoxCast( const r3TreeView* view, const r3BoxCastInput* input, uint64_t maskBits, bool requireAllBits,
