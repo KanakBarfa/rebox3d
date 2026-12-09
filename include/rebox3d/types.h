@@ -1326,12 +1326,12 @@ typedef struct r3ContactHitEvent
 	/// Id of the second shape
 	r3ShapeId shapeIdB;
 
-	/// Id of the contact.
+	/// Id of the contact. Transient relativistic impacts have a null contact id.
 	///	@warning this contact may have been destroyed
 	///	@see r3Contact_IsValid
 	r3ContactId contactId;
 
-	/// Point where the shapes hit at the beginning of the time step.
+	/// Contact point in world coordinates. Relativistic swept hits report the point at impact.
 	/// This is a mid-point between the two surfaces. It could be at speculative
 	/// point where the two shapes were not touching at the beginning of the time step.
 	r3Pos point;

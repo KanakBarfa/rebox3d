@@ -862,7 +862,7 @@ int r3Body_CollideMover( r3BodyId bodyId, r3BodyPlaneResult* bodyPlanes, int pla
 	int resultCount = 0;
 	r3Body* body = r3GetBodyFullId( world, bodyId );
 
-	r3Transform transform = r3ToRelativeTransform( bodyTransform, origin );
+	const r3BodySim* sim = r3GetBodySim( world, body );
 
 	int shapeId = body->headShapeId;
 	while ( shapeId != R3_NULL_INDEX )
@@ -882,7 +882,8 @@ int r3Body_CollideMover( r3BodyId bodyId, r3BodyPlaneResult* bodyPlanes, int pla
 		}
 
 		r3PlaneResult plane;
-		int count = r3CollideMover( &plane, 1, shape, transform, mover );
+		int count = r3CollideMoverBodyShape( &plane, 1, world, body, sim, shape, &bodyTransform,
+											 origin, mover );
 
 		if ( count > 0 )
 		{
@@ -938,6 +939,12 @@ r3BodyTOIResult r3Body_TimeOfImpactMover( r3BodyId bodyId, r3Pos origin, const r
 	input.sweepB.localCenter = r3Vec3_zero;
 
 	input.maxFraction = 1.0f;
+	bool useContractedSweep =
+		r3GetBodyContraction( world, body, bodySim ).inverseGamma != 1.0 &&
+		fabsf( r3DotQuat( bodyTransform1.q, bodyTransform2.q ) ) >= 1.0f - FLT_EPSILON;
+	r3Vec3d bodyTranslation = { (double)bodyTransform2.p.x - bodyTransform1.p.x,
+								(double)bodyTransform2.p.y - bodyTransform1.p.y,
+								(double)bodyTransform2.p.z - bodyTransform1.p.z };
 
 	int shapeId = body->headShapeId;
 	while ( shapeId != R3_NULL_INDEX )
@@ -956,10 +963,29 @@ r3BodyTOIResult r3Body_TimeOfImpactMover( r3BodyId bodyId, r3Pos origin, const r
 			continue;
 		}
 
-		input.proxyA = r3MakeShapeProxy( shape );
-
-		r3TOIOutput output = r3TimeOfImpact( &input );
-		R3_VALIDATE( output.state != r3_toiStateUnknown );
+		r3TOIOutput output;
+		if ( useContractedSweep )
+		{
+			r3LabConvex target = r3MakeLabConvex( world, body, bodySim, shape, bodyTransform1.q );
+			r3LabConvex capsule = { .proxy = input.proxyB,
+									.contraction = { .inverseGamma = 1.0 },
+									.rotation = r3Mat3_identity };
+			r3Vec3d start = r3ToVec3d( input.sweepA.c1 );
+			r3Vec3d relative = r3Sub3d( r3ToVec3d( moverTranslation ), bodyTranslation );
+			r3LabConvexCast cast = r3SweepLabConvexPair(
+				&target, &capsule, r3Scale3d( -1.0, start ), relative, input.maxFraction );
+			r3Vec3d point =
+				r3Add3d( r3Add3d( start, r3Scale3d( cast.time, bodyTranslation ) ), cast.point );
+			output = (r3TOIOutput){ .fraction = cast.hit ? (float)cast.time : 1.0f,
+									.normal = r3Vec3From3d( cast.normal ),
+									.point = r3Vec3From3d( point ) };
+		}
+		else
+		{
+			input.proxyA = r3MakeShapeProxy( shape );
+			output = r3TimeOfImpact( &input );
+			R3_VALIDATE( output.state != r3_toiStateUnknown );
+		}
 
 		// Mimic behavior in r3ContinuousQueryCallback. Ignore shapes that initially overlap.
 		if (0.0f < output.fraction && output.fraction < result.fraction)

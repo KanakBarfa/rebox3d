@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: 2025 Erin Catto
 // SPDX-License-Identifier: MIT
 
+#include "body.h"
 #include "contact.h"
 #include "ctz.h"
 #include "manifold.h"
 #include "physics_world.h"
 #include "qsort.h"
+#include "relativistic_geometry.h"
 #include "shape.h"
 #include "simd.h"
 
@@ -536,7 +538,25 @@ bool r3ComputeMeshManifolds( r3World* world, int workerIndex, r3Contact* contact
 
 	r3TaskContext* context = r3Array_Get( world->taskContexts, workerIndex );
 
-	r3RefreshCache( contact, shapeA, xfA, &shapeB->aabb, arena );
+	r3AABB shapeBounds = shapeB->aabb;
+	r3LabConvex localConvex = { 0 };
+	bool contracted = false;
+	if ( world->relativityMode == r3_relativitySpecial && world->contractShapes )
+	{
+		r3Body* bodyB = world->bodies.data + shapeB->bodyId;
+		const r3BodySim* simB = r3GetBodySim( world, bodyB );
+		r3LabConvex convex = r3MakeLabConvex( world, bodyB, simB, shapeB, xfB.q );
+		contracted = convex.contraction.inverseGamma != 1.0;
+		if ( contracted )
+		{
+			r3AABB labBounds = r3AABB_Inflate( r3ComputeLabConvexAABB( &convex, simB->center ),
+											   R3_SPECULATIVE_DISTANCE );
+			shapeBounds = r3AABB_Union( shapeBounds, labBounds );
+			localConvex = r3LabConvexInShapeFrame( convex );
+			contact->flags &= ~r3_relativeTransformValid;
+		}
+	}
+	r3RefreshCache( contact, shapeA, xfA, &shapeBounds, arena );
 
 	// Collide with triangles and build manifolds
 	r3MeshContact* meshContact = &contact->meshContact;
@@ -613,6 +633,12 @@ bool r3ComputeMeshManifolds( r3World* world, int workerIndex, r3Contact* contact
 
 	r3FloatW4 marginW = r3SplatW4( hullMargin.x );
 	r3AABB hullBounds = hullB != NULL ? hullB->aabb : (r3AABB){ 0 };
+	if ( contracted && hullB != NULL )
+	{
+		r3Vec3d center = localConvex.localCenter;
+		hullBounds =
+			r3ComputeLabConvexAABB( &localConvex, (r3Pos){ center.x, center.y, center.z } );
+	}
 	r3FloatW4 hullLowerX = r3SplatW4( hullBounds.lowerBound.x );
 	r3FloatW4 hullLowerY = r3SplatW4( hullBounds.lowerBound.y );
 	r3FloatW4 hullLowerZ = r3SplatW4( hullBounds.lowerBound.z );
@@ -737,34 +763,43 @@ bool r3ComputeMeshManifolds( r3World* world, int workerIndex, r3Contact* contact
 		manifold->triangleFlags = triangle.flags;
 		manifold->feature = r3_featureNone;
 
-		switch ( shapeB->type )
+		if ( contracted )
 		{
-			case r3_capsuleShape:
-				r3CollideTriangleAndCapsule( manifold, pointCapacity, vertices, &shapeB->capsule, &cache->simplexCache );
-				break;
-
-			case r3_hullShape:
-				// Cached edge contact is dangerous at high speed because the hull can rotate around the edge and tunnel
-				// through the triangle.
-				if ( isFast && cache->satCache.type == r3_edgePairAxis )
-				{
-					cache->satCache = (r3SATCache){ 0 };
-				}
-
-				r3CollideTriangleAndHull( manifold, pointCapacity, vertices[0], vertices[1], vertices[2], triangle.flags, hullB,
-										  &cache->satCache, enableSpeculative );
-				context->satCallCount += 1;
-				context->satCacheHitCount += cache->satCache.hit;
-				break;
-
-			case r3_sphereShape:
-				r3CollideTriangleAndSphere( manifold, pointCapacity, vertices, &shapeB->sphere );
-				break;
-
-			default:
-				R3_ASSERT( false );
-				return false;
+			r3CollideLabTriangle( manifold, vertices, &localConvex, shapeB->localCentroid,
+								  R3_SPECULATIVE_DISTANCE );
 		}
+		else
+			switch ( shapeB->type )
+			{
+				case r3_capsuleShape:
+					r3CollideTriangleAndCapsule( manifold, pointCapacity, vertices,
+												 &shapeB->capsule, &cache->simplexCache );
+					break;
+
+				case r3_hullShape:
+					// Cached edge contact is dangerous at high speed because the hull can rotate
+					// around the edge and tunnel through the triangle.
+					if ( isFast && cache->satCache.type == r3_edgePairAxis )
+					{
+						cache->satCache = (r3SATCache){ 0 };
+					}
+
+					r3CollideTriangleAndHull( manifold, pointCapacity, vertices[0], vertices[1],
+											  vertices[2], triangle.flags, hullB, &cache->satCache,
+											  enableSpeculative );
+					context->satCallCount += 1;
+					context->satCacheHitCount += cache->satCache.hit;
+					break;
+
+				case r3_sphereShape:
+					r3CollideTriangleAndSphere( manifold, pointCapacity, vertices,
+												&shapeB->sphere );
+					break;
+
+				default:
+					R3_ASSERT( false );
+					return false;
+			}
 
 		int manifoldPointCount = manifold->pointCount;
 

@@ -890,6 +890,208 @@ r3SupportDistanceResult r3SupportDistance( r3SupportPairFcn* support, const void
 	return result;
 }
 
+typedef struct r3SupportFace
+{
+	int indices[3];
+	r3Vec3d normal;
+	double distance;
+} r3SupportFace;
+
+static bool r3MakeSupportFace( r3SupportFace* face, const r3SupportVertex* vertices, int i, int j,
+							   int k, r3Vec3d interior )
+{
+	r3Vec3d anchor = vertices[i].difference;
+	r3Vec3d normal = r3Cross3d( r3Sub3d( vertices[j].difference, anchor ),
+								r3Sub3d( vertices[k].difference, anchor ) );
+	double length = r3Length3d( normal );
+	if ( length == 0.0 )
+	{
+		return false;
+	}
+
+	if ( r3Dot3d( normal, r3Sub3d( interior, anchor ) ) > 0.0 )
+	{
+		int swap = j;
+		j = k;
+		k = swap;
+		length = -length;
+	}
+	normal = r3Scale3d( 1.0 / length, normal );
+	*face = (r3SupportFace){ { i, j, k }, normal, r3Dot3d( normal, anchor ) };
+	return true;
+}
+
+typedef struct r3SupportEdge
+{
+	int a, b;
+} r3SupportEdge;
+
+static void r3AddSupportEdge( r3SupportEdge* edges, int* count, int a, int b )
+{
+	for ( int i = 0; i < *count; ++i )
+	{
+		if ( edges[i].a == b && edges[i].b == a )
+		{
+			edges[i] = edges[--*count];
+			return;
+		}
+	}
+	edges[( *count )++] = (r3SupportEdge){ a, b };
+}
+
+bool r3SupportPenetration( r3SupportPairFcn* support, const void* context, double tolerance,
+						   r3SupportDistanceResult* result )
+{
+	enum
+	{
+		maxFaces = 192,
+		maxVertices = maxFaces / 2 + 2
+	};
+	r3SupportVertex vertices[maxVertices];
+	r3SupportFace faces[maxFaces];
+	const r3Vec3d seedAxes[] = {
+		{ 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 },
+	};
+
+	r3SupportVertex seeds[6];
+	for ( int i = 0; i < 6; ++i )
+	{
+		seeds[i] = r3GetSupportVertex( support, context, seedAxes[i] );
+	}
+
+	// Choose a non-degenerate seed tetrahedron. It can start outside the
+	// origin: expanding the nearest plane brings it inside if there is overlap.
+	double maxVolume = 0.0;
+	for ( int i = 0; i < 3; ++i )
+	{
+		r3Vec3d a = seeds[i].difference;
+		for ( int j = i + 1; j < 4; ++j )
+		{
+			r3Vec3d ab = r3Sub3d( seeds[j].difference, a );
+			for ( int k = j + 1; k < 5; ++k )
+			{
+				r3Vec3d n = r3Cross3d( ab, r3Sub3d( seeds[k].difference, a ) );
+				for ( int l = k + 1; l < 6; ++l )
+				{
+					double volume = fabs( r3Dot3d( n, r3Sub3d( seeds[l].difference, a ) ) );
+					if ( volume > maxVolume )
+					{
+						maxVolume = volume;
+						vertices[0] = seeds[i];
+						vertices[1] = seeds[j];
+						vertices[2] = seeds[k];
+						vertices[3] = seeds[l];
+					}
+				}
+			}
+		}
+	}
+	if ( maxVolume == 0.0 )
+	{
+		return false;
+	}
+
+	r3Vec3d interior = { 0 };
+	for ( int i = 0; i < 4; ++i )
+	{
+		interior = r3Add3d( interior, r3Scale3d( 0.25, vertices[i].difference ) );
+	}
+	int faceCount = 4;
+	int vertexCount = 4;
+	for ( int i = 0; i < 4; ++i )
+	{
+		if ( !r3MakeSupportFace( faces + i, vertices, i, ( i + 1 ) % 4, ( i + 2 ) % 4, interior ) )
+		{
+			return false;
+		}
+	}
+
+	for ( ;; )
+	{
+		int nearest = 0;
+		for ( int i = 1; i < faceCount; ++i )
+		{
+			if ( faces[i].distance < faces[nearest].distance )
+			{
+				nearest = i;
+			}
+		}
+		r3SupportFace face = faces[nearest];
+		r3SupportVertex apex = r3GetSupportVertex( support, context, face.normal );
+		double extent = r3Dot3d( face.normal, apex.difference );
+		if ( extent < -tolerance )
+		{
+			return false;
+		}
+		if ( extent - face.distance <= tolerance || vertexCount == maxVertices )
+		{
+			if ( face.distance < -tolerance )
+			{
+				return false;
+			}
+
+			// Interpolate the witnesses on the closest face. Report the
+			// true support-plane separation along the selected normal.
+			double weights[3];
+			r3Vec3d closest;
+			if ( r3ProjectSupportFeature( vertices, face.indices, 3, weights, &closest ) )
+			{
+				result->witness = (r3SupportPair){ 0 };
+				for ( int i = 0; i < 3; ++i )
+				{
+					r3SupportPair points = vertices[face.indices[i]].points;
+					result->witness.a =
+						r3Add3d( result->witness.a, r3Scale3d( weights[i], points.a ) );
+					result->witness.b =
+						r3Add3d( result->witness.b, r3Scale3d( weights[i], points.b ) );
+				}
+			}
+			else
+			{
+				result->witness = apex.points;
+			}
+			result->normal = r3Scale3d( -1.0, face.normal );
+			result->distance = 0.0;
+			result->separation = -fmax( 0.0, extent );
+			return true;
+		}
+
+		// Remove the faces visible from the new support point. Edges of the
+		// remaining hole are exactly the directed edges without a twin.
+		r3SupportEdge edges[3 * maxFaces];
+		int edgeCount = 0;
+		for ( int i = 0; i < faceCount; )
+		{
+			r3SupportFace visible = faces[i];
+			if ( r3Dot3d( visible.normal, apex.difference ) - visible.distance <= 0.01 * tolerance )
+			{
+				++i;
+				continue;
+			}
+			r3AddSupportEdge( edges, &edgeCount, visible.indices[0], visible.indices[1] );
+			r3AddSupportEdge( edges, &edgeCount, visible.indices[1], visible.indices[2] );
+			r3AddSupportEdge( edges, &edgeCount, visible.indices[2], visible.indices[0] );
+			faces[i] = faces[--faceCount];
+		}
+		if ( edgeCount == 0 || faceCount + edgeCount > maxFaces )
+		{
+			return false;
+		}
+
+		vertices[vertexCount] = apex;
+		for ( int i = 0; i < edgeCount; ++i )
+		{
+			if ( !r3MakeSupportFace( faces + faceCount, vertices, edges[i].a, edges[i].b,
+									 vertexCount, interior ) )
+			{
+				return false;
+			}
+			faceCount += 1;
+		}
+		vertexCount += 1;
+	}
+}
+
 r3DistanceOutput r3ShapeDistance( const r3DistanceInput* input, r3SimplexCache* cache, r3Simplex* simplexes, int simplexCapacity )
 {
 	// The query runs in frame A using the relative pose of B in A.

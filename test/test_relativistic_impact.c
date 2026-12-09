@@ -505,9 +505,12 @@ static int OffsetSphereMassCenterTest( void )
 			r3Body_SetLinearVelocity( bodies[i], (r3Vec3){ i == 0 ? 80.0f : -80.0f, 0.0f, 0.0f } );
 		}
 		r3World_Step( world, 0.125f, 1 );
-		float expectedA = shiftMassCenter ? 80.0f : -80.0f;
-		ENSURE( r3Body_GetLinearVelocity( bodies[0] ).x == expectedA );
-		ENSURE( r3Body_GetLinearVelocity( bodies[1] ).x == -expectedA );
+		// Identical COM offsets on both bodies shift both surfaces equally.
+		// Their separation at impact is still .6 and their speeds exchange.
+		ENSURE_SMALL( r3Body_GetLinearVelocity( bodies[0] ).x + 80.0, 1e-5 );
+		ENSURE_SMALL( r3Body_GetLinearVelocity( bodies[1] ).x - 80.0, 1e-5 );
+		ENSURE_SMALL( r3Body_GetPosition( bodies[0] ).x + 5.6, 2e-5 );
+		ENSURE_SMALL( r3Body_GetPosition( bodies[1] ).x - 5.6, 2e-5 );
 		r3DestroyWorld( world );
 	}
 	return 0;
@@ -1018,10 +1021,226 @@ static int EnergyAccountingCollisionToggleTest( void )
 	return 0;
 }
 
+static int SweptConvexImpactAtSpeed( float speed, float restitution )
+{
+	r3WorldDef def = ImpactWorldDef();
+	def.enableEnergyAccounting = true;
+	r3WorldId world = r3CreateWorld( &def );
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	bodyDef.type = r3_dynamicBody;
+	bodyDef.position.x = -4.0;
+	r3BodyId a = r3CreateBody( world, &bodyDef );
+	bodyDef.position.x = 4.0;
+	r3BodyId b = r3CreateBody( world, &bodyDef );
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	shapeDef.baseMaterial.friction = 0.0f;
+	shapeDef.baseMaterial.restitution = restitution;
+	shapeDef.baseMaterial.userMaterialId = 203;
+	shapeDef.enableHitEvents = true;
+	r3Capsule capsule = { { 0, -0.75f, 0 }, { 0, 0.75f, 0 }, 0.5f };
+	r3ShapeId shapeA = r3CreateCapsuleShape( a, &shapeDef, &capsule );
+	r3BoxHull box = r3MakeBoxHull( 0.5f, 1.0f, 0.6f );
+	r3ShapeId shapeB = r3CreateHullShape( b, &shapeDef, &box.base );
+	// Put a non-contacting child at the head of A's shape list. The capsule,
+	// rather than the representative shape of the body, must produce the hit.
+	r3Sphere child = { { 0, 3, 0 }, 0.2f };
+	shapeDef.density = 0.0f;
+	r3CreateSphereShape( a, &shapeDef, &child );
+
+	r3MassData mass = r3Body_GetMassData( a );
+	mass.mass = 1.0f;
+	r3Body_SetMassData( a, mass );
+	mass = r3Body_GetMassData( b );
+	mass.mass = 1.0f;
+	r3Body_SetMassData( b, mass );
+	r3Body_SetLinearVelocity( a, (r3Vec3){ speed, 0, 0 } );
+	r3Body_SetLinearVelocity( b, (r3Vec3){ -speed, 0, 0 } );
+	double energy = r3Body_GetTotalEnergy( a ) + r3Body_GetTotalEnergy( b );
+
+	double incoming = r3Body_GetSpeed( a );
+	double halfWidth = 0.5 / r3Body_GetGamma( a );
+	float dt = (float)( 6.0 / incoming );
+	double hitTime = ( 4.0 - halfWidth ) / incoming;
+	double outgoing = restitution * incoming;
+	double ending = halfWidth + outgoing * ( dt - hitTime );
+	r3World_Step( world, dt, 1 );
+	ENSURE_SMALL( r3Body_GetPosition( a ).x + ending, 2e-5 );
+	ENSURE_SMALL( r3Body_GetPosition( b ).x - ending, 2e-5 );
+	ENSURE( r3Body_GetLinearVelocity( a ).x < 0.0f && r3Body_GetLinearVelocity( b ).x > 0.0f );
+	ENSURE_SMALL( r3Body_GetSpeed( a ) - outgoing, 1e-5 );
+	ENSURE_SMALL( r3Body_GetSpeed( b ) - outgoing, 1e-5 );
+	ENSURE_SMALL( ( r3Body_GetTotalEnergy( a ) + r3Body_GetTotalEnergy( b ) ) / energy - 1.0,
+				  1e-9 );
+	if ( restitution < 1.0f )
+	{
+		double expectedHeat =
+			0.5 * energy * sqrt( 1.0 - ( outgoing / c ) * ( outgoing / c ) ) - c * c;
+		ENSURE_SMALL( r3Body_GetInternalEnergy( a ) - expectedHeat, 1e-5 );
+		ENSURE_SMALL( r3Body_GetInternalEnergy( b ) - expectedHeat, 1e-5 );
+		ENSURE_SMALL( r3World_GetEnergyBudget( world ).heatAdded - 2.0 * expectedHeat, 2e-5 );
+	}
+	r3ContactEvents events = r3World_GetContactEvents( world );
+	ENSURE( events.hitCount == 1 );
+	const r3ContactHitEvent* hit = events.hitEvents;
+	ENSURE( R3_ID_EQUALS( hit->shapeIdA, shapeA ) && R3_ID_EQUALS( hit->shapeIdB, shapeB ) );
+	ENSURE( R3_IS_NULL( hit->contactId ) && hit->userMaterialIdA == 203 );
+	ENSURE_SMALL( hit->approachSpeed - 2.0 * incoming, 1e-5 );
+	ENSURE_SMALL( hit->normal.x - 1.0, 1e-5 );
+	ENSURE_SMALL( hit->point.x, 1e-6 );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int SweptConvexImpactTest( void )
+{
+	ENSURE( SweptConvexImpactAtSpeed( 5.0f, 1.0f ) == 0 );
+	ENSURE( SweptConvexImpactAtSpeed( 60.0f, 1.0f ) == 0 );
+	ENSURE( SweptConvexImpactAtSpeed( 100.0f, 1.0f ) == 0 );
+	ENSURE( SweptConvexImpactAtSpeed( 60.0f, 0.4f ) == 0 );
+	return 0;
+}
+
+static int ContractedStaticTriangleSweepTest( void )
+{
+	for ( int mode = 0; mode < 4; ++mode )
+	{
+		r3WorldDef def = ImpactWorldDef();
+		r3WorldId world = r3CreateWorld( &def );
+		r3BodyDef staticDef = r3DefaultBodyDef();
+		r3BodyId ground = r3CreateBody( world, &staticDef );
+		r3ShapeDef shapeDef = r3DefaultShapeDef();
+		bool elastic = mode >= 2;
+		if ( elastic )
+		{
+			shapeDef.baseMaterial.friction = 0.0f;
+			shapeDef.baseMaterial.restitution = 1.0f;
+			shapeDef.baseMaterial.userMaterialId = 321;
+			shapeDef.enableHitEvents = true;
+		}
+		r3MeshData* mesh = NULL;
+		r3HeightFieldData* grid = NULL;
+		if ( mode % 2 == 0 )
+		{
+			r3Vec3 vertices[] = { { 0, 0, 0 }, { 0, 0, 4 }, { 4, 0, 0 }, { 4, 0, 4 } };
+			int32_t indices[] = { 0, 1, 2, 3, 2, 1 };
+			r3MeshDef meshDef = {
+				.vertices = vertices,
+				.stride = sizeof( r3Vec3 ),
+				.indices = indices,
+				.vertexCount = 4,
+				.triangleCount = 2,
+			};
+			mesh = r3CreateMesh( &meshDef, NULL, 0 );
+			ENSURE( mesh != NULL );
+			r3CreateMeshShape( ground, &shapeDef, mesh, r3Vec3_one );
+		}
+		else
+		{
+			float heights[25] = { 0 };
+			uint8_t materials[16] = { 0 };
+			r3HeightFieldDef fieldDef = {
+				.heights = heights,
+				.materialIndices = materials,
+				.scale = r3Vec3_one,
+				.countX = 5,
+				.countZ = 5,
+				.globalMaximumHeight = 1.0f,
+			};
+			grid = r3CreateHeightField( &fieldDef );
+			ENSURE( grid != NULL );
+			r3CreateHeightFieldShape( ground, &shapeDef, grid );
+		}
+
+		r3BodyDef movingDef = r3DefaultBodyDef();
+		movingDef.type = r3_dynamicBody;
+		movingDef.position = (r3Pos){ 1.4, 5.0, 1.4 };
+		movingDef.linearVelocity.y = -80.0f;
+		r3BodyId moving = r3CreateBody( world, &movingDef );
+		r3Capsule capsule = { { 0, 0, -0.5f }, { 0, 0, 0.5f }, 0.5f };
+		shapeDef.baseMaterial.userMaterialId = 432;
+		r3ShapeId shape = r3CreateCapsuleShape( moving, &shapeDef, &capsule );
+		double energy = r3Body_GetTotalEnergy( moving );
+		r3World_Step( world, 0.125f, 1 );
+		// The capsule falls through the plane's y in the unconstrained sweep.
+		// Its lab-time radius along y is .5 sqrt(1 - .8^2) = .3.
+		if ( elastic )
+		{
+			ENSURE_SMALL( r3Body_GetPosition( moving ).y - 5.6, 2e-5 );
+			ENSURE_SMALL( r3Body_GetLinearVelocity( moving ).y - 80.0, 2e-5 );
+			ENSURE_SMALL( r3Body_GetTotalEnergy( moving ) / energy - 1.0, 1e-9 );
+			r3ContactEvents events = r3World_GetContactEvents( world );
+			ENSURE( events.hitCount == 1 );
+			ENSURE( events.hitEvents[0].userMaterialIdA == 321 &&
+					events.hitEvents[0].userMaterialIdB == 432 );
+			ENSURE_SMALL( events.hitEvents[0].normal.y - 1.0f, 2e-5f );
+		}
+		else
+		{
+			ENSURE_SMALL( r3Body_GetPosition( moving ).y - 0.3, 2e-5 );
+			r3World_Step( world, 0.00001f, 1 );
+			r3ContactData data;
+			ENSURE( r3Shape_GetContactData( shape, &data, 1 ) == 1 && data.manifoldCount > 0 );
+			ENSURE_SMALL( data.manifolds[0].normal.y - 1.0f, 2e-5f );
+		}
+		r3DestroyWorld( world );
+		if ( mesh != NULL )
+		{
+			r3DestroyMesh( mesh );
+		}
+		if ( grid != NULL )
+		{
+			r3DestroyHeightField( grid );
+		}
+	}
+	return 0;
+}
+
+static int ContractedManifoldRefreshTest( void )
+{
+	r3WorldDef def = ImpactWorldDef();
+	r3WorldId world = r3CreateWorld( &def );
+	r3World_SetContactRecycleDistance( world, 10.0f );
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	bodyDef.position.x = 0.8;
+	r3BodyId wall = r3CreateBody( world, &bodyDef );
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	shapeDef.enableContactEvents = true;
+	shapeDef.baseMaterial.friction = 0.0f;
+	r3Sphere wallSphere = { .radius = 0.25f };
+	r3CreateSphereShape( wall, &shapeDef, &wallSphere );
+
+	bodyDef = r3DefaultBodyDef();
+	bodyDef.type = r3_dynamicBody;
+	bodyDef.linearVelocity.x = 80.0f;
+	r3BodyId moving = r3CreateBody( world, &bodyDef );
+	r3Sphere sphere = { .radius = 1.0f };
+	r3ShapeId shape = r3CreateSphereShape( moving, &shapeDef, &sphere );
+	r3World_Step( world, 0.00001f, 1 );
+
+	r3ContactData data;
+	ENSURE( r3Shape_GetContactData( shape, &data, 1 ) == 1 );
+	ENSURE( data.manifoldCount == 1 && data.manifolds[0].pointCount == 1 );
+	ENSURE_SMALL( fabs( data.manifolds[0].normal.x ) - 1.0, 2e-5 );
+	ENSURE_SMALL( data.manifolds[0].points[0].separation + 0.05, 2e-5 );
+	ENSURE( r3World_GetContactEvents( world ).beginCount == 1 );
+
+	// Shrink x by editing only the speed. A rigid pose recycle would keep
+	// the contact, even though the newly contracted surfaces clear.
+	r3Body_SetLinearVelocity( moving, (r3Vec3){ 99, 0, 0 } );
+	r3World_Step( world, 0.00001f, 1 );
+	ENSURE( r3Shape_GetContactData( shape, &data, 1 ) == 0 );
+	ENSURE( r3World_GetContactEvents( world ).endCount == 1 );
+	r3DestroyWorld( world );
+	return 0;
+}
+
 int RelativisticImpactTest( void )
 {
 	RUN_SUBTEST( ScalarBoostedObliqueTest );
 	RUN_SUBTEST( HeadOnWorldImpactTest );
+	RUN_SUBTEST( SweptConvexImpactTest );
+	RUN_SUBTEST( ContractedStaticTriangleSweepTest );
+	RUN_SUBTEST( ContractedManifoldRefreshTest );
 	RUN_SUBTEST( ObliqueWorldImpactTest );
 	RUN_SUBTEST( GrazingAndFilteredImpactTest );
 	RUN_SUBTEST( TouchingImpactTest );

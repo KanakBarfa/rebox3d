@@ -8,6 +8,7 @@
 #include "island.h"
 #include "manifold.h"
 #include "physics_world.h"
+#include "relativistic_geometry.h"
 #include "shape.h"
 #include "solver_set.h"
 #include "table.h"
@@ -495,7 +496,14 @@ static bool r3ComputeConvexManifold( r3World* world, int workerIndex, r3Contact*
 
 	r3Transform transformBtoA = r3InvMulWorldTransforms( xfA, xfB );
 
-	if ( typeA == r3_sphereShape )
+	bool contracted = r3ComputeContractedManifold( &geomManifold, world, shapeA, xfA, shapeB, xfB );
+	if ( contracted )
+	{
+		// A relative rigid pose cannot establish cache validity for a moving
+		// contraction axis, even if this manifold has no contact points.
+		contact->flags &= ~r3_relativeTransformValid;
+	}
+	else if ( typeA == r3_sphereShape )
 	{
 		R3_ASSERT( typeB == r3_sphereShape );
 		r3CollideSpheres( &geomManifold, pointCapacity, &shapeA->sphere, &shapeB->sphere, transformBtoA );
@@ -550,6 +558,7 @@ static bool r3ComputeConvexManifold( r3World* world, int workerIndex, r3Contact*
 
 	r3ManifoldPoint oldPoints[R3_MAX_MANIFOLD_POINTS];
 	int oldCount = 0;
+	r3Vec3 oldNormal = r3Vec3_zero;
 
 	if ( contact->manifoldCount == 0 )
 	{
@@ -558,6 +567,7 @@ static bool r3ComputeConvexManifold( r3World* world, int workerIndex, r3Contact*
 	}
 	else
 	{
+		oldNormal = contact->manifolds[0].normal;
 		oldCount = contact->manifolds[0].pointCount;
 		memcpy( oldPoints, contact->manifolds[0].points, oldCount * sizeof( r3ManifoldPoint ) );
 	}
@@ -579,12 +589,18 @@ static bool r3ComputeConvexManifold( r3World* world, int workerIndex, r3Contact*
 		target->anchorA = r3MulMV( matrixA, source->point );
 		target->anchorB = r3Add( target->anchorA, r3SubPos( xfA.p, xfB.p ) );
 		target->separation = source->separation;
-		target->featureId = r3MakeFeatureId( source->pair );
+		target->featureId = contracted ? UINT32_MAX - 1 : r3MakeFeatureId( source->pair );
 		target->triangleIndex = R3_NULL_INDEX;
 		target->normalVelocity = 0.0f;
 	}
 
 	// Copy impulses from old points
+	r3Vec3 centerOffset = r3Vec3_zero;
+	if ( contracted )
+	{
+		r3Body* body = world->bodies.data + shapeA->bodyId;
+		centerOffset = r3RotateVector( xfA.q, r3GetBodySim( world, body )->localCenter );
+	}
 	for ( int i = 0; i < geomManifold.pointCount; ++i )
 	{
 		r3ManifoldPoint* pt2 = manifold->points + i;
@@ -597,6 +613,13 @@ static bool r3ComputeConvexManifold( r3World* world, int workerIndex, r3Contact*
 
 			if ( pt2->featureId == pt1->featureId )
 			{
+				if ( contracted &&
+					 ( r3Dot( oldNormal, manifold->normal ) < 0.99f ||
+					   r3Distance( pt1->anchorA, r3Sub( pt2->anchorA, centerOffset ) ) >
+						   R3_CONTACT_RECYCLE_DISTANCE ) )
+				{
+					continue;
+				}
 				pt2->normalImpulse = pt1->normalImpulse;
 				pt2->persisted = true;
 

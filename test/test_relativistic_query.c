@@ -106,6 +106,26 @@ static int ContractedSphereQueryTest( void )
 	ENSURE( result.count == 1 && R3_ID_EQUALS( result.shape, shape ) && result.material == 93 );
 	ENSURE( result.fraction == hit.fraction );
 
+	// The character sweep uses the same target geometry as the shape cast.
+	r3Capsule mover = { { 0, 0, -0.25f }, { 0, 0, 0.25f }, 0.25f };
+	float moverFraction = r3World_CastMover( world, (r3Pos){ -3, 0, 0 }, &mover,
+											 (r3Vec3){ 6, 0, 0 }, filter, NULL, NULL );
+	ENSURE_SMALL( moverFraction - 2.15f / 6.0f, 2e-6f );
+	r3BodyPlaneResult plane;
+	ENSURE( r3Body_CollideMover( body, &plane, 1, (r3Pos){ 0.8, 0, 0 }, &mover, filter, pose ) ==
+			1 );
+	ENSURE_SMALL( plane.result.plane.normal.x - 1.0f, 2e-5f );
+	ENSURE_SMALL( plane.result.plane.offset - 0.05f, 2e-5f );
+	ENSURE( r3Body_CollideMover( body, &plane, 1, (r3Pos){ 0.9, 0, 0 }, &mover, filter, pose ) ==
+			0 );
+	r3WorldTransform endPose = pose;
+	endPose.p.x += 1.0;
+	r3BodyTOIResult moverHit = r3Body_TimeOfImpactMover(
+		body, (r3Pos){ -3, 0, 0 }, &mover, (r3Vec3){ 6, 0, 0 }, filter, pose, endPose );
+	ENSURE( R3_ID_EQUALS( moverHit.shapeId, shape ) );
+	ENSURE_SMALL( moverHit.fraction - 0.43f, 2e-6f );
+	ENSURE_SMALL( moverHit.point.x + 0.17, 2e-6 );
+
 	// X = .9 overlaps the rigid sphere but clears the contracted sphere plus probe.
 	r3Pos x = { 0.9, 0.0, 0.0 };
 	ENSURE( !r3Body_OverlapShape( body, x, &probe, filter, pose ) );
@@ -282,9 +302,108 @@ static int LargeWorldShapeCastTest( void )
 }
 #endif
 
+static int ContractedSensorEventTest( void )
+{
+	r3WorldId world = CreateQueryWorld();
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	bodyDef.position.x = 0.9;
+	r3BodyId sensorBody = r3CreateBody( world, &bodyDef );
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	shapeDef.enableSensorEvents = true;
+	shapeDef.isSensor = true;
+	r3Sphere sensorSphere = { .radius = 0.15f };
+	r3ShapeId sensor = r3CreateSphereShape( sensorBody, &shapeDef, &sensorSphere );
+
+	bodyDef = r3DefaultBodyDef();
+	bodyDef.type = r3_kinematicBody;
+	bodyDef.linearVelocity.x = 80.0f;
+	r3BodyId visitorBody = r3CreateBody( world, &bodyDef );
+	shapeDef.isSensor = false;
+	r3Sphere visitorSphere = { .radius = 1.0f };
+	r3ShapeId visitor = r3CreateSphereShape( visitorBody, &shapeDef, &visitorSphere );
+
+	r3World_SetContractShapes( world, false );
+	r3World_Step( world, 0.0001f, 1 );
+	r3SensorEvents events = r3World_GetSensorEvents( world );
+	ENSURE( events.beginCount == 1 && events.endCount == 0 );
+	ENSURE( R3_ID_EQUALS( events.beginEvents[0].sensorShapeId, sensor ) );
+	ENSURE( R3_ID_EQUALS( events.beginEvents[0].visitorShapeId, visitor ) );
+
+	r3World_SetContractShapes( world, true );
+	r3World_Step( world, 0.0001f, 1 );
+	events = r3World_GetSensorEvents( world );
+	ENSURE( events.beginCount == 0 && events.endCount == 1 );
+	ENSURE( R3_ID_EQUALS( events.endEvents[0].visitorShapeId, visitor ) );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int ContractedSensorSweepCase( bool useMesh )
+{
+	r3WorldId world = CreateQueryWorld();
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	r3BodyId sensorBody = r3CreateBody( world, &bodyDef );
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	shapeDef.isSensor = true;
+	shapeDef.enableSensorEvents = true;
+	r3Sphere sphere = { .radius = 0.15f };
+	r3MeshData* mesh = NULL;
+	r3ShapeId sensor;
+	if ( useMesh )
+	{
+		r3Vec3 vertices[] = { { 0, -3, -3 }, { 0, 3, -3 }, { 0, -3, 3 }, { 0, 3, 3 } };
+		int32_t indices[] = { 0, 1, 2, 3, 2, 1 };
+		r3MeshDef meshDef = {
+			.vertices = vertices,
+			.stride = sizeof( r3Vec3 ),
+			.indices = indices,
+			.vertexCount = 4,
+			.triangleCount = 2,
+		};
+		mesh = r3CreateMesh( &meshDef, NULL, 0 );
+		ENSURE( mesh != NULL );
+		sensor = r3CreateMeshShape( sensorBody, &shapeDef, mesh, r3Vec3_one );
+	}
+	else
+	{
+		sensor = r3CreateSphereShape( sensorBody, &shapeDef, &sphere );
+	}
+
+	bodyDef.type = r3_dynamicBody;
+	bodyDef.position.x = -4.0;
+	bodyDef.linearVelocity.x = 80.0f;
+	r3BodyId visitorBody = r3CreateBody( world, &bodyDef );
+	shapeDef.isSensor = false;
+	r3Capsule capsule = { { 0, -0.5f, 0 }, { 0, 0.5f, 0 }, 0.5f };
+	r3ShapeId visitor = r3CreateCapsuleShape( visitorBody, &shapeDef, &capsule );
+	r3World_Step( world, 0.1f, 1 );
+	ENSURE_SMALL( r3Body_GetPosition( visitorBody ).x - 4.0, 2e-5 );
+	r3SensorEvents events = r3World_GetSensorEvents( world );
+	ENSURE( events.beginCount == 1 );
+	ENSURE( R3_ID_EQUALS( events.beginEvents[0].sensorShapeId, sensor ) );
+	ENSURE( R3_ID_EQUALS( events.beginEvents[0].visitorShapeId, visitor ) );
+	r3World_Step( world, 0.1f, 1 );
+	ENSURE( r3World_GetSensorEvents( world ).endCount == 1 );
+	r3DestroyWorld( world );
+	if ( mesh != NULL )
+	{
+		r3DestroyMesh( mesh );
+	}
+	return 0;
+}
+
+static int ContractedSensorSweepTest( void )
+{
+	ENSURE( ContractedSensorSweepCase( false ) == 0 );
+	ENSURE( ContractedSensorSweepCase( true ) == 0 );
+	return 0;
+}
+
 int RelativisticQueryTest( void )
 {
 	RUN_SUBTEST( ContractedSphereQueryTest );
+	RUN_SUBTEST( ContractedSensorEventTest );
+	RUN_SUBTEST( ContractedSensorSweepTest );
 	RUN_SUBTEST( ContractedHullQueryTest );
 	RUN_SUBTEST( ContractedCapsuleAndCompoundQueryTest );
 	RUN_SUBTEST( GammaCeilingShapeCastTest );

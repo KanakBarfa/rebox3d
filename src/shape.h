@@ -95,6 +95,8 @@ r3AABB r3ComputeSweptShapeAABB( const r3Shape* shape, const r3Sweep* sweep, floa
 r3Vec3 r3GetShapeCentroid( const r3Shape* shape );
 float r3GetShapeArea( const r3Shape* shape );
 float r3GetShapeProjectedArea( const r3Shape* shape, r3Vec3 planeNormal );
+const r3SurfaceMaterial* r3GetShapeSurfaceMaterial( const r3Shape* shape, int childIndex,
+													int triangleIndex );
 uint64_t r3GetShapeUserMaterialId( const r3Shape* shape, int childIndex, int triangleIndex );
 
 r3ShapeProxy r3MakeShapeProxy( const r3Shape* shape );

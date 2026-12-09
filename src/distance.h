@@ -25,3 +25,8 @@ typedef struct r3SupportDistanceResult
 
 r3SupportDistanceResult r3SupportDistance( r3SupportPairFcn* support, const void* context,
 										   r3Vec3d initialAxis, double tolerance );
+
+// Refine the boundary of the Minkowski difference around the origin. Returns
+// a signed separation and an A-to-B normal for an intersecting pair.
+bool r3SupportPenetration( r3SupportPairFcn* support, const void* context, double tolerance,
+						   r3SupportDistanceResult* result );

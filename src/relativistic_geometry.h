@@ -40,6 +40,44 @@ bool r3ClosestPointOnContractedShape( const r3World* world, const r3Body* body,
 									  const r3BodySim* sim, const r3Shape* shape, r3Vec3 target,
 									  bool useRadius, r3Vec3* point, float* distance );
 
+typedef struct r3LabConvex
+{
+	r3ShapeProxy proxy;
+	r3Contraction contraction;
+	r3Matrix3 rotation;
+	r3Vec3d localCenter;
+} r3LabConvex;
+
+typedef struct r3LabConvexCast
+{
+	r3Vec3d normal;
+	r3Vec3d point;
+	double time;
+	bool hit;
+} r3LabConvexCast;
+
+r3LabConvex r3MakeLabConvex( const r3World* world, const r3Body* body, const r3BodySim* sim,
+							 const r3Shape* shape, r3Quat rotation );
+r3AABB r3ComputeLabConvexAABB( const r3LabConvex* convex, r3Pos center );
+r3LabConvex r3LabConvexInShapeFrame( r3LabConvex convex );
+void r3CollideLabTriangle( r3LocalManifold* manifold, const r3Vec3 vertices[3],
+						   const r3LabConvex* convex, r3Vec3 localCentroid, float maxSeparation );
+bool r3OverlapLabConvexPair( const r3LabConvex* a, const r3LabConvex* b, r3Vec3d centerDifference );
+bool r3OverlapLabConvexWithSurface( const r3Shape* surface, r3WorldTransform transform,
+									const r3LabConvex* convex, r3Pos center );
+bool r3ComputeContractedManifold( r3LocalManifold* manifold, r3World* world, const r3Shape* shapeA,
+								  r3WorldTransform poseA, const r3Shape* shapeB,
+								  r3WorldTransform poseB );
+int r3CollideMoverBodyShape( r3PlaneResult* planes, int capacity, const r3World* world,
+							 const r3Body* body, const r3BodySim* sim, const r3Shape* shape,
+							 const r3WorldTransform* poseOverride, r3Pos origin,
+							 const r3Capsule* mover );
+// Hold both orientations and contractions fixed during linear motion. The hit
+// point is measured from A's center at the time of impact.
+r3LabConvexCast r3SweepLabConvexPair( const r3LabConvex* a, const r3LabConvex* b,
+									  r3Vec3d centerDifference, r3Vec3d relativeVelocity,
+									  double horizon );
+
 // Conservative broad-phase envelope for all contraction axes and speeds. Keep
 // rigid bounds inside the envelope for geometry paths that still use them.
 r3AABB r3ExpandShapeQueryBounds( const r3World* world, const r3Body* body, const r3BodySim* sim,

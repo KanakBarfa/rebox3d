@@ -11,7 +11,7 @@ ReBox3d is a 3D physics engine with a Box3D-style C API. The release goal is spe
 | Stage 2 · Clock and radio rendezvous | Complete. The shared rendezvous driver (`rendezvous.h`), analytic clock/convergence and null-ray Doppler tests, and the runnable `Clock & Radio Rendezvous` sample pass in standard and double-precision builds. | |
 | Stage 3 · Elastic sphere impacts | Complete. The scalar world solver advances smooth sphere pairs to swept contact and resolves their elastic response. Head-on and oblique solutions, boosted four-momentum, and accelerated impact convergence pass. | Wider contact coverage in Stage 5. |
 | Stage 4 · Inelastic sphere impacts | Complete. The scalar sphere solver stores dissipated energy as heat, updates invariant mass and inertia, and passes four-momentum audits in the COM and boosted lab frames. | Dissipative friction and spin in Stage 6. |
-| Stage 5 · Shapes, queries, and contact coverage | In progress. Ray casts, convex closest-point queries, shape casts, and overlaps use contracted geometry for moving spheres, capsules, hulls, and runtime compounds. | Contracted manifolds, wider CCD, contact recycling, lab-static geometry interactions, sensors, movers, and hit events. |
+| Stage 5 · Shapes, queries, and contact coverage | In progress. Contracted queries, convex and triangle contact geometry, isolated swept convex impacts, smooth lab-static reflections, and convex sensor and mover paths have regression coverage. | Coupled relativistic constraints and stable multi-contact manifolds, wider swept sensor and geometry coverage, tighter broad-phase proxies, and the remaining validation cases. |
 | Geometry and constraints | The scalar sphere solver uses contracted contact geometry and CCD. Ray casts share the rendering contraction. | Tighter contracted proxies, other contact pairs, and joints. |
 | Energy and replay | Body getters expose heat and translational energy. The SR step budget reports force work, linear damping and speed-cap losses. The classical recording path and tests exist. | Preserve SR configuration and state through replay and checkpoints. |
 
@@ -120,6 +120,19 @@ Extend the validated sphere path to capsules, hulls, and runtime compounds. Reus
 - Body and world shape casts and overlaps use double-precision convex support with rest-space rounding on the contracted target. The query proxy remains lab-space geometry. Convex closest-point queries use the same support mapping.
 - Analytic tests cover a rounded probe against a contracted sphere, the bounds of an obliquely contracted hull, and capsule and runtime compound queries. Additional cases cover initial overlap, encroachment, and the gamma ceiling.
 - A separate world origin and local sweep bounds preserve oblique shape casts at billion-unit offsets in double-precision builds.
+
+**Collision and event increment**
+
+- Smooth, initially separated dynamic convex pairs use contracted linear time of impact and canonical momentum response, including pairs between child shapes of runtime compounds. Tests audit impact time, energy, and hit events at low speed, moderate speed, and the gamma ceiling.
+- Contracted convex pairs and static mesh or height-field triangle contacts generate support-based manifolds. Moving contraction invalidates rigid-pose recycling. Convex warm starting checks that the normal and anchor still agree.
+- General convex sweeps find static mesh and height-field contact at the contracted surface. Smooth, perfectly elastic walls can reflect normal momentum in the same step. Tests also exercise the clip-and-handoff path and per-triangle hit materials.
+- Convex sensors and lab-static mesh and height-field sensors use contracted visitor overlaps and supported linear sweeps. Character mover sweeps, planes, and translation-only body mover time of impact use contracted convex targets. Isolated swept impacts emit hit events with no persistent contact ID.
+
+**Remaining work**
+
+- Solve persistent and simultaneous contacts with relativistic constraints, including resting support, coupled restitution, and stable multi-contact warm starting. Contracted convex manifolds currently supply one point per pair, and persistent constraints still update the legacy velocity view.
+- Complete moving and complex sensor sweeps, kinematic and compound-static continuous response, and coverage for bodies that start a step already penetrating. The centered-sphere static sweep retains its original clip-and-handoff path.
+- Tighten all-axis broad-phase proxies while preserving immediate query correctness after velocity and mass-center changes. Validate grazing and oblique contacts, multi-contact resting and energy budgets, and large-world and classical regressions across the remaining cases.
 
 **Exit criteria**
 

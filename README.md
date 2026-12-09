@@ -35,11 +35,11 @@ Special relativity is opt-in and under active development.
 - Proper-time clocks and Lorentz-contracted rest-shape rendering
 - Null-ray pulse propagation with relativistic Doppler
 - Clock and radio rendezvous sample
-- Swept elastic and inelastic impacts between smooth spheres
+- Swept elastic and inelastic impacts between isolated smooth convex bodies
 - Invariant mass from stored heat and a per-step energy budget
 - Contracted ray casts, shape casts, and overlap queries for moving convex shapes and runtime compounds
 
-Other collision pairs, joints, sensors, and character movers use the classical paths.
+Convex sensors, character mover queries, and contracted contact geometry are available. Persistent contact constraints and joints still use the classical velocity solver.
 
 ### System
 

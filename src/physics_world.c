@@ -687,8 +687,8 @@ static void r3CollideTask( int startIndex, int endIndex, int workerIndex, void* 
 		r3BodySim* bodySimB = r3ResolveContactBodySim( world, awakeSims, staticSims, encodedB, contact->edges[1].bodyId );
 
 		bool wasTouching = ( contact->flags & r3_simTouchingFlag );
-		bool useSphereImpact =
-			r3GetRelativisticSphereRestitution( world, shapeA, bodySimA, shapeB, bodySimB ) >= 0.0;
+		bool useRelativisticImpact =
+			r3GetRelativisticImpactRestitution( world, shapeA, bodySimA, shapeB, bodySimB ) >= 0.0;
 
 		r3WorldTransform transformA = bodySimA->transform;
 		r3WorldTransform transformB = bodySimB->transform;
@@ -697,12 +697,18 @@ static void r3CollideTask( int startIndex, int endIndex, int workerIndex, void* 
 		bool isFast = ( ( bodySimA->flags | bodySimB->flags ) & r3_isFast ) != 0;
 
 		float recycleTolerance = wasTouching ? recycleDistance : recycleDistanceNonTouching;
+		bool hasContraction =
+			world->relativityMode == r3_relativitySpecial && world->contractShapes &&
+			( r3GetBodyContraction( world, world->bodies.data + shapeA->bodyId, bodySimA )
+					  .inverseGamma != 1.0 ||
+			  r3GetBodyContraction( world, world->bodies.data + shapeB->bodyId, bodySimB )
+					  .inverseGamma != 1.0 );
 
 		// Contact recycling optimization. Please cite this library if you use this optimization.
 		// This is inspired by persistent contact manifolds used in some physics engines, such as PhysX.
 		// However, this allows larger relative motion and has fewer tuning parameters (just one).
-		if ( !useSphereImpact && isFast == false && recycleDistance > 0.0f &&
-			 ( contact->flags & r3_relativeTransformValid ) &&
+		if ( !useRelativisticImpact && !hasContraction && isFast == false &&
+			 recycleDistance > 0.0f && ( contact->flags & r3_relativeTransformValid ) &&
 			 ( contact->flags & r3_contactRecycleFlag ) )
 		{
 			// The scalar part of r3InvMulQuat is just the quaternion dot product.
@@ -786,7 +792,7 @@ static void r3CollideTask( int startIndex, int endIndex, int workerIndex, void* 
 		}
 
 		bool touching = false;
-		if ( useSphereImpact )
+		if ( useRelativisticImpact )
 		{
 			// The scalar drift owns this pair, including contact at zero time.
 			r3FreeManifolds( world, contact->manifolds, contact->manifoldCount );
@@ -1159,7 +1165,7 @@ void r3World_Step( r3WorldId worldId, float timeStep, int subStepCount )
 		if ( world->relativityMode == r3_relativitySpecial && timeStep > 0.0f &&
 			 r3GetIdCount( &world->solverSetIdPool ) > r3_firstSleepingSet )
 		{
-			r3WakeRelativisticSphereTargets( world, timeStep );
+			r3WakeRelativisticImpactTargets( world, timeStep );
 		}
 		world->profile.pairs = r3GetMilliseconds( pairTicks );
 	}
@@ -3110,13 +3116,12 @@ static bool TreeCollideCallback( int proxyId, uint64_t userData, void* context )
 		return true;
 	}
 
-	// Re-center on the query origin, the mover and the resulting planes are origin relative
 	r3Body* body = r3Array_Get( world->bodies, shape->bodyId );
-	r3WorldTransform bodyTransform = r3GetBodyTransformQuick( world, body );
-	r3Transform transform = r3ToRelativeTransform( bodyTransform, worldContext->origin );
+	const r3BodySim* sim = r3GetBodySim( world, body );
 
 	r3PlaneResult buffer[64];
-	int count = r3CollideMover( buffer, 64, shape, transform, &worldContext->mover );
+	int count = r3CollideMoverBodyShape( buffer, 64, world, body, sim, shape, NULL,
+										 worldContext->origin, &worldContext->mover );
 
 	if ( count > 0 )
 	{
@@ -3449,20 +3454,22 @@ static float r3ShapeCastCallback( const r3BoxCastInput* input, int proxyId, uint
 	return input->maxFraction;
 }
 
-static r3TreeStats r3CastShapeAgainstTree( const r3DynamicTree* tree, const r3BoxCastInput* input,
-										   WorldShapeCastContext* context )
+static r3TreeStats r3CastBoxAgainstTree( const r3World* world, const r3DynamicTree* tree,
+										 const r3BoxCastInput* input, r3Pos origin,
+										 uint64_t maskBits, r3TreeBoxCastCallbackFcn* callback,
+										 void* context )
 {
 #if defined( RBOX3D_DOUBLE_PRECISION )
-	if ( context->world->relativityMode == r3_relativitySpecial )
+	if ( world->relativityMode == r3_relativitySpecial )
 	{
-		return r3DynamicTree_BoxCastWorld( tree, input, context->origin, context->filter.maskBits,
-										   r3ShapeCastCallback, context );
+		return r3DynamicTree_BoxCastWorld( tree, input, origin, maskBits, callback, context );
 	}
+#else
+	R3_UNUSED( world );
 #endif
 	r3BoxCastInput worldInput = *input;
-	worldInput.box = r3OffsetAABB( input->box, context->origin );
-	return r3DynamicTree_BoxCast( tree, &worldInput, context->filter.maskBits, false,
-								  r3ShapeCastCallback, context );
+	worldInput.box = r3OffsetAABB( input->box, origin );
+	return r3DynamicTree_BoxCast( tree, &worldInput, maskBits, false, callback, context );
 }
 
 r3TreeStats r3World_CastShape( r3WorldId worldId, r3Pos origin, const r3ShapeProxy* proxy, r3Vec3 translation,
@@ -3513,7 +3520,8 @@ r3TreeStats r3World_CastShape( r3WorldId worldId, r3Pos origin, const r3ShapePro
 	for ( int i = 0; i < r3_bodyTypeCount; ++i )
 	{
 		r3TreeStats treeResult =
-			r3CastShapeAgainstTree( world->broadPhase.trees + i, &treeInput, &worldContext );
+			r3CastBoxAgainstTree( world, world->broadPhase.trees + i, &treeInput, origin,
+								  filter.maskBits, r3ShapeCastCallback, &worldContext );
 		treeStats.nodeVisits += treeResult.nodeVisits;
 		treeStats.leafVisits += treeResult.leafVisits;
 
@@ -3578,12 +3586,12 @@ static float MoverCastCallback( const r3BoxCastInput* input, int proxyId, uint64
 	r3ShapeCastInput localInput = worldContext->input;
 	localInput.maxFraction = input->maxFraction;
 
-	// Re-center on the query origin so the per-shape cast stays in float precision far from the origin
 	r3Body* body = r3Array_Get( world->bodies, shape->bodyId );
-	r3Transform transform = r3ToRelativeTransform( r3GetBodyTransformQuick( world, body ), worldContext->origin );
+	const r3BodySim* sim = r3GetBodySim( world, body );
 
-	r3CastOutput output = r3ShapeCastShape( shape, transform, &localInput );
-	if ( output.fraction == 0.0f )
+	r3WorldCastOutput output =
+		r3CastBodyShape( world, body, sim, shape, NULL, worldContext->origin, &localInput );
+	if ( !output.hit || output.fraction == 0.0f )
 	{
 		// Ignore overlapping shapes
 		return worldContext->fraction;
@@ -3636,14 +3644,14 @@ float r3World_CastMover( r3WorldId worldId, r3Pos origin, const r3Capsule* mover
 	worldContext.input.maxFraction = 1.0f;
 	worldContext.input.canEncroach = mover->radius > 0.0f;
 
-	// Bound the capsule in origin relative space then lift to a conservative world float box
+	// Keep the capsule bounds relative to the origin until traversal.
 	r3Vec3 centers[2] = { mover->center1, mover->center2 };
-	r3BoxCastInput treeInput = { r3OffsetAABB( r3MakeAABB( centers, 2, mover->radius ), origin ), translation, 1.0f };
+	r3BoxCastInput treeInput = { r3MakeAABB( centers, 2, mover->radius ), translation, 1.0f };
 
 	for ( int i = 0; i < r3_bodyTypeCount; ++i )
 	{
-		r3DynamicTree_BoxCast( world->broadPhase.trees + i, &treeInput, filter.maskBits, false, MoverCastCallback,
-							   &worldContext );
+		r3CastBoxAgainstTree( world, world->broadPhase.trees + i, &treeInput, origin,
+							  filter.maskBits, MoverCastCallback, &worldContext );
 
 		if ( worldContext.fraction == 0.0f )
 		{

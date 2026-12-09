@@ -220,8 +220,10 @@ query includes the shape's rounding.
 Moving convex proxies conservatively enclose every contraction axis, so
 queries see velocity and mass-center edits immediately. In double-precision
 SR worlds, ray and shape-cast traversal retain the full world origin to avoid
-dropping candidates at large coordinates. Sensors and character-mover collision
-queries continue to use rigid geometry.
+dropping candidates at large coordinates. Convex sensors and lab-static mesh
+and height-field sensors test contracted overlaps and observe supported linear
+visitor sweeps. Character mover casts,
+planes, and translation-only body time of impact use contracted convex targets.
 
 ### Elastic and inelastic sphere impacts
 
@@ -302,11 +304,23 @@ segment. A static time of impact clips the sphere's translation at contact
 and retains its momentum for the next world step, when the classical contact
 solver handles the response. Other eligible spheres can be stopped by the
 clipped sphere during the same step. The coupled response is deferred.
-Other classical interactions use their existing paths.
-The scalar pair search is exhaustive and the event loop has a per-substep
-limit. Simultaneous contacts, contact and hit events for scalar sphere
-pairs, wider CCD, tighter proxy bounds, spin and
-friction, and SR replay belong to later stages.
+The scalar drift also handles isolated, initially separated smooth convex
+pairs, including shapes attached to runtime compounds. It holds orientation
+and contraction fixed during each constant-velocity flight segment and
+updates contraction after impulses. Generic convex sweeps against stationary
+mesh and height-field triangles use the contracted moving surface. When the
+surfaces are smooth and perfectly elastic, the wall reflects normal lab
+momentum while preserving the moving body's energy. Other static hits clip
+the drift and leave response to the contact solver. The analytic centered-sphere
+path keeps its original static handoff.
+
+Convex and triangle manifolds can use contracted support geometry. The
+persistent constraint solver still writes through the legacy velocity view.
+Convex manifold recycling is bypassed while contraction is active, and warm
+starting checks the contact normal and anchor. Isolated swept hits have a
+world-space impact point and a null contact ID. The serial drift has a
+per-substep event limit. Coupled multi-contact response, full sensor and static
+coverage, tighter broad-phase proxies, spin, friction, and replay remain open.
 
 ## Rigid Bodies
 Rigid bodies, or just *bodies*, have position and velocity. You can apply forces, torques,

@@ -2399,11 +2399,12 @@ r3TOIOutput r3ShapeTimeOfImpact( r3Shape* shapeA, r3Shape* shapeB, r3Sweep* swee
 // the contact's childIndex to find the participating child, then for a mesh child apply the
 // child's materialIndices indirection on top of the per-triangle index. Convex shapes fall
 // back to materials[0]. childIndex is unused for non-compound shapes.
-uint64_t r3GetShapeUserMaterialId( const r3Shape* shape, int childIndex, int triangleIndex )
+const r3SurfaceMaterial* r3GetShapeSurfaceMaterial( const r3Shape* shape, int childIndex,
+													int triangleIndex )
 {
 	if ( shape->materialCount == 0 )
 	{
-		return 0;
+		return NULL;
 	}
 
 	int materialIndex = 0;
@@ -2436,5 +2437,12 @@ uint64_t r3GetShapeUserMaterialId( const r3Shape* shape, int childIndex, int tri
 	}
 
 	materialIndex = r3ClampInt( materialIndex, 0, shape->materialCount - 1 );
-	return r3GetShapeMaterials( shape )[materialIndex].userMaterialId;
+	return r3GetShapeMaterials( shape ) + materialIndex;
+}
+
+uint64_t r3GetShapeUserMaterialId( const r3Shape* shape, int childIndex, int triangleIndex )
+{
+	const r3SurfaceMaterial* material =
+		r3GetShapeSurfaceMaterial( shape, childIndex, triangleIndex );
+	return material != NULL ? material->userMaterialId : 0;
 }

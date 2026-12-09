@@ -7,6 +7,7 @@
 #include "contact.h"
 #include "ctz.h"
 #include "physics_world.h"
+#include "relativistic_geometry.h"
 #include "shape.h"
 
 #include "rebox3d/collision.h"
@@ -23,6 +24,8 @@ typedef struct r3SensorQueryContext
 	r3Sensor* sensor;
 	r3Shape* sensorShape;
 	r3Transform transform;
+	const r3BodySim* sensorSim;
+	r3LabConvex labSensor;
 } r3SensorQueryContext;
 
 static bool r3OverlapSensor( r3Shape* sensorShape, r3Transform sensorTransform, r3Shape* visitorShape,
@@ -147,9 +150,47 @@ static bool r3SensorQueryCallback( int proxyId, uint64_t userData, void* context
 		}
 	}
 
-	r3Transform otherTransform = r3ToRelativeTransform( r3GetBodyTransform( world, otherShape->bodyId ), r3Pos_zero );
-
-	bool overlap = r3OverlapSensor( sensorShape, queryContext->transform, otherShape, otherTransform );
+	bool overlap;
+	if ( queryContext->labSensor.proxy.count > 0 )
+	{
+		r3Body* visitorBody = world->bodies.data + otherShape->bodyId;
+		const r3BodySim* visitorSim = r3GetBodySim( world, visitorBody );
+		const r3BodySim* sensorSim = queryContext->sensorSim;
+		r3LabConvex visitor =
+			r3MakeLabConvex( world, visitorBody, visitorSim, otherShape, visitorSim->transform.q );
+		r3Vec3d offset = { (double)visitorSim->center.x - sensorSim->center.x,
+						   (double)visitorSim->center.y - sensorSim->center.y,
+						   (double)visitorSim->center.z - sensorSim->center.z };
+		overlap = r3OverlapLabConvexPair( &queryContext->labSensor, &visitor, offset );
+	}
+	else if ( world->relativityMode == r3_relativitySpecial && world->contractShapes &&
+			  ( sensorShape->type == r3_meshShape || sensorShape->type == r3_heightShape ) )
+	{
+		r3Body* visitorBody = world->bodies.data + otherShape->bodyId;
+		const r3BodySim* visitorSim = r3GetBodySim( world, visitorBody );
+		r3LabConvex visitor =
+			r3MakeLabConvex( world, visitorBody, visitorSim, otherShape, visitorSim->transform.q );
+		if ( visitor.contraction.inverseGamma != 1.0 )
+		{
+			r3WorldTransform sensorPose = r3GetBodyTransform( world, sensorShape->bodyId );
+			overlap = r3OverlapLabConvexWithSurface( sensorShape, sensorPose, &visitor,
+													 visitorSim->center );
+		}
+		else
+		{
+			r3Transform visitorTransform =
+				r3ToRelativeTransform( visitorSim->transform, r3Pos_zero );
+			overlap = r3OverlapSensor( sensorShape, queryContext->transform, otherShape,
+									   visitorTransform );
+		}
+	}
+	else
+	{
+		r3Transform otherTransform =
+			r3ToRelativeTransform( r3GetBodyTransform( world, otherShape->bodyId ), r3Pos_zero );
+		overlap =
+			r3OverlapSensor( sensorShape, queryContext->transform, otherShape, otherTransform );
+	}
 	if ( overlap == false )
 	{
 		return true;
@@ -228,6 +269,17 @@ static void r3SensorTask( int startIndex, int endIndex, int workerIndex, void* c
 
 		R3_ASSERT( sensorShape->sensorIndex == sensorIndex );
 		r3AABB queryBounds = sensorShape->aabb;
+		if ( world->relativityMode == r3_relativitySpecial && world->contractShapes &&
+			 r3IsConvex( sensorShape->type ) )
+		{
+			const r3BodySim* sensorSim = r3GetBodySim( world, body );
+			queryContext.sensorSim = sensorSim;
+			queryContext.labSensor =
+				r3MakeLabConvex( world, body, sensorSim, sensorShape, sensorSim->transform.q );
+			queryBounds = r3AABB_Inflate(
+				r3ComputeLabConvexAABB( &queryContext.labSensor, sensorSim->center ),
+				R3_OVERLAP_SLOP );
+		}
 
 		// Query all trees
 		r3DynamicTree_Query( trees + 0, queryBounds, sensorShape->filter.maskBits, false, r3SensorQueryCallback, &queryContext );
