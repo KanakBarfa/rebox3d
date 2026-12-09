@@ -279,48 +279,74 @@ each drift segment and updated at an impulse.
 
 #### Per-step energy budget
 
-`r3World_GetEnergyBudget` reports the latest step's signed applied-force
-work (including uniform-force gravity), linear damping loss, and speed-cap
-loss in the lab. Force, damping, and capping are measured in that order
-before each drift. Capping after a scalar sphere impact also contributes.
-`heatAdded` is the sum of each body's rest-frame heat increment.
-`r3Body_GetTotalEnergy` already includes the lab energy of the stored heat.
-For a system with only the supported sphere impacts and these exchanges,
-the change in total lab energy equals work minus damping and cap losses.
-Direct state edits and impulses between steps, prescribed motion, sleep,
-angular work, and classical contacts and joints fall outside this budget.
+`r3World_GetEnergyBudget` reports the latest step's signed lab-frame
+work from applied forces (including uniform-force gravity) and swept impacts
+with prescribed moving walls. It also reports linear damping and speed-cap
+losses. Integration measures force, damping, and capping in that order before
+each drift. The budget also includes capping after a relativistic contact
+impulse. `heatAdded` sums each body's rest-frame heat increment.
+`r3Body_GetTotalEnergy` includes the lab energy of stored heat.
 
-The supported scenarios are isolated, smooth, non-spinning impacts.
-Continuous collision resolves entry through the incoming surface. It also
-accepts an approaching overlap within the roundoff of stored positions or
-contact introduced when a force or damping kick expands previously separated
-spheres at a substep boundary. Deep overlaps can persist briefly if a sphere
-expands after an impulse, and the solver supplies no depenetration for these
-overlaps. Sleeping targets can be
-woken by a sweep of the incoming velocities at the start of the world step.
-Keep both bodies awake for impacts driven by acceleration within that step.
-The scalar drift checks classical static geometry along each sphere flight
-segment. A static time of impact clips the sphere's translation at contact
-and retains its momentum for the next world step, when the classical contact
-solver handles the response. Other eligible spheres can be stopped by the
-clipped sphere during the same step. The coupled response is deferred.
-The scalar drift also handles isolated, initially separated smooth convex
-pairs, including shapes attached to runtime compounds. It holds orientation
-and contraction fixed during each constant-velocity flight segment and
-updates contraction after impulses. Generic convex sweeps against stationary
-mesh and height-field triangles use the contracted moving surface. When the
-surfaces are smooth and perfectly elastic, the wall reflects normal lab
-momentum while preserving the moving body's energy. Other static hits clip
-the drift and leave response to the contact solver. The analytic centered-sphere
-path keeps its original static handoff.
+For isolated swept impacts covered by the model, the change in total lab
+energy equals external work minus damping and speed-cap losses. Direct state
+edits, impulses between steps, angular work, and energy transfers from
+persistent or classical constraints are outside this balance.
 
-Convex and triangle manifolds can use contracted support geometry. The
-persistent constraint solver still writes through the legacy velocity view.
-Convex manifold recycling is bypassed while contraction is active, and warm
-starting checks the contact normal and anchor. Isolated swept hits have a
-world-space impact point and a null contact ID. The serial drift has a
-per-substep event limit. Coupled multi-contact response, full sensor and static
-coverage, tighter broad-phase proxies, spin, friction, and replay remain open.
+#### Contracted contacts and sweeps
+
+The translational model uses an equal-lab-time geometry slice. Each linear
+sweep holds orientation and the contraction map fixed for its flight segment.
+Impulses can change contraction for the next segment. The broad phase bounds
+the actual rest-shape core vertices across all possible contraction axes and
+includes rounding and proxy margins. This keeps immediate world queries valid
+after velocity and mass-center edits.
+
+Initially separated, smooth dynamic convex pairs use contracted CCD and the
+isolated momentum response described above. Runtime compound shapes participate
+through their attached convex shapes. When three or more dynamic bodies meet at
+the same time in an elastic group, the solver first stops closure along the
+group's active normals. It scales the resulting impulses to restore incoming
+lab energy, checking that the outgoing bodies separate along those normals.
+The impulses conserve total spatial momentum before speed caps. The drift uses
+individual collision responses for other swept ties and bounds the number of
+events per substep.
+
+Continuous collision accepts small approaching sphere overlaps from roundoff
+and overlaps caused by a force or damping kick expanding previously separated
+spheres. The sleeping-target wake sweep uses incoming velocities at the start
+of the step. Keep both bodies awake for impacts driven by acceleration within
+that step.
+
+Smooth static convex surfaces, meshes, height fields, baked static compounds,
+and translating kinematic convex targets support swept normal reflection.
+Restitution scales the outgoing normal momentum in the wall's normal rest
+frame. With energy accounting enabled, the body stores the wall-frame energy
+released by inelastic reflection as heat. Prescribed kinematic motion can
+also do work on the body. Unsupported static CCD contacts clip the current
+drift and hand the response to persistent contact processing. Swept hits
+report the world-space impact point, struck surface material, and a null
+contact ID.
+
+Frictionless persistent contacts apply unilateral momentum impulses along
+lab-space normals. The translational solver handles unlocked, joint-free
+dynamic bodies and prescribed or static supports. Position correction
+recovers from overlap independently of momentum. Hull pairs can use
+multipoint clipping on the affine geometry, and support-based contacts
+provide a single point when clipping is unavailable. Contraction invalidates
+rigid-pose recycling. Warm starting reuses contact features when their
+normals and anchors still agree. Persistent restitution uses lab normal
+speed targets at fixed rest mass. The heat model applies to the supported
+swept responses. The model omits contact torque and spin. Contacts with
+friction, conveyor velocities, locked axes, or joints use the classical
+constraint path.
+
+Sensor overlaps use contracted visitor geometry. Swept tests cover relative
+translation for convex sensors and linear passage through static mesh and
+height-field sensors. The relative sweep uses the step's endpoint translation
+and the starting pose and contraction. It approximates curved or
+bounce-and-return trajectories. Swept detections participate in the normal
+begin and end event lifecycle. Character mover sweeps and collision planes
+use contracted convex targets.
 
 ## Rigid Bodies
 Rigid bodies, or just *bodies*, have position and velocity. You can apply forces, torques,

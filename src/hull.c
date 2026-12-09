@@ -7,6 +7,7 @@
 
 #include "algorithm.h"
 #include "math_internal.h"
+#include "relativistic_geometry.h"
 #include "shape.h"
 #include "simd.h"
 
@@ -1998,6 +1999,57 @@ static void r3UpdateHullBounds( r3HullData* hull )
 	}
 
 	hull->aabb = bounds;
+}
+
+void r3MakeContractedHull( r3HullData* target, const r3HullData* source,
+						   const r3Contraction* contraction, r3Vec3 localCenter )
+{
+	memcpy( target, source, source->byteCount );
+	r3Vec3d center = r3ToVec3d( localCenter );
+	r3Vec3* points = r3GetHullPointsWrite( target );
+	int pointStride = r3GetHullSoaStride( target->vertexCount );
+	float* pointX = r3GetHullSoaVerticesWrite( target );
+	float* pointY = pointX + pointStride;
+	float* pointZ = pointY + pointStride;
+	for ( int i = 0; i < target->vertexCount; ++i )
+	{
+		r3Vec3d offset = r3Sub3d( r3ToVec3d( points[i] ), center );
+		points[i] = r3Vec3From3d( r3Add3d( center, r3ApplyContraction( *contraction, offset ) ) );
+	}
+	for ( int i = 0; i < pointStride; ++i )
+	{
+		r3Vec3 point = points[i < target->vertexCount ? i : 0];
+		pointX[i] = point.x;
+		pointY[i] = point.y;
+		pointZ[i] = point.z;
+	}
+
+	r3Contraction inverse = { contraction->axis, 1.0 / contraction->inverseGamma };
+	r3Plane* planes = r3GetHullPlanesWrite( target );
+	int normalStride = r3GetHullSoaStride( target->faceCount );
+	float* normalX = r3GetHullSoaNormalsWrite( target );
+	float* normalY = normalX + normalStride;
+	float* normalZ = normalY + normalStride;
+	for ( int i = 0; i < target->faceCount; ++i )
+	{
+		r3Vec3d restNormal = r3ToVec3d( planes[i].normal );
+		r3Vec3d normal = r3ApplyContraction( inverse, restNormal );
+		double length = r3Length3d( normal );
+		double offset = planes[i].offset + r3Dot3d( r3Sub3d( normal, restNormal ), center );
+		planes[i] = (r3Plane){ r3Vec3From3d( r3Scale3d( 1.0 / length, normal ) ),
+							   (float)( offset / length ) };
+	}
+	for ( int i = 0; i < normalStride; ++i )
+	{
+		r3Vec3 normal = i < target->faceCount ? planes[i].normal : r3Vec3_zero;
+		normalX[i] = normal.x;
+		normalY[i] = normal.y;
+		normalZ[i] = normal.z;
+	}
+
+	target->innerRadius = (float)( contraction->inverseGamma * source->innerRadius );
+	r3UpdateHullEdgeCosines( target );
+	r3UpdateHullBounds( target );
 }
 
 // M. Kallay - "Computing the Moment of Inertia of a Solid Defined by a Triangle Mesh"

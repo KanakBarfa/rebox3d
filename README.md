@@ -2,7 +2,7 @@
 
 ReBox3d is a 3D physics engine for games, forked from [Box3D](https://github.com/erincatto/box3d).
 
-The engine starts from the classical Box3D baseline and adds opt-in special-relativistic mechanics incrementally. Stage 4 adds inelastic impacts and heat accounting for smooth spheres. See the [roadmap](roadmap.md) for the current scope.
+The engine starts from the classical Box3D baseline and adds opt-in special-relativistic mechanics incrementally. Stage 5 adds contracted collision geometry and frictionless relativistic contacts. See the [roadmap](roadmap.md) for the current scope.
 
 ## Features
 
@@ -38,8 +38,11 @@ Special relativity is opt-in and under active development.
 - Swept elastic and inelastic impacts between isolated smooth convex bodies
 - Invariant mass from stored heat and a per-step energy budget
 - Contracted ray casts, shape casts, and overlap queries for moving convex shapes and runtime compounds
+- Frictionless persistent normal contacts with multipoint hull manifolds and warm starting
+- Connected elastic swept impacts and reflection from smooth static and kinematic surfaces
+- Contracted sensor overlaps and sweeps, including relative motion, and character mover queries
 
-Convex sensors, character mover queries, and contracted contact geometry are available. Persistent contact constraints and joints still use the classical velocity solver.
+Stage 6 covers spin-aware contacts, friction, and joints.
 
 ### System
 

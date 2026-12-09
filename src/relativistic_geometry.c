@@ -4,8 +4,11 @@
 #include "relativistic_geometry.h"
 
 #include "aabb.h"
+#include "arena_allocator.h"
 #include "body.h"
 #include "distance.h"
+#include "hull.h"
+#include "manifold.h"
 #include "physics_world.h"
 #include "shape.h"
 
@@ -420,57 +423,187 @@ bool r3OverlapLabConvexPair( const r3LabConvex* a, const r3LabConvex* b, r3Vec3d
 	return r3DistanceLabPair( &pair, 1.0e-6 * R3_OVERLAP_SLOP ).distance < R3_OVERLAP_SLOP;
 }
 
-typedef struct r3SurfaceOverlap
+typedef struct r3SurfaceSweep
 {
 	r3LabConvex convex;
 	r3Vec3d center;
-	bool hit;
-} r3SurfaceOverlap;
+	r3Vec3d translation;
+	r3Vec3d centroidOffset;
+	r3LabSurfaceCast hit;
+	double horizon;
+	bool sensor;
+} r3SurfaceSweep;
 
-static bool r3OverlapLabTriangle( r3Vec3 a, r3Vec3 b, r3Vec3 c, int triangleIndex, void* data )
+static r3SurfaceSweep r3ReframeSurfaceSweep( const r3SurfaceSweep* sweep, r3Transform transform )
 {
-	R3_UNUSED( triangleIndex );
-	r3SurfaceOverlap* query = data;
+	r3Matrix3 inverse = r3Transpose( r3MakeMatrixFromQuat( transform.q ) );
+	r3SurfaceSweep local = *sweep;
+	local.center = r3MulMatrix3d( inverse, r3Sub3d( sweep->center, r3ToVec3d( transform.p ) ) );
+	local.translation = r3MulMatrix3d( inverse, sweep->translation );
+	local.centroidOffset = r3MulMatrix3d( inverse, sweep->centroidOffset );
+	local.convex.rotation = r3MulMM( inverse, sweep->convex.rotation );
+	r3Vec3d axis = r3MulMatrix3d( inverse, sweep->convex.contraction.axis );
+	double length = r3Length3d( axis );
+	if ( length > 0.0 )
+	{
+		local.convex.contraction.axis = r3Scale3d( 1.0 / length, axis );
+	}
+	local.hit = (r3LabSurfaceCast){ .triangleIndex = R3_NULL_INDEX, .childIndex = R3_NULL_INDEX };
+	return local;
+}
+
+static void r3SweepLabSurfaceLocal( r3SurfaceSweep* sweep, const r3Shape* surface );
+
+static void r3TestSurfaceConvex( r3SurfaceSweep* sweep, const r3LabConvex* target,
+								 int triangleIndex )
+{
+	r3LabConvexCast cast;
+	if ( sweep->sensor && r3OverlapLabConvexPair( target, &sweep->convex, sweep->center ) )
+	{
+		cast = (r3LabConvexCast){ .hit = true };
+	}
+	else
+	{
+		cast = r3SweepLabConvexPair( target, &sweep->convex, sweep->center, sweep->translation,
+									 sweep->horizon );
+	}
+	if ( cast.hit && ( sweep->sensor || cast.time > 0.0 ) &&
+		 ( !sweep->hit.cast.hit || cast.time < sweep->horizon ) )
+	{
+		sweep->hit = (r3LabSurfaceCast){ cast, triangleIndex, R3_NULL_INDEX };
+		sweep->horizon = cast.time;
+	}
+}
+
+static bool r3SweepLabTriangle( r3Vec3 a, r3Vec3 b, r3Vec3 c, int triangleIndex, void* data )
+{
+	r3SurfaceSweep* sweep = data;
+	if ( !sweep->sensor )
+	{
+		r3Vec3d normal = r3ToVec3d( r3Cross( r3Sub( b, a ), r3Sub( c, a ) ) );
+		r3Vec3d centroid = r3Add3d( sweep->center, sweep->centroidOffset );
+		if ( r3Dot3d( normal, r3Sub3d( centroid, r3ToVec3d( a ) ) ) < 0.0 ||
+			 r3Dot3d( normal, sweep->translation ) >= 0.0 )
+		{
+			return true;
+		}
+	}
+
 	r3Vec3 points[] = { a, b, c };
 	r3LabConvex triangle = { .proxy = { points, 3, 0.0f },
 							 .contraction = { .inverseGamma = 1.0 },
 							 .rotation = r3Mat3_identity };
-	query->hit = r3OverlapLabConvexPair( &triangle, &query->convex, query->center );
-	return !query->hit;
+	r3TestSurfaceConvex( sweep, &triangle, triangleIndex );
+	return !sweep->hit.cast.hit || sweep->horizon > 0.0;
+}
+
+static bool r3SweepLabCompoundChild( const r3CompoundData* compound, int index, void* data )
+{
+	r3SurfaceSweep* sweep = data;
+	r3ChildShape child = r3GetCompoundChild( compound, index );
+	r3Shape shape = { .type = child.type };
+	switch ( child.type )
+	{
+		case r3_sphereShape:
+			shape.sphere = child.sphere;
+			break;
+		case r3_capsuleShape:
+			shape.capsule = child.capsule;
+			break;
+		case r3_hullShape:
+			shape.hull = child.hull;
+			break;
+		case r3_meshShape:
+			shape.mesh = child.mesh;
+			break;
+		default:
+			R3_ASSERT( false );
+			return true;
+	}
+
+	r3SurfaceSweep local = r3ReframeSurfaceSweep( sweep, child.transform );
+	r3SweepLabSurfaceLocal( &local, &shape );
+	if ( local.hit.cast.hit && ( !sweep->hit.cast.hit || local.hit.cast.time < sweep->horizon ) )
+	{
+		r3Matrix3 rotation = r3MakeMatrixFromQuat( child.transform.q );
+		local.hit.cast.normal = r3MulMatrix3d( rotation, local.hit.cast.normal );
+		local.hit.cast.point = r3Add3d( r3ToVec3d( child.transform.p ),
+										r3MulMatrix3d( rotation, local.hit.cast.point ) );
+		local.hit.childIndex = index;
+		sweep->hit = local.hit;
+		sweep->horizon = local.hit.cast.time;
+	}
+	return !sweep->hit.cast.hit || sweep->horizon > 0.0;
+}
+
+static void r3SweepLabSurfaceLocal( r3SurfaceSweep* sweep, const r3Shape* surface )
+{
+	if ( r3IsConvex( surface->type ) )
+	{
+		r3LabConvex target = { .proxy = r3MakeShapeProxy( surface ),
+							   .contraction = { .inverseGamma = 1.0 },
+							   .rotation = r3Mat3_identity };
+		r3TestSurfaceConvex( sweep, &target, R3_NULL_INDEX );
+		return;
+	}
+
+	r3Vec3d start = sweep->center;
+	r3Vec3d end = r3Add3d( start, r3Scale3d( sweep->horizon, sweep->translation ) );
+	r3Pos p1 = { start.x, start.y, start.z };
+	r3Pos p2 = { end.x, end.y, end.z };
+	r3AABB bounds = r3AABB_Union( r3ComputeLabConvexAABB( &sweep->convex, p1 ),
+								  r3ComputeLabConvexAABB( &sweep->convex, p2 ) );
+	bounds = r3AABB_Inflate( bounds, R3_OVERLAP_SLOP );
+	switch ( surface->type )
+	{
+		case r3_meshShape:
+			r3QueryMesh( &surface->mesh, bounds, r3SweepLabTriangle, sweep );
+			break;
+		case r3_heightShape:
+			r3QueryHeightField( surface->heightField, bounds, r3SweepLabTriangle, sweep );
+			break;
+		case r3_compoundShape:
+			r3QueryCompound( surface->compound, bounds, r3SweepLabCompoundChild, sweep );
+			break;
+		default:
+			R3_ASSERT( false );
+			break;
+	}
+}
+
+r3LabSurfaceCast r3SweepLabSurface( const r3Shape* surface, r3Quat rotation,
+									const r3LabConvex* convex, r3Vec3d start, r3Vec3d translation,
+									r3Vec3 localCentroid, double horizon, bool sensor )
+{
+	r3Vec3d centroid =
+		r3RestToLabOffset( convex, r3Sub3d( r3ToVec3d( localCentroid ), convex->localCenter ) );
+	r3SurfaceSweep sweep = { .convex = *convex,
+							 .center = start,
+							 .translation = translation,
+							 .centroidOffset = centroid,
+							 .horizon = horizon,
+							 .sensor = sensor };
+	r3SurfaceSweep local = r3ReframeSurfaceSweep( &sweep, (r3Transform){ r3Vec3_zero, rotation } );
+	r3SweepLabSurfaceLocal( &local, surface );
+	r3Matrix3 matrix = r3MakeMatrixFromQuat( rotation );
+	local.hit.cast.normal = r3MulMatrix3d( matrix, local.hit.cast.normal );
+	local.hit.cast.point = r3MulMatrix3d( matrix, local.hit.cast.point );
+	return local.hit;
 }
 
 bool r3OverlapLabConvexWithSurface( const r3Shape* surface, r3WorldTransform transform,
 									const r3LabConvex* convex, r3Pos center )
 {
-	r3Matrix3 inverse = r3Transpose( r3MakeMatrixFromQuat( transform.q ) );
-	r3Vec3d relative = { (double)center.x - transform.p.x, (double)center.y - transform.p.y,
-						 (double)center.z - transform.p.z };
-	r3SurfaceOverlap query = { .convex = *convex, .center = r3MulMatrix3d( inverse, relative ) };
-	query.convex.rotation = r3MulMM( inverse, convex->rotation );
-	r3Vec3d axis = r3MulMatrix3d( inverse, convex->contraction.axis );
-	double length = r3Length3d( axis );
-	if ( length > 0.0 )
-	{
-		query.convex.contraction.axis = r3Scale3d( 1.0 / length, axis );
-	}
-	r3Pos localCenter = { query.center.x, query.center.y, query.center.z };
-	r3AABB bounds =
-		r3AABB_Inflate( r3ComputeLabConvexAABB( &query.convex, localCenter ), R3_OVERLAP_SLOP );
-	if ( surface->type == r3_meshShape )
-	{
-		r3QueryMesh( &surface->mesh, bounds, r3OverlapLabTriangle, &query );
-	}
-	else
-	{
-		R3_ASSERT( surface->type == r3_heightShape );
-		r3QueryHeightField( surface->heightField, bounds, r3OverlapLabTriangle, &query );
-	}
-	return query.hit;
+	r3Vec3d start = { (double)center.x - transform.p.x, (double)center.y - transform.p.y,
+					  (double)center.z - transform.p.z };
+	return r3SweepLabSurface( surface, transform.q, convex, start, (r3Vec3d){ 0 }, r3Vec3_zero, 0.0,
+							  true )
+		.cast.hit;
 }
 
 bool r3ComputeContractedManifold( r3LocalManifold* manifold, r3World* world, const r3Shape* shapeA,
 								  r3WorldTransform poseA, const r3Shape* shapeB,
-								  r3WorldTransform poseB )
+								  r3WorldTransform poseB, r3Arena* arena )
 {
 	if ( world->relativityMode != r3_relativitySpecial || !world->contractShapes )
 	{
@@ -485,6 +618,29 @@ bool r3ComputeContractedManifold( r3LocalManifold* manifold, r3World* world, con
 	if ( a.contraction.inverseGamma == 1.0 && b.contraction.inverseGamma == 1.0 )
 	{
 		return false;
+	}
+	if ( shapeA->type == r3_hullShape && shapeB->type == r3_hullShape &&
+		 a.contraction.inverseGamma >= 1.0e-3 && b.contraction.inverseGamma >= 1.0e-3 )
+	{
+		// Use the native edge and face clipping routine on the affine images.
+		// The support path below retains double precision for near-flat hulls.
+		const r3HullData* hulls[] = { shapeA->hull, shapeB->hull };
+		const r3LabConvex* shapes[] = { &a, &b };
+		for ( int i = 0; i < 2; ++i )
+		{
+			if ( shapes[i]->contraction.inverseGamma != 1.0 )
+			{
+				r3LabConvex local = r3LabConvexInShapeFrame( *shapes[i] );
+				r3HullData* copy = r3Bump( arena, hulls[i]->byteCount );
+				r3MakeContractedHull( copy, hulls[i], &local.contraction,
+									  r3Vec3From3d( local.localCenter ) );
+				hulls[i] = copy;
+			}
+		}
+		r3SATCache cache = { 0 };
+		r3CollideHullsAtWidth( manifold, R3_MAX_MANIFOLD_POINTS, hulls[0], hulls[1],
+							   r3InvMulWorldTransforms( poseA, poseB ), &cache, world->simdWidth );
+		return true;
 	}
 
 	r3Vec3d offsetA, offsetB;
@@ -845,31 +1001,40 @@ r3AABB r3ExpandShapeQueryBounds( const r3World* world, const r3Body* body, const
 		return rigidBounds;
 	}
 
+	// For a core point x relative to the center of mass, an arbitrary
+	// transverse projection has coordinate in [(x_i - |x|)/2, (x_i + |x|)/2].
+	// Finite contractions interpolate from the rigid point to that projection.
+	// Bound the actual core vertices instead of the corners of the rigid AABB.
+	// Rounding is added separately because contraction cannot grow its radius.
+	r3ShapeProxy proxy = r3MakeShapeProxy( shape );
+	r3Matrix3 rotation = r3MakeMatrixFromQuat( sim->transform.q );
+	r3Vec3d localCenter = r3ToVec3d( sim->localCenter );
+	r3Vec3d lo = { DBL_MAX, DBL_MAX, DBL_MAX };
+	r3Vec3d hi = { -DBL_MAX, -DBL_MAX, -DBL_MAX };
+	for ( int i = 0; i < proxy.count; ++i )
+	{
+		r3Vec3d offset =
+			r3MulMatrix3d( rotation, r3Sub3d( r3ToVec3d( proxy.points[i] ), localCenter ) );
+		double length = r3Length3d( offset );
+		lo.x = fmin( lo.x, 0.5 * ( offset.x - length ) );
+		lo.y = fmin( lo.y, 0.5 * ( offset.y - length ) );
+		lo.z = fmin( lo.z, 0.5 * ( offset.z - length ) );
+		hi.x = fmax( hi.x, 0.5 * ( offset.x + length ) );
+		hi.y = fmax( hi.y, 0.5 * ( offset.y + length ) );
+		hi.z = fmax( hi.z, 0.5 * ( offset.z + length ) );
+	}
+
 	r3Pos center = sim->center;
-	r3Vec3d extent = {
-		fmax( center.x - (double)rigidBounds.lowerBound.x,
-			  (double)rigidBounds.upperBound.x - center.x ),
-		fmax( center.y - (double)rigidBounds.lowerBound.y,
-			  (double)rigidBounds.upperBound.y - center.y ),
-		fmax( center.z - (double)rigidBounds.lowerBound.z,
-			  (double)rigidBounds.upperBound.z - center.z ),
+	double radius = proxy.radius + R3_SPECULATIVE_DISTANCE;
+	r3AABB contracted = {
+		{ r3RoundQueryBound( center.x + ( lo.x - radius ), false ),
+		  r3RoundQueryBound( center.y + ( lo.y - radius ), false ),
+		  r3RoundQueryBound( center.z + ( lo.z - radius ), false ) },
+		{ r3RoundQueryBound( center.x + ( hi.x + radius ), true ),
+		  r3RoundQueryBound( center.y + ( hi.y + radius ), true ),
+		  r3RoundQueryBound( center.z + ( hi.z + radius ), true ) },
 	};
-	double radius = r3Length3d( extent );
-	// For an offset x and any unit axis n, the component of x - n(n·x)
-	// is in [(x_i - |x|)/2, (x_i + |x|)/2]. Finite contractions lie
-	// between x and that projection. This envelope survives velocity edits.
-	return (r3AABB){
-		{ r3RoundQueryBound( 0.5 * ( rigidBounds.lowerBound.x + (double)center.x - radius ),
-							 false ),
-		  r3RoundQueryBound( 0.5 * ( rigidBounds.lowerBound.y + (double)center.y - radius ),
-							 false ),
-		  r3RoundQueryBound( 0.5 * ( rigidBounds.lowerBound.z + (double)center.z - radius ),
-							 false ) },
-		{ r3RoundQueryBound( 0.5 * ( rigidBounds.upperBound.x + (double)center.x + radius ), true ),
-		  r3RoundQueryBound( 0.5 * ( rigidBounds.upperBound.y + (double)center.y + radius ), true ),
-		  r3RoundQueryBound( 0.5 * ( rigidBounds.upperBound.z + (double)center.z + radius ),
-							 true ) },
-	};
+	return r3AABB_Union( rigidBounds, contracted );
 }
 
 void r3RefreshBodyQueryBounds( r3World* world, const r3Body* body, const r3BodySim* sim )

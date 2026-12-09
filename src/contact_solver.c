@@ -76,6 +76,12 @@ void r3PrepareContacts_Mesh( r3SolverBlock block, r3StepContext* context )
 			int contactId = specs[localIndex].contactId;
 			r3Contact* contact = r3Array_Get( world->contacts, contactId );
 			R3_ASSERT( contact->contactId == contactId );
+			if ( ( contact->flags & r3_simRelativisticNormal ) != 0 )
+			{
+				*contactConstraint = (r3ContactConstraint){
+					.contact = contact, .indexA = R3_NULL_INDEX, .indexB = R3_NULL_INDEX };
+				continue;
+			}
 
 			int indexA = r3DecodeAwakeIndex( contact->encodedBodySimA );
 			int indexB = r3DecodeAwakeIndex( contact->encodedBodySimB );
@@ -858,6 +864,10 @@ void r3StoreImpulses_Mesh( r3SolverBlock block, r3StepContext* context, int work
 			// Having this contact pointer simplifies impulse storage
 			r3Contact* contact = contactConstraint->contact;
 			R3_ASSERT( contact != NULL );
+			if ( ( contact->flags & r3_simRelativisticNormal ) != 0 )
+			{
+				continue;
+			}
 
 			// Catches the wrong-(base, spans) pairing: the contact pointer stashed by
 			// r3PrepareContacts_Mesh at this flat slot must reference the same contact

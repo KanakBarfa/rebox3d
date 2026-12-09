@@ -8,6 +8,7 @@
 
 typedef struct r3Shape r3Shape;
 typedef struct r3World r3World;
+typedef struct r3SensorPose r3SensorPose;
 
 // Used to track shapes that hit sensors using time of impact
 typedef struct r3SensorHit
@@ -38,4 +39,6 @@ typedef struct r3SensorTaskContext
 } r3SensorTaskContext;
 
 void r3OverlapSensors( r3World* world );
+r3SensorPose* r3CaptureSensorPoses( r3World* world );
+void r3SweepMovingSensors( r3World* world, const r3SensorPose* poses );
 void r3DestroySensor( r3World* world, r3Shape* sensorShape );

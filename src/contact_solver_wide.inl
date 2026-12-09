@@ -585,6 +585,10 @@ R3_FORCE_INLINE bool r3PrepareConstraintW( r3ContactConstraintWide* c, r3Contact
 	for ( int lane = 0; lane < R3_SIMD_WIDTH; ++lane )
 	{
 		r3Contact* contact = contacts[lane];
+		if ( contact != NULL && ( contact->flags & r3_simRelativisticNormal ) != 0 )
+		{
+			contact = NULL;
+		}
 		c->contacts[lane] = contact;
 
 		if ( contact != NULL )
@@ -621,7 +625,7 @@ R3_FORCE_INLINE bool r3PrepareConstraintW( r3ContactConstraintWide* c, r3Contact
 		}
 	}
 
-	R3_VALIDATE( maxManifoldCount == manifoldCount );
+	R3_VALIDATE( maxManifoldCount <= manifoldCount );
 	R3_UNUSED( maxManifoldCount );
 	c->manifoldCount = manifoldCount;
 

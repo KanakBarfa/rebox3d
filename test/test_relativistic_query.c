@@ -338,7 +338,7 @@ static int ContractedSensorEventTest( void )
 	return 0;
 }
 
-static int ContractedSensorSweepCase( bool useMesh )
+static int ContractedSensorSweepCase( int sensorType )
 {
 	r3WorldId world = CreateQueryWorld();
 	r3BodyDef bodyDef = r3DefaultBodyDef();
@@ -348,8 +348,9 @@ static int ContractedSensorSweepCase( bool useMesh )
 	shapeDef.enableSensorEvents = true;
 	r3Sphere sphere = { .radius = 0.15f };
 	r3MeshData* mesh = NULL;
+	r3HeightFieldData* field = NULL;
 	r3ShapeId sensor;
-	if ( useMesh )
+	if ( sensorType == 1 )
 	{
 		r3Vec3 vertices[] = { { 0, -3, -3 }, { 0, 3, -3 }, { 0, -3, 3 }, { 0, 3, 3 } };
 		int32_t indices[] = { 0, 1, 2, 3, 2, 1 };
@@ -364,6 +365,22 @@ static int ContractedSensorSweepCase( bool useMesh )
 		ENSURE( mesh != NULL );
 		sensor = r3CreateMeshShape( sensorBody, &shapeDef, mesh, r3Vec3_one );
 	}
+	else if ( sensorType == 2 )
+	{
+		float heights[25] = { 0 };
+		uint8_t materials[16] = { 0 };
+		r3HeightFieldDef fieldDef = {
+			.heights = heights,
+			.materialIndices = materials,
+			.scale = r3Vec3_one,
+			.countX = 5,
+			.countZ = 5,
+			.globalMaximumHeight = 1.0f,
+		};
+		field = r3CreateHeightField( &fieldDef );
+		ENSURE( field != NULL );
+		sensor = r3CreateHeightFieldShape( sensorBody, &shapeDef, field );
+	}
 	else
 	{
 		sensor = r3CreateSphereShape( sensorBody, &shapeDef, &sphere );
@@ -372,12 +389,18 @@ static int ContractedSensorSweepCase( bool useMesh )
 	bodyDef.type = r3_dynamicBody;
 	bodyDef.position.x = -4.0;
 	bodyDef.linearVelocity.x = 80.0f;
+	if ( field != NULL )
+	{
+		bodyDef.position = (r3Pos){ 1.5, -4.0, 1.5 };
+		bodyDef.linearVelocity = (r3Vec3){ 0.0f, 80.0f, 0.0f };
+	}
 	r3BodyId visitorBody = r3CreateBody( world, &bodyDef );
 	shapeDef.isSensor = false;
 	r3Capsule capsule = { { 0, -0.5f, 0 }, { 0, 0.5f, 0 }, 0.5f };
 	r3ShapeId visitor = r3CreateCapsuleShape( visitorBody, &shapeDef, &capsule );
 	r3World_Step( world, 0.1f, 1 );
-	ENSURE_SMALL( r3Body_GetPosition( visitorBody ).x - 4.0, 2e-5 );
+	r3Pos end = r3Body_GetPosition( visitorBody );
+	ENSURE_SMALL( ( field != NULL ? end.y : end.x ) - 4.0, 2e-5 );
 	r3SensorEvents events = r3World_GetSensorEvents( world );
 	ENSURE( events.beginCount == 1 );
 	ENSURE( R3_ID_EQUALS( events.beginEvents[0].sensorShapeId, sensor ) );
@@ -389,21 +412,83 @@ static int ContractedSensorSweepCase( bool useMesh )
 	{
 		r3DestroyMesh( mesh );
 	}
+	if ( field != NULL )
+	{
+		r3DestroyHeightField( field );
+	}
 	return 0;
 }
 
 static int ContractedSensorSweepTest( void )
 {
-	ENSURE( ContractedSensorSweepCase( false ) == 0 );
-	ENSURE( ContractedSensorSweepCase( true ) == 0 );
+	for ( int sensorType = 0; sensorType < 3; ++sensorType )
+	{
+		ENSURE( ContractedSensorSweepCase( sensorType ) == 0 );
+	}
+	return 0;
+}
+
+static int MovingSensorRelativeSweepTest( void )
+{
+	r3WorldId world = CreateQueryWorld();
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	bodyDef.type = r3_kinematicBody;
+	bodyDef.position.x = -4.0;
+	bodyDef.linearVelocity.x = 40.0f;
+	r3BodyId sensorBody = r3CreateBody( world, &bodyDef );
+	bodyDef.position.x = 4.0;
+	bodyDef.linearVelocity.x = -40.0f;
+	r3BodyId visitorBody = r3CreateBody( world, &bodyDef );
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	shapeDef.enableSensorEvents = true;
+	shapeDef.isSensor = true;
+	r3Sphere sphere = { .radius = 0.25f };
+	r3ShapeId sensor = r3CreateSphereShape( sensorBody, &shapeDef, &sphere );
+	shapeDef.isSensor = false;
+	r3ShapeId visitor = r3CreateSphereShape( visitorBody, &shapeDef, &sphere );
+
+	r3World_Step( world, 0.2f, 1 );
+	ENSURE( r3Body_GetPosition( sensorBody ).x > 3.0f &&
+			r3Body_GetPosition( visitorBody ).x < -3.0f );
+	r3SensorEvents events = r3World_GetSensorEvents( world );
+	ENSURE( events.beginCount == 1 && events.endCount == 0 );
+	ENSURE( R3_ID_EQUALS( events.beginEvents[0].sensorShapeId, sensor ) );
+	ENSURE( R3_ID_EQUALS( events.beginEvents[0].visitorShapeId, visitor ) );
+	r3World_Step( world, 0.1f, 1 );
+	ENSURE( r3World_GetSensorEvents( world ).endCount == 1 );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int TightContractionBoundsTest( void )
+{
+	r3WorldId world = CreateQueryWorld();
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	bodyDef.type = r3_dynamicBody;
+	r3BodyId body = r3CreateBody( world, &bodyDef );
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	r3Capsule capsule = {
+		.center1 = { 0.0f, -2.0f, 0.0f }, .center2 = { 0.0f, 2.0f, 0.0f }, .radius = 0.5f };
+	r3ShapeId shape = r3CreateCapsuleShape( body, &shapeDef, &capsule );
+	r3AABB bounds = r3World_GetBounds( world );
+	// The projected capsule endpoints reach at most one unit across x.
+	// The remaining extent is the radius and the broad-phase padding.
+	ENSURE( bounds.upperBound.x < 1.8f && bounds.lowerBound.x > -1.8f );
+	r3Body_SetLinearVelocity( body, (r3Vec3){ -70.0f, 70.0f, 0.0f } );
+	r3RayResult hit = r3World_CastRayClosest(
+		world, (r3Pos){ 0.99, 1.24, 2.0 }, (r3Vec3){ 0.0f, 0.0f, -4.0f }, r3DefaultQueryFilter() );
+	ENSURE( hit.hit && R3_ID_EQUALS( hit.shapeId, shape ) );
+	r3DestroyWorld( world );
 	return 0;
 }
 
 int RelativisticQueryTest( void )
 {
 	RUN_SUBTEST( ContractedSphereQueryTest );
+	RUN_SUBTEST( TightContractionBoundsTest );
 	RUN_SUBTEST( ContractedSensorEventTest );
 	RUN_SUBTEST( ContractedSensorSweepTest );
+	RUN_SUBTEST( MovingSensorRelativeSweepTest );
 	RUN_SUBTEST( ContractedHullQueryTest );
 	RUN_SUBTEST( ContractedCapsuleAndCompoundQueryTest );
 	RUN_SUBTEST( GammaCeilingShapeCastTest );

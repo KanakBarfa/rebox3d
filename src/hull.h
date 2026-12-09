@@ -18,6 +18,11 @@ static inline int r3GetHullSoaStride( int count )
 uint64_t r3HashHullData( const r3HullData* hull );
 bool r3CompareHullData( const r3HullData* hull1, const r3HullData* hull2 );
 
+struct r3Contraction;
+// Build transient SAT geometry without changing the rest hull or its topology.
+void r3MakeContractedHull( r3HullData* target, const r3HullData* source,
+						   const struct r3Contraction* contraction, r3Vec3 localCenter );
+
 // Map keyed by hull content. The world hull database uses the value as a reference count,
 // while compound baking stores uses the value as a byte offset. Implementation is in hull.c.
 #define NAME r3HullMap

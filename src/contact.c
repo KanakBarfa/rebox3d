@@ -496,7 +496,8 @@ static bool r3ComputeConvexManifold( r3World* world, int workerIndex, r3Contact*
 
 	r3Transform transformBtoA = r3InvMulWorldTransforms( xfA, xfB );
 
-	bool contracted = r3ComputeContractedManifold( &geomManifold, world, shapeA, xfA, shapeB, xfB );
+	bool contracted =
+		r3ComputeContractedManifold( &geomManifold, world, shapeA, xfA, shapeB, xfB, &arena );
 	if ( contracted )
 	{
 		// A relative rigid pose cannot establish cache validity for a moving
@@ -589,7 +590,8 @@ static bool r3ComputeConvexManifold( r3World* world, int workerIndex, r3Contact*
 		target->anchorA = r3MulMV( matrixA, source->point );
 		target->anchorB = r3Add( target->anchorA, r3SubPos( xfA.p, xfB.p ) );
 		target->separation = source->separation;
-		target->featureId = contracted ? UINT32_MAX - 1 : r3MakeFeatureId( source->pair );
+		target->featureId =
+			r3MakeFeatureId( source->pair ) | ( contracted ? UINT32_C( 0x80000000 ) : 0 );
 		target->triangleIndex = R3_NULL_INDEX;
 		target->normalVelocity = 0.0f;
 	}

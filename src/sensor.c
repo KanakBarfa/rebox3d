@@ -164,7 +164,7 @@ static bool r3SensorQueryCallback( int proxyId, uint64_t userData, void* context
 		overlap = r3OverlapLabConvexPair( &queryContext->labSensor, &visitor, offset );
 	}
 	else if ( world->relativityMode == r3_relativitySpecial && world->contractShapes &&
-			  ( sensorShape->type == r3_meshShape || sensorShape->type == r3_heightShape ) )
+			  !r3IsConvex( sensorShape->type ) )
 	{
 		r3Body* visitorBody = world->bodies.data + otherShape->bodyId;
 		const r3BodySim* visitorSim = r3GetBodySim( world, visitorBody );
@@ -203,6 +203,176 @@ static bool r3SensorQueryCallback( int proxyId, uint64_t userData, void* context
 	shapeRef->generation = otherShape->generation;
 
 	return true;
+}
+
+struct r3SensorPose
+{
+	r3Pos center;
+	r3Quat rotation;
+	r3Contraction contraction;
+};
+
+r3SensorPose* r3CaptureSensorPoses( r3World* world )
+{
+	if ( world->relativityMode != r3_relativitySpecial || !world->enableContinuous ||
+		 world->sensors.count == 0 )
+	{
+		return NULL;
+	}
+
+	r3SensorPose* poses = r3StackAlloc( &world->stack, world->bodies.count * sizeof( r3SensorPose ),
+										"sensor sweep poses" );
+	for ( int i = 0; i < world->bodies.count; ++i )
+	{
+		r3Body* body = world->bodies.data + i;
+		if ( body->id != R3_NULL_INDEX && body->setIndex != r3_disabledSet )
+		{
+			const r3BodySim* sim = r3GetBodySim( world, body );
+			poses[i] = (r3SensorPose){ sim->center, sim->transform.q,
+									   r3GetBodyContraction( world, body, sim ) };
+		}
+	}
+	return poses;
+}
+
+static r3Vec3d r3SensorPositionDelta( r3Pos a, r3Pos b )
+{
+	return (r3Vec3d){ (double)b.x - a.x, (double)b.y - a.y, (double)b.z - a.z };
+}
+
+static r3LabConvex r3MakeSensorSweepConvex( const r3Shape* shape, const r3BodySim* sim,
+											const r3SensorPose* pose )
+{
+	return (r3LabConvex){ r3MakeShapeProxy( shape ), pose->contraction,
+						  r3MakeMatrixFromQuat( pose->rotation ), r3ToVec3d( sim->localCenter ) };
+}
+
+static r3AABB r3SensorSweepBounds( const r3LabConvex* convex, r3Pos start, r3Pos end )
+{
+	r3AABB swept = r3AABB_Union( r3ComputeLabConvexAABB( convex, start ),
+								 r3ComputeLabConvexAABB( convex, end ) );
+	return r3AABB_Inflate( swept, R3_OVERLAP_SLOP );
+}
+
+typedef struct r3MovingSensorQuery
+{
+	r3World* world;
+	r3Sensor* sensor;
+	const r3Shape* sensorShape;
+	const r3SensorPose* poses;
+	r3LabConvex convex;
+	r3Vec3d translation;
+} r3MovingSensorQuery;
+
+static bool r3SweepSensorVisitor( int proxyId, uint64_t shapeId, void* data )
+{
+	R3_UNUSED( proxyId );
+	r3MovingSensorQuery* query = data;
+	r3World* world = query->world;
+	const r3Shape* visitorShape = world->shapes.data + shapeId;
+	const r3Shape* sensorShape = query->sensorShape;
+	if ( visitorShape->bodyId == sensorShape->bodyId ||
+		 !r3ShouldShapesCollide( sensorShape->filter, visitorShape->filter ) )
+	{
+		return true;
+	}
+
+	r3Body* visitorBody = world->bodies.data + visitorShape->bodyId;
+	const r3BodySim* sim = r3GetBodySim( world, visitorBody );
+	const r3SensorPose* visitorPose = query->poses + visitorShape->bodyId;
+	const r3SensorPose* sensorPose = query->poses + sensorShape->bodyId;
+	r3Vec3d offset = r3SensorPositionDelta( sensorPose->center, visitorPose->center );
+	r3Vec3d translation =
+		r3Sub3d( r3SensorPositionDelta( visitorPose->center, sim->center ), query->translation );
+	if ( r3Dot3d( translation, translation ) == 0.0 )
+	{
+		return true;
+	}
+	r3LabConvex visitor = r3MakeSensorSweepConvex( visitorShape, sim, visitorPose );
+	r3LabConvexCast sweep;
+	if ( r3IsConvex( sensorShape->type ) )
+	{
+		sweep = r3SweepLabConvexPair( &query->convex, &visitor, offset, translation, 1.0 );
+	}
+	else
+	{
+		sweep = r3SweepLabSurface( sensorShape, sensorPose->rotation, &visitor, offset, translation,
+								   visitorShape->localCentroid, 1.0, true )
+					.cast;
+	}
+	if ( !sweep.hit || sweep.time == 0.0 )
+	{
+		return true;
+	}
+
+	if ( world->customFilterFcn != NULL &&
+		 ( ( visitorShape->flags | sensorShape->flags ) & r3_enableCustomFiltering ) != 0 )
+	{
+		r3ShapeId sensorId = { sensorShape->id + 1, world->worldId, sensorShape->generation };
+		r3ShapeId visitorId = { visitorShape->id + 1, world->worldId, visitorShape->generation };
+		if ( !world->customFilterFcn( sensorId, visitorId, world->customFilterContext ) )
+		{
+			return true;
+		}
+	}
+
+	r3Array_Push( query->sensor->hits,
+				  ( (r3Visitor){ visitorShape->id, visitorShape->generation } ) );
+	return true;
+}
+
+void r3SweepMovingSensors( r3World* world, const r3SensorPose* poses )
+{
+	// End-of-step proxies cannot find two bodies that cross and end far apart.
+	// Index the swept visitor bounds separately from the simulation trees.
+	r3DynamicTree visitors =
+		r3DynamicTree_Create( r3MaxInt( 16, r3GetIdCount( &world->shapeIdPool ) ) );
+	for ( int i = 0; i < world->shapes.count; ++i )
+	{
+		const r3Shape* shape = world->shapes.data + i;
+		if ( shape->id == R3_NULL_INDEX || shape->proxyKey == R3_NULL_INDEX ||
+			 ( shape->flags & r3_enableSensorEvents ) == 0 || !r3IsConvex( shape->type ) )
+		{
+			continue;
+		}
+
+		r3Body* body = world->bodies.data + shape->bodyId;
+		const r3BodySim* sim = r3GetBodySim( world, body );
+		const r3SensorPose* pose = poses + shape->bodyId;
+		r3LabConvex convex = r3MakeSensorSweepConvex( shape, sim, pose );
+		r3AABB bounds = r3SensorSweepBounds( &convex, pose->center, sim->center );
+		r3DynamicTree_CreateProxy( &visitors, bounds, shape->filter.categoryBits, (uint64_t)i );
+	}
+
+	for ( int i = 0; i < world->sensors.count; ++i )
+	{
+		r3Sensor* sensor = world->sensors.data + i;
+		const r3Shape* shape = world->shapes.data + sensor->shapeId;
+		if ( shape->proxyKey == R3_NULL_INDEX || ( shape->flags & r3_enableSensorEvents ) == 0 )
+		{
+			continue;
+		}
+
+		r3Body* body = world->bodies.data + shape->bodyId;
+		const r3BodySim* sim = r3GetBodySim( world, body );
+		const r3SensorPose* pose = poses + shape->bodyId;
+		r3MovingSensorQuery query = {
+			.world = world,
+			.sensor = sensor,
+			.sensorShape = shape,
+			.poses = poses,
+			.translation = r3SensorPositionDelta( pose->center, sim->center ),
+		};
+		r3AABB bounds = shape->aabb;
+		if ( r3IsConvex( shape->type ) )
+		{
+			query.convex = r3MakeSensorSweepConvex( shape, sim, pose );
+			bounds = r3SensorSweepBounds( &query.convex, pose->center, sim->center );
+		}
+		r3DynamicTree_Query( &visitors, bounds, shape->filter.maskBits, false, r3SweepSensorVisitor,
+							 &query );
+	}
+	r3DynamicTree_Destroy( &visitors );
 }
 
 static int r3CompareVisitors( const void* a, const void* b )

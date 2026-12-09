@@ -70,6 +70,7 @@ set(RBOX3D_SOURCE_FILES
 	recording.h
 	relativistic_geometry.c
 	relativistic_geometry.h
+	relativistic_normal.c
 	relativistic_sphere.c
 	relativistic_sphere.h
 	relativistic_solver.c

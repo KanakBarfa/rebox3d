@@ -208,6 +208,8 @@ typedef struct r3StepContext
 	r3BodySim* sims;
 
 	struct r3ImpactDrift* impactDrifts;
+	struct r3RelativisticNormalConstraint* relativisticNormals;
+	int relativisticNormalCount;
 	struct r3EnergyBudget* energyBudgets;
 
 	// array of all shape ids for shapes that have enlarged AABBs

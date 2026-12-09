@@ -688,7 +688,9 @@ static void r3CollideTask( int startIndex, int endIndex, int workerIndex, void* 
 
 		bool wasTouching = ( contact->flags & r3_simTouchingFlag );
 		bool useRelativisticImpact =
-			r3GetRelativisticImpactRestitution( world, shapeA, bodySimA, shapeB, bodySimB ) >= 0.0;
+			r3GetRelativisticImpactRestitution( world, shapeA, bodySimA, shapeB, bodySimB ) >=
+				0.0 &&
+			!r3SpherePairUsesPersistentContact( world, shapeA, bodySimA, shapeB, bodySimB );
 
 		r3WorldTransform transformA = bodySimA->transform;
 		r3WorldTransform transformB = bodySimB->transform;
@@ -1210,6 +1212,7 @@ void r3World_Step( r3WorldId worldId, float timeStep, int subStepCount )
 	}
 
 	// Integrate velocities, solve velocity constraints, and integrate positions.
+	r3SensorPose* sensorPoses = timeStep > 0.0f ? r3CaptureSensorPoses( world ) : NULL;
 	if ( timeStep > 0.0f )
 	{
 		uint64_t solveTicks = r3GetTicks();
@@ -1229,6 +1232,11 @@ void r3World_Step( r3WorldId worldId, float timeStep, int subStepCount )
 	// Update sensors
 	{
 		uint64_t sensorTicks = r3GetTicks();
+		if ( sensorPoses != NULL )
+		{
+			r3SweepMovingSensors( world, sensorPoses );
+			r3StackFree( &world->stack, sensorPoses );
+		}
 		r3OverlapSensors( world );
 		world->profile.sensors = r3GetMilliseconds( sensorTicks );
 	}

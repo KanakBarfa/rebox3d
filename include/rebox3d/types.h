@@ -631,13 +631,14 @@ R3_API r3ShapeDef r3DefaultShapeDef( void );
 /// @ingroup world
 typedef struct r3EnergyBudget
 {
-	/// Signed lab-frame work of applied forces, including uniform-force gravity.
+	/// Signed lab-frame work of applied forces and supported swept impacts with prescribed moving
+	/// surfaces.
 	double externalWork;
 	/// Lab-frame energy removed by linear momentum damping.
 	double dampingLoss;
-	/// Lab-frame energy removed by speed caps after integration or scalar sphere impacts.
+	/// Lab-frame energy removed by speed caps after integration or relativistic contacts.
 	double speedCapLoss;
-	/// Sum of heat added by scalar sphere impacts, each contribution in its own rest frame.
+	/// Sum of heat added by supported swept impacts, each contribution in its own rest frame.
 	double heatAdded;
 } r3EnergyBudget;
 

@@ -70,6 +70,9 @@ enum r3ContactFlags
 
 	// Enable speculative contact points
 	r3_enableSpeculativePoints = 0x01000000,
+
+	// This step's normal constraint runs on canonical lab momentum.
+	r3_simRelativisticNormal = 0x02000000,
 };
 
 // A contact edge is used to connect bodies and contacts together

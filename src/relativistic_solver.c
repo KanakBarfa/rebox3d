@@ -42,6 +42,46 @@ static r3Vec3d r3BodyCenterDifference( const r3BodySim* a, const r3BodySim* b )
 					  (double)b->center.z - (double)a->center.z };
 }
 
+bool r3SpherePairUsesPersistentContact( const r3World* world, const r3Shape* a,
+										const r3BodySim* simA, const r3Shape* b,
+										const r3BodySim* simB )
+{
+	const r3Body* bodyA = world->bodies.data + simA->bodyId;
+	const r3Body* bodyB = world->bodies.data + simB->bodyId;
+	if ( !r3IsRelativisticSphereBody( bodyA, simA, a ) ||
+		 !r3IsRelativisticSphereBody( bodyB, simB, b ) )
+	{
+		return false;
+	}
+	r3Vec3d offset = r3BodyCenterDifference( simA, simB );
+	double slop = 0.25 * R3_LINEAR_SLOP;
+	double bound = a->sphere.radius + b->sphere.radius + slop;
+	if ( r3Dot3d( offset, offset ) > bound * bound )
+	{
+		return false;
+	}
+
+	double c = world->speedOfLight;
+	r3Vec3d va = r3VelocityFromMomentum( simA->momentum, c );
+	r3Vec3d vb = r3VelocityFromMomentum( simB->momentum, c );
+	double invA =
+		world->contractShapes ? r3BodyMomentumMass( bodyA, simA, c ) * c / simA->momentum.w : 1.0;
+	double invB =
+		world->contractShapes ? r3BodyMomentumMass( bodyB, simB, c ) * c / simB->momentum.w : 1.0;
+	r3RelativisticSphere sa = r3MakeRelativisticSphere( a->sphere.radius, va, invA );
+	r3RelativisticSphere sb = r3MakeRelativisticSphere( b->sphere.radius, vb, invB );
+	r3RelativisticSphereContact contact = r3ComputeRelativisticSphereContact( sa, sb, offset );
+	if ( r3Dot3d( contact.normal, contact.normal ) == 0.0 )
+	{
+		return contact.type == r3_sphereOverlapping;
+	}
+	r3Vec3d support = r3Add3d( r3RelativisticSphereSupport( sa, contact.normal ),
+							   r3RelativisticSphereSupport( sb, contact.normal ) );
+	double gap = r3Dot3d( contact.normal, r3Sub3d( offset, support ) );
+	double speed = r3Dot3d( r3Sub3d( vb, va ), contact.normal );
+	return gap < -slop || ( gap <= slop && fabs( speed ) <= world->restitutionThreshold );
+}
+
 double r3GetRelativisticImpactRestitution( r3World* world, const r3Shape* a, const r3BodySim* simA,
 										   const r3Shape* b, const r3BodySim* simB )
 {
@@ -459,34 +499,321 @@ static void r3ReportRelativisticHit( r3StepContext* context, int index,
 
 static bool r3ReflectLabWallMomentum( const r3World* world, const r3SurfaceMaterial* moving,
 									  const r3SurfaceMaterial* target, bool movingFirst,
-									  r3Vec3d normal, r3Vec4d incoming, r3Vec4d* outgoing )
+									  r3Vec3d normal, double wallNormalSpeed, double mass,
+									  r3Vec4d incoming, r3Vec4d* outgoing, double* heat )
 {
-	// With a stationary, smooth, perfectly elastic wall, reflection preserves
-	// lab energy and transfers only the normal momentum to the wall.
-	if ( target == NULL || moving->restitution != 1.0f || target->restitution != 1.0f ||
-		 moving->friction != 0.0f || target->friction != 0.0f ||
+	if ( target == NULL || moving->friction != 0.0f || target->friction != 0.0f ||
 		 moving->rollingResistance != 0.0f || target->rollingResistance != 0.0f )
 	{
 		return false;
 	}
+
 	const r3SurfaceMaterial* a = movingFirst ? moving : target;
 	const r3SurfaceMaterial* b = movingFirst ? target : moving;
+	double restitution = world->restitutionCallback( a->restitution, a->userMaterialId,
+													 b->restitution, b->userMaterialId );
 	if ( world->frictionCallback( a->friction, a->userMaterialId, b->friction,
 								  b->userMaterialId ) != 0.0f ||
-		 world->restitutionCallback( a->restitution, a->userMaterialId, b->restitution,
-									 b->userMaterialId ) != 1.0f )
+		 restitution < 0.0 || restitution > 1.0 ||
+		 ( !world->enableEnergyAccounting && restitution != 1.0 ) )
 	{
 		return false;
 	}
+
+	// Reflect the component along the spacelike normal to the moving plane.
+	// In the wall frame the change is purely spatial. Restitution scales
+	// that component, with the released wall-frame energy heating the body.
+	double c = world->speedOfLight;
+	double beta = wallNormalSpeed / c;
+	double normSquared = ( 1.0 - beta ) * ( 1.0 + beta );
 	r3Vec3d momentum = r3SpatialMomentum( incoming );
-	double push = -2.0 * r3Dot3d( momentum, normal );
-	if ( push <= 0.0 )
+	double projection = r3Dot3d( momentum, normal ) - beta * incoming.w;
+	if ( projection >= 0.0 || normSquared <= 0.0 )
 	{
 		return false;
 	}
+
+	double push = -( 1.0 + restitution ) * projection / normSquared;
+	double growth =
+		( 1.0 - restitution ) * ( 1.0 + restitution ) * projection * projection / normSquared;
+	double restMomentum = mass * c;
+	double nextRestMomentum = hypot( restMomentum, sqrt( growth ) );
+	double dh = c * growth / ( nextRestMomentum + restMomentum );
 	momentum = r3Add3d( momentum, r3Scale3d( push, normal ) );
-	*outgoing = (r3Vec4d){ momentum.x, momentum.y, momentum.z, incoming.w };
+	*outgoing = (r3Vec4d){ momentum.x, momentum.y, momentum.z, incoming.w + push * beta };
+	*heat = dh;
 	return true;
+}
+
+static r3ConvexImpact r3FindKinematicWallImpact( r3StepContext* context, int movingIndex, int count,
+												 double elapsed, double horizon, r3Vec4d* outgoing,
+												 double* heat, double* approachSpeed )
+{
+	r3World* world = context->world;
+	r3BodySim* movingSim = context->sims + movingIndex;
+	r3Body* moving = world->bodies.data + movingSim->bodyId;
+	const r3ImpactDrift* drift = context->impactDrifts + movingIndex;
+	r3Quat movingRotation = r3NormalizeQuat(
+		r3MulQuat( context->states[movingIndex].deltaRotation, movingSim->transform.q ) );
+	r3ConvexImpact best = { 0 };
+	for ( int j = 0; j < count; ++j )
+	{
+		r3BodySim* targetSim = context->sims + j;
+		r3Body* target = world->bodies.data + targetSim->bodyId;
+		if ( target->type != r3_kinematicBody || !r3ShouldBodiesCollide( world, moving, target ) )
+		{
+			continue;
+		}
+
+		r3Vec3d wallVelocity = r3VelocityFromMomentum( targetSim->momentum, world->speedOfLight );
+		r3Vec3d wallDisplacement = r3Add3d( r3ToVec3d( context->states[j].deltaPosition ),
+											r3Scale3d( elapsed, wallVelocity ) );
+		r3Vec3d start = r3Add3d( r3BodyCenterDifference( targetSim, movingSim ),
+								 r3Sub3d( drift->displacement, wallDisplacement ) );
+		r3Vec3d velocity = r3Sub3d( drift->motion.velocity, wallVelocity );
+		r3Quat targetRotation = r3NormalizeQuat(
+			r3MulQuat( context->states[j].deltaRotation, targetSim->transform.q ) );
+
+		for ( int idA = moving->headShapeId; idA != R3_NULL_INDEX; )
+		{
+			const r3Shape* a = world->shapes.data + idA;
+			idA = a->nextShapeId;
+			if ( !r3IsRelativisticImpactShape( moving, a ) || a->material.friction != 0.0f ||
+				 a->material.rollingResistance != 0.0f )
+			{
+				continue;
+			}
+			r3LabConvex aLab = r3MakeLabConvex( world, moving, movingSim, a, movingRotation );
+			for ( int idB = target->headShapeId; idB != R3_NULL_INDEX; )
+			{
+				const r3Shape* b = world->shapes.data + idB;
+				idB = b->nextShapeId;
+				if ( !r3IsConvex( b->type ) || b->sensorIndex != R3_NULL_INDEX ||
+					 !r3ShouldShapesCollide( a->filter, b->filter ) ||
+					 ( world->preSolveFcn != NULL &&
+					   ( ( a->flags | b->flags ) & r3_enablePreSolveEvents ) != 0 ) )
+				{
+					continue;
+				}
+				r3LabConvex bLab = r3MakeLabConvex( world, target, targetSim, b, targetRotation );
+				r3LabConvexCast hit =
+					r3SweepLabConvexPair( &bLab, &aLab, start, velocity, horizon );
+				if ( !hit.hit || hit.time >= horizon )
+				{
+					continue;
+				}
+				r3Vec4d reflected;
+				double reflectedHeat;
+				double mass = r3BodyMomentumMass( moving, movingSim, world->speedOfLight );
+				if ( !r3ReflectLabWallMomentum( world, &a->material, &b->material, a->id < b->id,
+												hit.normal, r3Dot3d( wallVelocity, hit.normal ),
+												mass, movingSim->momentum, &reflected,
+												&reflectedHeat ) ||
+					 !r3FilterRelativisticImpactPair( world, a, b ) )
+				{
+					continue;
+				}
+
+				r3Vec3d center = r3Add3d( start, r3Scale3d( hit.time, velocity ) );
+				*approachSpeed = -r3Dot3d( velocity, hit.normal );
+				hit.normal = r3Scale3d( -1.0, hit.normal );
+				hit.point = r3Sub3d( hit.point, center );
+				best = (r3ConvexImpact){ hit, a, b, 1.0 };
+				*outgoing = reflected;
+				*heat = reflectedHeat;
+				horizon = hit.time;
+			}
+		}
+	}
+	return best;
+}
+
+static r3ConvexImpact r3EvaluateDriftPair( r3StepContext* context, int i, int j, double horizon,
+										   bool atSubstepStart )
+{
+	r3World* world = context->world;
+	const r3ImpactDrift* a = context->impactDrifts + i;
+	const r3ImpactDrift* b = context->impactDrifts + j;
+	if ( a->shape == NULL || b->shape == NULL || ( a->staticBlocked && b->staticBlocked ) )
+	{
+		return (r3ConvexImpact){ 0 };
+	}
+	r3RelativisticSphereMotion motionA = a->motion;
+	if ( a->staticBlocked )
+	{
+		motionA.velocity = (r3Vec3d){ 0 };
+	}
+	r3BodySim* simA = context->sims + i;
+	r3BodySim* simB = context->sims + j;
+	r3RelativisticSphereMotion motionB = b->motion;
+	motionB.center = r3Add3d( r3BodyCenterDifference( simA, simB ),
+							  r3Sub3d( b->displacement, a->displacement ) );
+	if ( b->staticBlocked )
+	{
+		motionB.velocity = (r3Vec3d){ 0 };
+	}
+	r3Vec3d relativeVelocity = r3Sub3d( motionB.velocity, motionA.velocity );
+	r3ConvexImpact candidate;
+	if ( a->analyticSphere && b->analyticSphere )
+	{
+		if ( !r3ShouldShapesCollide( a->shape->filter, b->shape->filter ) )
+		{
+			return (r3ConvexImpact){ 0 };
+		}
+		r3RelativisticSphereSweep sweep =
+			r3ComputeRelativisticSphereSweep( motionA, motionB, horizon );
+		if ( !sweep.hit || sweep.grazing )
+		{
+			return (r3ConvexImpact){ 0 };
+		}
+		if ( !r3IsSphereImpactCandidate( sweep, world->enableContinuous, a, b ) &&
+			 !( atSubstepStart && r3SphereKickCausedOverlap( world, a, b, motionB.center ) ) )
+		{
+			return (r3ConvexImpact){ 0 };
+		}
+		double restitution =
+			r3GetRelativisticImpactRestitution( world, a->shape, simA, b->shape, simB );
+		if ( restitution < 0.0 || !r3FilterRelativisticImpactPair( world, a->shape, b->shape ) )
+		{
+			return (r3ConvexImpact){ 0 };
+		}
+		r3Vec3d pointA = r3RelativisticSphereSupport( motionA.sphere, sweep.normal );
+		r3Vec3d pointB =
+			r3RelativisticSphereSupport( motionB.sphere, r3Scale3d( -1.0, sweep.normal ) );
+		pointB =
+			r3Add3d( pointB, r3Add3d( motionB.center, r3Scale3d( sweep.time, relativeVelocity ) ) );
+		r3Vec3d point = r3Scale3d( 0.5, r3Add3d( pointA, pointB ) );
+		candidate = (r3ConvexImpact){
+			{ sweep.normal, point, sweep.time, true }, a->shape, b->shape, restitution };
+	}
+	else
+	{
+		if ( !world->enableContinuous )
+		{
+			return (r3ConvexImpact){ 0 };
+		}
+		r3Quat rotationA =
+			r3NormalizeQuat( r3MulQuat( context->states[i].deltaRotation, simA->transform.q ) );
+		r3Quat rotationB =
+			r3NormalizeQuat( r3MulQuat( context->states[j].deltaRotation, simB->transform.q ) );
+		candidate = r3FindConvexImpact( world, simA, simB, rotationA, rotationB, motionB.center,
+										relativeVelocity, horizon );
+		if ( !candidate.cast.hit )
+		{
+			return (r3ConvexImpact){ 0 };
+		}
+	}
+	return candidate;
+}
+
+typedef struct r3GroupedHit
+{
+	r3ConvexImpact impact;
+	int bodyA;
+	double approachSpeed;
+} r3GroupedHit;
+
+static bool r3TryElasticImpactGroup( r3StepContext* context, int count, int firstA, int firstB,
+									 const r3ConvexImpact* first, double approachSpeed,
+									 double remaining, bool atSubstepStart )
+{
+	if ( count < 3 || first->restitution != 1.0 )
+	{
+		return false;
+	}
+
+	r3World* world = context->world;
+	double time = first->cast.time;
+	// Account for cast and position roundoff when comparing simultaneous hits.
+	double tolerance = 1.0e-7 * fmax( 1.0, time );
+	double horizon = fmin( remaining, time + tolerance );
+	int capacity = r3MaxInt( 64, 4 * count );
+	int* slots = r3StackAlloc( &world->stack, count * sizeof( int ), "impact group slots" );
+	int* indices = r3StackAlloc( &world->stack, count * sizeof( int ), "impact group indices" );
+	r3ImpactNormal* normals =
+		r3StackAlloc( &world->stack, capacity * sizeof( r3ImpactNormal ), "impact group normals" );
+	r3GroupedHit* events =
+		r3StackAlloc( &world->stack, capacity * sizeof( r3GroupedHit ), "impact group events" );
+	r3Vec4d* outgoing =
+		r3StackAlloc( &world->stack, count * sizeof( r3Vec4d ), "impact group outgoing" );
+	for ( int i = 0; i < count; ++i )
+	{
+		slots[i] = R3_NULL_INDEX;
+	}
+	indices[0] = firstA;
+	indices[1] = firstB;
+	slots[firstA] = 0;
+	slots[firstB] = 1;
+	normals[0] = (r3ImpactNormal){ 0, 1, first->cast.normal };
+	events[0] = (r3GroupedHit){ *first, firstA, approachSpeed };
+	int bodyCount = 2;
+	int normalCount = 1;
+	bool supported = true;
+	const r3ImpactDrift* drifts = context->impactDrifts;
+
+	for ( int k = 0; supported && k < bodyCount; ++k )
+	{
+		int index = indices[k];
+		for ( int other = 0; other < count; ++other )
+		{
+			if ( other == index || ( slots[other] != R3_NULL_INDEX && slots[other] < k ) ||
+				 ( k == 0 && other == firstB ) || drifts[other].shape == NULL ||
+				 drifts[other].staticBlocked )
+			{
+				continue;
+			}
+			int a = r3MinInt( index, other );
+			int b = r3MaxInt( index, other );
+			r3ConvexImpact impact = r3EvaluateDriftPair( context, a, b, horizon, atSubstepStart );
+			if ( !impact.cast.hit || fabs( impact.cast.time - time ) > tolerance )
+			{
+				continue;
+			}
+			r3Vec3d velocity = r3Sub3d( drifts[a].motion.velocity, drifts[b].motion.velocity );
+			double closing = r3Dot3d( velocity, impact.cast.normal );
+			if ( closing <= 0.0 )
+			{
+				continue;
+			}
+			if ( impact.restitution != 1.0 || normalCount == capacity )
+			{
+				supported = false;
+				break;
+			}
+			if ( slots[other] == R3_NULL_INDEX )
+			{
+				slots[other] = bodyCount;
+				indices[bodyCount++] = other;
+			}
+			normals[normalCount] = (r3ImpactNormal){ slots[a], slots[b], impact.cast.normal };
+			events[normalCount++] = (r3GroupedHit){ impact, a, closing };
+		}
+	}
+
+	bool solved =
+		supported && normalCount > 1 &&
+		r3SolveElasticImpactGroup( context, normals, normalCount, indices, bodyCount, outgoing );
+	if ( solved )
+	{
+		r3AdvanceImpactBodies( context, count, time );
+		for ( int i = 0; i < normalCount; ++i )
+		{
+			const r3GroupedHit* hit = events + i;
+			r3ReportRelativisticHit( context, hit->bodyA, &hit->impact, hit->approachSpeed,
+									 hit->impact.shapeB->material.userMaterialId );
+		}
+		for ( int i = 0; i < bodyCount; ++i )
+		{
+			r3SetImpactMomentum( context, indices[i], outgoing[i], 0.0 );
+		}
+	}
+
+	r3StackFree( &world->stack, outgoing );
+	r3StackFree( &world->stack, events );
+	r3StackFree( &world->stack, normals );
+	r3StackFree( &world->stack, indices );
+	r3StackFree( &world->stack, slots );
+	return solved;
 }
 
 void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
@@ -512,10 +839,11 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
 		}
 	}
 
-	double remaining = (double)context->dt / context->subStepCount;
+	const double substepTime = (double)context->dt / context->subStepCount;
+	double remaining = substepTime;
 	bool atSubstepStart = true;
-	// The bounded serial event loop handles sequential isolated impacts. Simultaneous
-	// multi-contact response and dense collision cascades require a constraint solver.
+	// Resolve isolated events and connected elastic ties in time order.
+	// The event limit bounds the cost of dense collision cascades.
 	const int maxImpacts = r3MaxInt( 64, 4 * count );
 	for ( int event = 0; event < maxImpacts; ++event )
 	{
@@ -561,7 +889,7 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
 					r3Vec3d end = r3Add3d( drift->displacement,
 										   r3Scale3d( earliest, drift->motion.velocity ) );
 					r3StaticImpact hit = r3SweepImpactAgainstStatics(
-						world, sim, shape->id, rotation, drift->displacement, end, generic );
+						world, sim, shape->id, rotation, drift->displacement, end );
 					if ( hit.shape == NULL )
 					{
 						continue;
@@ -571,18 +899,20 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
 					r3Vec3d normal = r3ToVec3d( hit.normal );
 					double length = r3Length3d( normal );
 					reflectStatic = false;
-					if ( generic && length > 0.0 )
+					if ( length > 0.0 )
 					{
 						normal = r3Scale3d( 1.0 / length, normal );
 						const r3SurfaceMaterial* target = NULL;
-						if ( r3IsConvex( hit.shape->type ) || hit.triangleIndex != R3_NULL_INDEX )
+						if ( r3IsConvex( hit.shape->type ) || hit.triangleIndex != R3_NULL_INDEX ||
+							 hit.childIndex != R3_NULL_INDEX )
 						{
-							target = r3GetShapeSurfaceMaterial( hit.shape, R3_NULL_INDEX,
+							target = r3GetShapeSurfaceMaterial( hit.shape, hit.childIndex,
 																hit.triangleIndex );
 						}
-						reflectStatic = r3ReflectLabWallMomentum( world, &shape->material, target,
-																  shape->id < hit.shape->id, normal,
-																  sim->momentum, &outgoingA );
+						double mass = r3BodyMomentumMass( body, sim, world->speedOfLight );
+						reflectStatic = r3ReflectLabWallMomentum(
+							world, &shape->material, target, shape->id < hit.shape->id, normal, 0.0,
+							mass, sim->momentum, &outgoingA, &heatA );
 						if ( reflectStatic )
 						{
 							staticMaterialId = target->userMaterialId;
@@ -604,6 +934,28 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
 			}
 		}
 
+		if ( world->enableContinuous && world->broadPhase.trees[r3_kinematicBody].proxyCount > 0 )
+		{
+			for ( int i = 0; i < count; ++i )
+			{
+				if ( drifts[i].shape == NULL || drifts[i].staticBlocked )
+				{
+					continue;
+				}
+				r3ConvexImpact candidate =
+					r3FindKinematicWallImpact( context, i, count, substepTime - remaining, earliest,
+											   &outgoingA, &heatA, &approachSpeed );
+				if ( candidate.cast.hit )
+				{
+					impact = candidate;
+					earliest = candidate.cast.time;
+					hitA = i;
+					reflectStatic = true;
+					staticMaterialId = candidate.shapeB->material.userMaterialId;
+				}
+			}
+		}
+
 		for ( int i = 0; i < count; ++i )
 		{
 			const r3ImpactDrift* a = drifts + i;
@@ -611,12 +963,6 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
 			{
 				continue;
 			}
-			r3RelativisticSphereMotion motionA = a->motion;
-			if ( a->staticBlocked )
-			{
-				motionA.velocity = (r3Vec3d){ 0 };
-			}
-
 			for ( int j = i + 1; j < count; ++j )
 			{
 				const r3ImpactDrift* b = drifts + j;
@@ -625,73 +971,18 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
 					continue;
 				}
 
+				r3ConvexImpact candidate =
+					r3EvaluateDriftPair( context, i, j, earliest, atSubstepStart );
+				if ( !candidate.cast.hit ||
+					 ( hitA != R3_NULL_INDEX && candidate.cast.time >= earliest ) )
+				{
+					continue;
+				}
+				r3Vec3d velocityA = a->staticBlocked ? (r3Vec3d){ 0 } : a->motion.velocity;
+				r3Vec3d velocityB = b->staticBlocked ? (r3Vec3d){ 0 } : b->motion.velocity;
+				r3Vec3d relativeVelocity = r3Sub3d( velocityB, velocityA );
 				r3BodySim* simA = context->sims + i;
 				r3BodySim* simB = context->sims + j;
-				r3RelativisticSphereMotion motionB = b->motion;
-				motionB.center = r3Add3d( r3BodyCenterDifference( simA, simB ),
-										  r3Sub3d( b->displacement, a->displacement ) );
-				if ( b->staticBlocked )
-				{
-					motionB.velocity = (r3Vec3d){ 0 };
-				}
-				r3Vec3d relativeVelocity = r3Sub3d( motionB.velocity, motionA.velocity );
-				r3ConvexImpact candidate;
-				if ( a->analyticSphere && b->analyticSphere )
-				{
-					if ( !r3ShouldShapesCollide( a->shape->filter, b->shape->filter ) )
-					{
-						continue;
-					}
-					r3RelativisticSphereSweep sweep =
-						r3ComputeRelativisticSphereSweep( motionA, motionB, earliest );
-					if ( !sweep.hit || sweep.grazing ||
-						 ( hitA != R3_NULL_INDEX && sweep.time >= earliest ) )
-					{
-						continue;
-					}
-					if ( !r3IsSphereImpactCandidate( sweep, world->enableContinuous, a, b ) &&
-						 !( atSubstepStart &&
-							r3SphereKickCausedOverlap( world, a, b, motionB.center ) ) )
-					{
-						continue;
-					}
-					double restitution =
-						r3GetRelativisticImpactRestitution( world, a->shape, simA, b->shape, simB );
-					if ( restitution < 0.0 ||
-						 !r3FilterRelativisticImpactPair( world, a->shape, b->shape ) )
-					{
-						continue;
-					}
-					r3Vec3d pointA = r3RelativisticSphereSupport( motionA.sphere, sweep.normal );
-					r3Vec3d pointB = r3RelativisticSphereSupport( motionB.sphere,
-																  r3Scale3d( -1.0, sweep.normal ) );
-					pointB =
-						r3Add3d( pointB, r3Add3d( motionB.center,
-												  r3Scale3d( sweep.time, relativeVelocity ) ) );
-					r3Vec3d point = r3Scale3d( 0.5, r3Add3d( pointA, pointB ) );
-					candidate = (r3ConvexImpact){ { sweep.normal, point, sweep.time, true },
-												  a->shape,
-												  b->shape,
-												  restitution };
-				}
-				else
-				{
-					if ( !world->enableContinuous )
-					{
-						continue;
-					}
-					r3Quat rotationA = r3NormalizeQuat(
-						r3MulQuat( context->states[i].deltaRotation, simA->transform.q ) );
-					r3Quat rotationB = r3NormalizeQuat(
-						r3MulQuat( context->states[j].deltaRotation, simB->transform.q ) );
-					candidate = r3FindConvexImpact( world, simA, simB, rotationA, rotationB,
-													motionB.center, relativeVelocity, earliest );
-					if ( !candidate.cast.hit ||
-						 ( hitA != R3_NULL_INDEX && candidate.cast.time >= earliest ) )
-					{
-						continue;
-					}
-				}
 				r3LabConvexCast cast = candidate.cast;
 				double closingSpeed = -r3Dot3d( relativeVelocity, cast.normal );
 				// A clipped sphere's response depends on the wall constraint. Keep
@@ -735,9 +1026,16 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
 			break;
 		}
 
-		r3AdvanceImpactBodies( context, count, earliest );
+		bool grouped = hitB != R3_NULL_INDEX &&
+					   r3TryElasticImpactGroup( context, count, hitA, hitB, &impact, approachSpeed,
+												remaining, atSubstepStart );
 		remaining -= earliest;
 		atSubstepStart = atSubstepStart && earliest == 0.0;
+		if ( grouped )
+		{
+			continue;
+		}
+		r3AdvanceImpactBodies( context, count, earliest );
 		if ( hitB == R3_NULL_INDEX && !reflectStatic )
 		{
 			drifts[hitA].staticBlocked = true;
@@ -749,6 +1047,19 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
 									 ? staticMaterialId
 									 : impact.shapeB->material.userMaterialId;
 			r3ReportRelativisticHit( context, hitA, &impact, approachSpeed, materialB );
+			if ( hitB == R3_NULL_INDEX && context->energyBudgets != NULL )
+			{
+				r3Body* wall = world->bodies.data + impact.shapeB->bodyId;
+				if ( wall->type == r3_kinematicBody )
+				{
+					const r3BodySim* wallSim = r3GetBodySim( world, wall );
+					r3Vec3d velocity =
+						r3VelocityFromMomentum( wallSim->momentum, world->speedOfLight );
+					r3Vec3d impulse = r3Sub3d( r3SpatialMomentum( outgoingA ),
+											   r3SpatialMomentum( context->sims[hitA].momentum ) );
+					context->energyBudgets[hitA].externalWork += r3Dot3d( impulse, velocity );
+				}
+			}
 			r3SetImpactMomentum( context, hitA, outgoingA, heatA );
 			if ( hitB != R3_NULL_INDEX )
 			{

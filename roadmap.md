@@ -11,9 +11,9 @@ ReBox3d is a 3D physics engine with a Box3D-style C API. The release goal is spe
 | Stage 2 · Clock and radio rendezvous | Complete. The shared rendezvous driver (`rendezvous.h`), analytic clock/convergence and null-ray Doppler tests, and the runnable `Clock & Radio Rendezvous` sample pass in standard and double-precision builds. | |
 | Stage 3 · Elastic sphere impacts | Complete. The scalar world solver advances smooth sphere pairs to swept contact and resolves their elastic response. Head-on and oblique solutions, boosted four-momentum, and accelerated impact convergence pass. | Wider contact coverage in Stage 5. |
 | Stage 4 · Inelastic sphere impacts | Complete. The scalar sphere solver stores dissipated energy as heat, updates invariant mass and inertia, and passes four-momentum audits in the COM and boosted lab frames. | Dissipative friction and spin in Stage 6. |
-| Stage 5 · Shapes, queries, and contact coverage | In progress. Contracted queries, convex and triangle contact geometry, isolated swept convex impacts, smooth lab-static reflections, and convex sensor and mover paths have regression coverage. | Coupled relativistic constraints and stable multi-contact manifolds, wider swept sensor and geometry coverage, tighter broad-phase proxies, and the remaining validation cases. |
-| Geometry and constraints | The scalar sphere solver uses contracted contact geometry and CCD. Ray casts share the rendering contraction. | Tighter contracted proxies, other contact pairs, and joints. |
-| Energy and replay | Body getters expose heat and translational energy. The SR step budget reports force work, linear damping and speed-cap losses. The classical recording path and tests exist. | Preserve SR configuration and state through replay and checkpoints. |
+| Stage 5 · Shapes, queries, and contact coverage | Complete. Contracted convex queries and sweeps, frictionless persistent normal constraints, multipoint hull manifolds, connected elastic swept impacts, and moving sensor sweeps have regression coverage. | Spin, friction, and joints in Stage 6. |
+| Geometry and constraints | Solid queries and contacts use lab-time contraction. The frictionless normal solver and swept collision paths work in canonical momentum. | Spin-aware contacts, friction, and joints. |
+| Energy and replay | Body getters expose heat and translational energy. The SR step budget reports applied-force and swept moving-wall work, linear damping, speed-cap losses, and swept impact heat. The classical recording path and tests exist. | Preserve SR configuration and state through replay and checkpoints. |
 
 Keep the local `box3d/` reference untouched. Record the upstream revision and build settings for comparisons. Commit each roadmap stage when its exit criteria pass. Keep the remaining criteria visible for stages still in progress.
 
@@ -128,17 +128,14 @@ Extend the validated sphere path to capsules, hulls, and runtime compounds. Reus
 - General convex sweeps find static mesh and height-field contact at the contracted surface. Smooth, perfectly elastic walls can reflect normal momentum in the same step. Tests also exercise the clip-and-handoff path and per-triangle hit materials.
 - Convex sensors and lab-static mesh and height-field sensors use contracted visitor overlaps and supported linear sweeps. Character mover sweeps, planes, and translation-only body mover time of impact use contracted convex targets. Isolated swept impacts emit hit events with no persistent contact ID.
 
-**Remaining work**
+**Verified exit criteria**
 
-- Solve persistent and simultaneous contacts with relativistic constraints, including resting support, coupled restitution, and stable multi-contact warm starting. Contracted convex manifolds currently supply one point per pair, and persistent constraints still update the legacy velocity view.
-- Complete moving and complex sensor sweeps, kinematic and compound-static continuous response, and coverage for bodies that start a step already penetrating. The centered-sphere static sweep retains its original clip-and-handoff path.
-- Tighten all-axis broad-phase proxies while preserving immediate query correctness after velocity and mass-center changes. Validate grazing and oblique contacts, multi-contact resting and energy budgets, and large-world and classical regressions across the remaining cases.
+- Analytic support, ray, shape cast, overlap, and CCD cases cover rest, moderate speed, and the configured gamma ceiling. Capsule, hull, runtime compound, baked static compound, mesh, and height-field fixtures check swept contact, normals, materials, and hit timing. Grazing, oblique, and large-world cases exercise the same paths.
+- Persistent smooth contacts apply lab momentum impulses. A boosted stack rests on four-point hull manifolds with warm starting enabled and disabled. A separate initially penetrating hull case recovers without changing momentum. Restitution tests cover three bodies starting in contact and three bodies meeting during their sweeps.
+- A moving kinematic wall test verifies analytic outgoing velocity, heat, and external work. The isolated convex and connected elastic impact tests audit total energy and momentum. Classical suites exercise the original contact, query, and mover paths.
+- Sensor regressions cover relative crossings with disjoint endpoints and passage through convex, mesh, and height-field sensors. The broad-phase regression checks a tighter proxy and an immediate oblique contraction query after a velocity edit.
 
-**Exit criteria**
-
-- Analytic shape-pair and query cases cover support, ray and shape casts, overlaps, manifold normals, and CCD. Test at rest, at moderate gamma, and near the supported speed ceiling.
-- Resting contacts, restitution, and warm starting are stable under the documented model. Friction and rotational contact response ship with their corresponding Stage 6 validation.
-- Energy and momentum audits apply to the isolated interactions supported by the model. Classical regression scenes remain reproducible.
+The [simulation guide](docs/simulation.md#contracted-contacts-and-sweeps) describes the translational model and its limits.
 
 ## Stage 6 · Spin, friction, and joints
 

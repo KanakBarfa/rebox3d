@@ -29,8 +29,25 @@ typedef struct r3ImpactDrift
 // A negative result denotes a pair handled by the classical solver.
 double r3GetRelativisticImpactRestitution( r3World* world, const r3Shape* a, const r3BodySim* simA,
 										   const r3Shape* b, const r3BodySim* simB );
+bool r3SpherePairUsesPersistentContact( const r3World* world, const r3Shape* a,
+										const r3BodySim* simA, const r3Shape* b,
+										const r3BodySim* simB );
 void r3WakeRelativisticImpactTargets( r3World* world, float timeStep );
 void r3IntegrateRelativisticImpactDrift( r3StepContext* context );
+void r3PrepareRelativisticNormals( r3StepContext* context );
+void r3SolveRelativisticNormals( r3StepContext* context, bool firstSubstep );
+void r3FinishRelativisticNormals( r3StepContext* context );
+
+typedef struct r3ImpactNormal
+{
+	int indexA;
+	int indexB;
+	r3Vec3d normal;
+} r3ImpactNormal;
+
+bool r3SolveElasticImpactGroup( r3StepContext* context, const r3ImpactNormal* normals,
+								int normalCount, const int* indices, int bodyCount,
+								r3Vec4d* outgoing );
 typedef struct r3StaticImpact
 {
 	const r3Shape* shape;
@@ -38,10 +55,10 @@ typedef struct r3StaticImpact
 	r3Vec3 normal;
 	float fraction;
 	int triangleIndex;
+	int childIndex;
 } r3StaticImpact;
 
 r3StaticImpact r3SweepImpactAgainstStatics( r3World* world, r3BodySim* sim, int shapeId,
-											r3Quat rotation, r3Vec3d start, r3Vec3d end,
-											bool useContractedGeometry );
+											r3Quat rotation, r3Vec3d start, r3Vec3d end );
 void r3SyncRelativisticSolverVelocity( const r3World* world, const r3Body* body, r3BodySim* sim,
 									   r3BodyState* state );

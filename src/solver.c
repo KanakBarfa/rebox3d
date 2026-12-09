@@ -437,7 +437,6 @@ typedef struct r3ContinuousContext
 	float fraction;
 	bool ignoreSensors;
 	bool ignoreStaticSolids;
-	bool useContractedStatics;
 	r3StaticImpact staticImpact;
 	r3SensorHit sensorHits[B2_MAX_CONTINUOUS_SENSOR_HITS];
 	float sensorFractions[B2_MAX_CONTINUOUS_SENSOR_HITS];
@@ -448,55 +447,10 @@ typedef struct r3ContinuousContext
 	int rootIterations;
 } r3ContinuousContext;
 
-typedef struct r3LabTriangleSweep
-{
-	const r3LabConvex* moving;
-	r3Matrix3 rotation;
-	r3Vec3d localCenter;
-	r3Vec3d relativeStart;
-	r3Vec3d translation;
-	r3Vec3 localCentroid;
-	double horizon;
-	r3LabConvexCast hit;
-	int triangleIndex;
-	bool sensor;
-} r3LabTriangleSweep;
-
-static bool r3CastLabTriangle( r3Vec3 a, r3Vec3 b, r3Vec3 c, int triangleIndex, void* data )
-{
-	r3LabTriangleSweep* sweep = data;
-	r3Vec3 normal = r3Cross( r3Sub( b, a ), r3Sub( c, a ) );
-	if ( !sweep->sensor &&
-		 ( r3Dot( normal, r3Sub( sweep->localCentroid, a ) ) < 0.0f ||
-		   r3Dot3d( r3ToVec3d( r3MulMV( sweep->rotation, normal ) ), sweep->translation ) >= 0.0 ) )
-	{
-		return true;
-	}
-
-	r3Vec3 vertices[] = { a, b, c };
-	r3LabConvex triangle = {
-		{ vertices, 3, 0.0f }, { .inverseGamma = 1.0 }, sweep->rotation, sweep->localCenter };
-	if ( sweep->sensor && r3OverlapLabConvexPair( &triangle, sweep->moving, sweep->relativeStart ) )
-	{
-		sweep->hit = (r3LabConvexCast){ .hit = true };
-		sweep->triangleIndex = triangleIndex;
-		return false;
-	}
-	r3LabConvexCast hit = r3SweepLabConvexPair( &triangle, sweep->moving, sweep->relativeStart,
-												sweep->translation, sweep->horizon );
-	if ( hit.hit && hit.time > 0.0 && ( !sweep->hit.hit || hit.time < sweep->horizon ) )
-	{
-		sweep->hit = hit;
-		sweep->horizon = hit.time;
-		sweep->triangleIndex = triangleIndex;
-	}
-	return true;
-}
-
 static r3TOIOutput r3ContractedTimeOfImpact( r3ContinuousContext* context, const r3Shape* shape,
 											 const r3Body* body, const r3BodySim* sim,
 											 const r3Sweep* sweepA, const r3Body* movingBody,
-											 int* triangleIndex )
+											 int* triangleIndex, int* childIndex )
 {
 	const r3Sweep* sweepB = &context->sweep;
 	r3LabConvex moving = r3MakeLabConvex( context->world, movingBody, context->fastBodySim,
@@ -518,41 +472,15 @@ static r3TOIOutput r3ContractedTimeOfImpact( r3ContinuousContext* context, const
 	}
 	else
 	{
-		r3Transform transformA = r3GetSweepTransform( sweepA, 0.0f );
-		r3Pos startB = r3ToPos( sweepB->c1 );
-		r3Pos endB = r3ToPos( r3Lerp( sweepB->c1, sweepB->c2, context->fraction ) );
-		r3AABB bounds = r3AABB_Union( r3ComputeLabConvexAABB( &moving, startB ),
-									  r3ComputeLabConvexAABB( &moving, endB ) );
-		r3AABB localBounds = r3AABB_Transform( r3InvertTransform( transformA ), bounds );
-		r3Vec3 centroid =
-			r3Sub( context->fastShape->localCentroid, context->fastBodySim->localCenter );
-		r3Vec3d labCentroid = r3ApplyContraction(
-			moving.contraction, r3ToVec3d( r3MulMV( moving.rotation, centroid ) ) );
-		r3LabTriangleSweep triangleSweep = {
-			.moving = &moving,
-			.rotation = r3MakeMatrixFromQuat( sweepA->q1 ),
-			.localCenter = r3ToVec3d( sweepA->localCenter ),
-			.relativeStart = start,
-			.translation = relative,
-			.localCentroid =
-				r3InvTransformPoint( transformA, r3Add( sweepB->c1, r3Vec3From3d( labCentroid ) ) ),
-			.horizon = context->fraction,
-			.sensor = shape->sensorIndex != R3_NULL_INDEX,
-		};
-		if ( shape->type == r3_meshShape )
-		{
-			r3QueryMesh( &shape->mesh, localBounds, r3CastLabTriangle, &triangleSweep );
-		}
-		else
-		{
-			r3QueryHeightField( shape->heightField, localBounds, r3CastLabTriangle,
-								&triangleSweep );
-		}
-		hit = triangleSweep.hit;
-		if ( hit.hit )
-		{
-			*triangleIndex = triangleSweep.triangleIndex;
-		}
+		r3Vec3d centerOffset = r3ToVec3d( r3RotateVector( sweepA->q1, sweepA->localCenter ) );
+		r3LabSurfaceCast result =
+			r3SweepLabSurface( shape, sweepA->q1, &moving, r3Add3d( start, centerOffset ), relative,
+							   context->fastShape->localCentroid, context->fraction,
+							   shape->sensorIndex != R3_NULL_INDEX );
+		hit = result.cast;
+		hit.point = r3Sub3d( hit.point, centerOffset );
+		*triangleIndex = result.triangleIndex;
+		*childIndex = result.childIndex;
 	}
 	if ( !hit.hit )
 	{
@@ -656,18 +584,15 @@ static bool r3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 	// todo does having a sweep on shapeA help with bullets?
 	r3Sweep sweepA = r3MakeRelativeSweep( bodySim, continuousContext->base );
 
-	// The serial analytic sphere drift retains its existing static handoff.
 	bool useContractedSweep =
-		( !continuousContext->ignoreSensors || continuousContext->useContractedStatics ) &&
-		world->relativityMode == r3_relativitySpecial && world->contractShapes &&
-		r3IsConvex( fastShape->type ) &&
-		( ( isSensor && r3IsConvex( shape->type ) ) ||
-		  ( body->type == r3_staticBody && shape->type != r3_compoundShape ) );
+		world->relativityMode == r3_relativitySpecial && r3IsConvex( fastShape->type ) &&
+		( body->type == r3_staticBody || ( isSensor && r3IsConvex( shape->type ) ) );
 	int triangleIndex = R3_NULL_INDEX;
+	int childIndex = R3_NULL_INDEX;
 	r3TOIOutput output =
 		useContractedSweep
 			? r3ContractedTimeOfImpact( continuousContext, shape, body, bodySim, &sweepA, fastBody,
-										&triangleIndex )
+										&triangleIndex, &childIndex )
 			: r3ShapeTimeOfImpact( shape, fastShape, &sweepA, &continuousContext->sweep,
 								   continuousContext->fraction );
 	if ( isSensor )
@@ -704,8 +629,8 @@ static bool r3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 		if ( didHit )
 		{
 			continuousContext->fraction = output.fraction;
-			continuousContext->staticImpact = (r3StaticImpact){ shape, output.point, output.normal,
-																output.fraction, triangleIndex };
+			continuousContext->staticImpact = (r3StaticImpact){
+				shape, output.point, output.normal, output.fraction, triangleIndex, childIndex };
 			continuousContext->distanceIterations = r3MaxInt( continuousContext->distanceIterations, output.distanceIterations );
 			continuousContext->pushBackIterations = r3MaxInt( continuousContext->pushBackIterations, output.pushBackIterations );
 			continuousContext->rootIterations = r3MaxInt( continuousContext->rootIterations, output.rootIterations );
@@ -717,8 +642,7 @@ static bool r3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 }
 
 r3StaticImpact r3SweepImpactAgainstStatics( r3World* world, r3BodySim* sim, int shapeId,
-											r3Quat rotation, r3Vec3d start, r3Vec3d end,
-											bool useContractedGeometry )
+											r3Quat rotation, r3Vec3d start, r3Vec3d end )
 {
 	r3DynamicTree* tree = world->broadPhase.trees + r3_staticBody;
 	if ( tree->proxyCount == 0 )
@@ -735,7 +659,6 @@ r3StaticImpact r3SweepImpactAgainstStatics( r3World* world, r3BodySim* sim, int 
 		.fraction = 1.0f,
 		.staticImpact = { .fraction = 1.0f },
 		.ignoreSensors = true,
-		.useContractedStatics = useContractedGeometry,
 		.sweep =
 			{
 				.c1 = r3Vec3From3d( start ),
@@ -750,7 +673,7 @@ r3StaticImpact r3SweepImpactAgainstStatics( r3World* world, r3BodySim* sim, int 
 	r3Transform xf2 = { r3Sub( context.sweep.c2, offset ), rotation };
 	r3AABB localBounds =
 		r3AABB_Union( r3ComputeShapeAABB( shape, xf1 ), r3ComputeShapeAABB( shape, xf2 ) );
-	if ( useContractedGeometry )
+	if ( world->contractShapes )
 	{
 		const r3Body* body = world->bodies.data + sim->bodyId;
 		r3LabConvex convex = r3MakeLabConvex( world, body, sim, shape, rotation );
@@ -1641,6 +1564,8 @@ static void r3SolverTask( void* taskContext )
 
 			profile->solveImpulses += r3GetMillisecondsAndReset( &ticks );
 
+			r3SolveRelativisticNormals( context, subStepIndex == 0 );
+
 			// Integrate positions
 			if ( context->impactDrifts != NULL )
 			{
@@ -1860,6 +1785,7 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 
 		stepContext->sims = awakeSet->bodySims.data;
 		stepContext->states = awakeSet->bodyStates.data;
+		r3PrepareRelativisticNormals( stepContext );
 
 		// count contacts, joints, and colors
 		int activeColorCount = 0;
@@ -2386,6 +2312,7 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 		r3StackFree( &world->stack, meshManifoldStarts );
 		r3StackFree( &world->stack, meshLaneOrder );
 		r3StackFree( &world->stack, wideConstraints );
+		r3FinishRelativisticNormals( stepContext );
 
 		world->profile.transforms = r3GetMilliseconds( transformTicks );
 		r3TracyCZoneEnd( update_transforms );

@@ -10,6 +10,7 @@ typedef struct r3World r3World;
 typedef struct r3Body r3Body;
 typedef struct r3BodySim r3BodySim;
 typedef struct r3Shape r3Shape;
+typedef struct r3Arena r3Arena;
 
 // Lab-space projection about a body's center of mass.
 typedef struct r3Contraction
@@ -56,6 +57,13 @@ typedef struct r3LabConvexCast
 	bool hit;
 } r3LabConvexCast;
 
+typedef struct r3LabSurfaceCast
+{
+	r3LabConvexCast cast;
+	int triangleIndex;
+	int childIndex;
+} r3LabSurfaceCast;
+
 r3LabConvex r3MakeLabConvex( const r3World* world, const r3Body* body, const r3BodySim* sim,
 							 const r3Shape* shape, r3Quat rotation );
 r3AABB r3ComputeLabConvexAABB( const r3LabConvex* convex, r3Pos center );
@@ -65,9 +73,12 @@ void r3CollideLabTriangle( r3LocalManifold* manifold, const r3Vec3 vertices[3],
 bool r3OverlapLabConvexPair( const r3LabConvex* a, const r3LabConvex* b, r3Vec3d centerDifference );
 bool r3OverlapLabConvexWithSurface( const r3Shape* surface, r3WorldTransform transform,
 									const r3LabConvex* convex, r3Pos center );
+r3LabSurfaceCast r3SweepLabSurface( const r3Shape* surface, r3Quat rotation,
+									const r3LabConvex* convex, r3Vec3d start, r3Vec3d translation,
+									r3Vec3 localCentroid, double horizon, bool sensor );
 bool r3ComputeContractedManifold( r3LocalManifold* manifold, r3World* world, const r3Shape* shapeA,
 								  r3WorldTransform poseA, const r3Shape* shapeB,
-								  r3WorldTransform poseB );
+								  r3WorldTransform poseB, r3Arena* arena );
 int r3CollideMoverBodyShape( r3PlaneResult* planes, int capacity, const r3World* world,
 							 const r3Body* body, const r3BodySim* sim, const r3Shape* shape,
 							 const r3WorldTransform* poseOverride, r3Pos origin,
