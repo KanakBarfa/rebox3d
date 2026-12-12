@@ -50,6 +50,7 @@
 
 #include "container.h"
 #include "core.h"
+#include "relativity.h"
 
 #include "rebox3d/math_functions.h"
 
@@ -208,6 +209,8 @@ typedef struct r3StepContext
 	r3BodySim* sims;
 
 	struct r3ImpactDrift* impactDrifts;
+	// The single awake body can skip CCD workspace allocation.
+	r3Vec4d singleBodyBeforeKick;
 	struct r3SleepingImpacts* sleepingImpacts;
 	struct r3RelativisticNormalConstraint* relativisticNormals;
 	int relativisticNormalCount;

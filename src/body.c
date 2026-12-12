@@ -1557,7 +1557,32 @@ void r3Body_SetTargetTransform( r3BodyId bodyId, r3WorldTransform target, float 
 
 	r3BodyState* state = r3GetBodyState( world, body );
 	r3SetBodyVelocity( world, body, state, linearVelocity );
+	if ( world->relativityMode == r3_relativitySpecial && body->type == r3_dynamicBody )
+	{
+		sim = r3GetBodySim( world, body );
+		double c = world->speedOfLight;
+		double gamma = r3GammaFromMomentum( sim->momentum, r3BodyMomentumMass( body, sim, c ), c );
+		float sinHalfAngle = r3Length( omega.v );
+		if ( sinHalfAngle > 0.0f )
+		{
+			double halfAngle = atan2( sinHalfAngle, r3DotQuat( q1, q2 ) );
+			angularVelocity =
+				r3MulSV( (float)( 2.0 * gamma * halfAngle * invTimeStep / sinHalfAngle ), omega.v );
+		}
+	}
 	state->angularVelocity = angularVelocity;
+}
+
+// Differentiate the equal-lab-time pose with the boost held fixed.
+static r3Vec3 r3GetRestSpinPointVelocity( const r3World* world, const r3Body* body,
+										  const r3BodySim* sim, const r3BodyState* state,
+										  r3Contraction contraction, r3Vec3d restArm )
+{
+	double c = world->speedOfLight;
+	double gamma = r3GammaFromMomentum( sim->momentum, r3BodyMomentumMass( body, sim, c ), c );
+	r3Vec3d speed = r3Cross3d( r3ToVec3d( state->angularVelocity ), restArm );
+	speed = r3ApplyContraction( contraction, r3Scale3d( 1.0 / gamma, speed ) );
+	return r3Add( state->linearVelocity, r3Vec3From3d( speed ) );
 }
 
 r3Vec3 r3Body_GetLocalPointVelocity( r3BodyId bodyId, r3Vec3 localPoint )
@@ -1574,6 +1599,12 @@ r3Vec3 r3Body_GetLocalPointVelocity( r3BodyId bodyId, r3Vec3 localPoint )
 	r3BodySim* bodySim = r3Array_Get( set->bodySims, body->localIndex );
 
 	r3Vec3 r = r3RotateVector( bodySim->transform.q, r3Sub( localPoint, bodySim->localCenter ) );
+	if ( world->relativityMode == r3_relativitySpecial && body->type == r3_dynamicBody )
+	{
+		r3Contraction contraction = r3GetBodyContraction( world, body, bodySim );
+		return r3GetRestSpinPointVelocity( world, body, bodySim, state, contraction,
+										   r3ToVec3d( r ) );
+	}
 	r3Vec3 v = r3Add( state->linearVelocity, r3Cross( state->angularVelocity, r ) );
 	return v;
 }
@@ -1592,6 +1623,15 @@ r3Vec3 r3Body_GetWorldPointVelocity( r3BodyId bodyId, r3Pos worldPoint )
 	r3BodySim* bodySim = r3Array_Get( set->bodySims, body->localIndex );
 
 	r3Vec3 r = r3SubPos( worldPoint, bodySim->center );
+	if ( world->relativityMode == r3_relativitySpecial && body->type == r3_dynamicBody )
+	{
+		r3Contraction contraction = r3GetBodyContraction( world, body, bodySim );
+		r3Vec3d labArm = r3ToVec3d( r );
+		r3Contraction inverse = contraction;
+		inverse.inverseGamma = 1.0 / contraction.inverseGamma;
+		r3Vec3d restArm = r3ApplyContraction( inverse, labArm );
+		return r3GetRestSpinPointVelocity( world, body, bodySim, state, contraction, restArm );
+	}
 	r3Vec3 v = r3Add( state->linearVelocity, r3Cross( state->angularVelocity, r ) );
 	return v;
 }

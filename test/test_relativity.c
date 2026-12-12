@@ -1563,10 +1563,155 @@ static int SweptSpherePointTest( void )
 	return 0;
 }
 
+static int ThomasPrecessionTest( void )
+{
+	const double pi = 3.14159265358979323846;
+	const double c = 10.0;
+	const double gamma = 1.25;
+	const double speed = 6.0;
+	const int steps = 512;
+	const float dt = 1.0f / 128.0f;
+	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativitySpecial;
+	worldDef.speedOfLight = c;
+	worldDef.gravity = r3Vec3_zero;
+	worldDef.enableSleep = false;
+	r3WorldId world = r3CreateWorld( &worldDef );
+
+	r3BodyDef def = r3DefaultBodyDef();
+	def.type = r3_dynamicBody;
+	def.linearVelocity = (r3Vec3){ (float)speed, 0.0f, 0.0f };
+	r3BodyId body = r3CreateBody( world, &def );
+	def.motionLocks.angularZ = true;
+	r3BodyId lockedBody = r3CreateBody( world, &def );
+	r3MassData mass = { .mass = 1.0f, .inertia = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } } };
+	r3Body_SetMassData( body, mass );
+	r3Body_SetMassData( lockedBody, mass );
+
+	// Kick through a polygon at fixed gamma. In the circular limit, the
+	// transported axes precess by -2*pi*(gamma - 1) about the orbit normal.
+	for ( int i = 0; i < steps; ++i )
+	{
+		double a = 2.0 * pi * i / steps;
+		double b = 2.0 * pi * ( i + 1 ) / steps;
+		double scale = mass.mass * gamma * speed / dt;
+		r3Vec3 force = { (float)( scale * ( cos( b ) - cos( a ) ) ),
+						 (float)( scale * ( sin( b ) - sin( a ) ) ), 0.0f };
+		r3Body_ApplyForceToCenter( body, force, true );
+		r3Body_ApplyForceToCenter( lockedBody, force, true );
+		r3World_Step( world, dt, 1 );
+	}
+
+	ENSURE( fabs( r3Body_GetGamma( body ) - gamma ) < 2e-6 );
+	r3Vec3 axis = r3RotateVector( r3Body_GetRotation( body ), r3Vec3_axisX );
+	ENSURE( r3Length( r3Sub( axis, (r3Vec3){ 0.0f, -1.0f, 0.0f } ) ) < 1e-4f );
+	ENSURE( r3LengthSquared( r3Body_GetAngularVelocity( body ) ) == 0.0f );
+	ENSURE( r3Body_GetRotation( lockedBody ).s == 1.0f );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int BoostedSpinKinematicsTest( void )
+{
+	for ( int i = 0; i < 2; ++i )
+	{
+		r3WorldDef worldDef = r3DefaultWorldDef();
+		worldDef.relativityMode = r3_relativitySpecial;
+		worldDef.speedOfLight = 10.0;
+		worldDef.gravity = r3Vec3_zero;
+		worldDef.contractShapes = i == 0;
+		r3WorldId world = r3CreateWorld( &worldDef );
+
+		r3BodyDef def = r3DefaultBodyDef();
+		def.type = r3_dynamicBody;
+		def.linearVelocity = (r3Vec3){ 8.0f, 0.0f, 0.0f };
+		def.angularVelocity = (r3Vec3){ 0.0f, 0.0f, 2.0f };
+		r3BodyId body = r3CreateBody( world, &def );
+		r3Sphere sphere = { .radius = 1.0f };
+		r3ShapeDef shapeDef = r3DefaultShapeDef();
+		r3CreateSphereShape( body, &shapeDef, &sphere );
+
+		float inverseGamma = 0.6f;
+		float spatialScale = worldDef.contractShapes ? inverseGamma : 1.0f;
+		r3Vec3 v = r3Body_GetLocalPointVelocity( body, r3Vec3_axisX );
+		ENSURE( r3Length( r3Sub( v, (r3Vec3){ 8.0f, 2.0f * inverseGamma, 0.0f } ) ) < 1e-6f );
+		r3Vec3 vWorld = r3Body_GetWorldPointVelocity( body, (r3Pos){ spatialScale, 0.0f, 0.0f } );
+		ENSURE( r3Length( r3Sub( v, vWorld ) ) < 1e-6f );
+		v = r3Body_GetLocalPointVelocity( body, r3Vec3_axisY );
+		ENSURE( fabsf( v.x - ( 8.0f - 2.0f * inverseGamma * spatialScale ) ) < 1e-6f );
+
+		for ( int j = 0; j < 16; ++j )
+		{
+			r3World_Step( world, 0.0625f, 4 );
+		}
+		float angle = 2.0f * inverseGamma;
+		r3Vec3 axis = r3RotateVector( r3Body_GetRotation( body ), r3Vec3_axisX );
+		ENSURE( r3Length( r3Sub( axis, (r3Vec3){ cosf( angle ), sinf( angle ), 0.0f } ) ) < 1e-5f );
+		ENSURE( r3Body_GetAngularVelocity( body ).z == 2.0f );
+
+		// A target pose still takes lab time even though the dynamic spin rate is proper-time
+		// based.
+		r3Quat turn = { { 0.0f, 0.0f, sinf( 0.05f ) }, cosf( 0.05f ) };
+		r3WorldTransform target = r3Body_GetTransform( body );
+		target.p.x += 0.5f;
+		target.q = r3MulQuat( turn, target.q );
+		r3Body_SetTargetTransform( body, target, 0.0625f, true );
+		r3World_Step( world, 0.0625f, 4 );
+		axis = r3RotateVector( r3Body_GetRotation( body ), r3Vec3_axisX );
+		ENSURE( r3Length( r3Sub( axis, r3RotateVector( target.q, r3Vec3_axisX ) ) ) < 1e-5f );
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
+static int TorqueFreeSymmetricTopTest( void )
+{
+	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativitySpecial;
+	worldDef.speedOfLight = 10.0;
+	worldDef.gravity = r3Vec3_zero;
+	r3WorldId world = r3CreateWorld( &worldDef );
+	r3BodyDef def = r3DefaultBodyDef();
+	def.type = r3_dynamicBody;
+	def.linearVelocity = (r3Vec3){ 8.0f, 0.0f, 0.0f };
+	def.angularVelocity = (r3Vec3){ 1.0f, 0.0f, 2.0f };
+	r3BodyId body = r3CreateBody( world, &def );
+	r3MassData mass = { .mass = 2.0f, .inertia = { { 2, 0, 0 }, { 0, 2, 0 }, { 0, 0, 3 } } };
+	r3Body_SetMassData( body, mass );
+
+	for ( int i = 0; i < 256; ++i )
+	{
+		r3World_Step( world, 0.0078125f, 1 );
+	}
+
+	// For I_x = I_y, the symmetric top factors into a rotation about fixed
+	// spatial angular momentum and a rotation about the local symmetry axis.
+	float tau = 1.2f;
+	r3Vec3 l0 = r3MulMV( mass.inertia, def.angularVelocity );
+	float halfAngleL = tau * r3Length( l0 ) / 4.0f;
+	r3Quat aboutL = { r3MulSV( sinf( halfAngleL ), r3Normalize( l0 ) ), cosf( halfAngleL ) };
+	r3Quat aboutZ = { { 0.0f, 0.0f, -sinf( 0.5f * tau ) }, cosf( 0.5f * tau ) };
+	r3Quat actual = r3Body_GetRotation( body );
+	r3Quat expected = r3MulQuat( aboutL, aboutZ );
+	ENSURE( r3Length( r3Sub( r3RotateVector( actual, r3Vec3_axisX ),
+							 r3RotateVector( expected, r3Vec3_axisX ) ) ) < 2e-4f );
+	ENSURE( r3Length( r3Sub( r3RotateVector( actual, r3Vec3_axisZ ),
+							 r3RotateVector( expected, r3Vec3_axisZ ) ) ) < 2e-4f );
+	r3Vec3 w = r3Body_GetAngularVelocity( body );
+	r3Vec3 l = r3RotateVector( actual, r3MulMV( mass.inertia, r3InvRotateVector( actual, w ) ) );
+	ENSURE( r3Length( r3Sub( l, l0 ) ) < 2e-4f );
+	ENSURE( fabsf( r3Dot( w, l ) - r3Dot( def.angularVelocity, l0 ) ) < 3e-4f );
+	r3DestroyWorld( world );
+	return 0;
+}
+
 int RelativityTest( void )
 {
 	RUN_SUBTEST( FreeParticleMassShellTest );
 	RUN_SUBTEST( HyperbolicMotionTest );
+	RUN_SUBTEST( ThomasPrecessionTest );
+	RUN_SUBTEST( BoostedSpinKinematicsTest );
+	RUN_SUBTEST( TorqueFreeSymmetricTopTest );
 	RUN_SUBTEST( ProperTimeDilationTest );
 	RUN_SUBTEST( SpeedLimitEnforcementTest );
 	RUN_SUBTEST( LorentzContractionTest );

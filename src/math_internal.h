@@ -181,21 +181,14 @@ static inline r3Vec3 r3ArbitraryPerp( r3Vec3 v )
 
 static inline r3Quat r3QuatFromExponentialMap( r3Vec3 v )
 {
-	// Exponential map (Grassia)
-	float threshold = 0.018581361f;
-
 	float angle = r3Length( v );
-	if ( angle < threshold )
+	if ( angle == 0.0f )
 	{
-		// Taylor expansion
-		r3Quat out;
-		out.v = r3MulSV( 0.5f + angle * angle / 48.0f, v );
-		out.s = r3Cos( 0.5f * angle );
-
-		return out;
+		return r3Quat_identity;
 	}
 
-	return r3MakeQuatFromAxisAngle( r3MulSV( 1.0f / angle, v ), angle );
+	float halfAngle = 0.5f * angle;
+	return (r3Quat){ r3MulSV( sinf( halfAngle ) / angle, v ), cosf( halfAngle ) };
 }
 
 /// Integrate rotation from angular velocity

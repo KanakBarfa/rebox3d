@@ -225,6 +225,45 @@ and height-field sensors test contracted overlaps and observe supported linear
 visitor sweeps. Character mover casts,
 planes, and translation-only body time of impact use contracted convex targets.
 
+### Rest-frame spin
+
+For dynamic bodies in SR mode, the angular velocity API uses intrinsic spin
+in radians per second of the center's proper time. Its components use the axes
+of the instantaneous rest frame obtained by a pure boost from the lab. The
+rotation quaternion maps local body axes into these rest-frame axes.
+Prescribed kinematic rotation uses radians per second of lab time.
+
+Let `β` be the center velocity divided by the speed of light and let `n`
+point along it. The body tetrad consists of the unit time axis
+`(γβ, γ)` and three spacelike axes. A rotated body axis `a` has tetrad
+components `(a + (γ - 1)(a · n)n, γ(β · a))`, with the time component last.
+The solver represents this tetrad using the four-momentum and quaternion.
+
+The rest axes follow a velocity-space geodesic through each substep's net
+pre-drift change in center velocity, including applied forces and persistent
+constraints. In the continuous limit this gives Fermi–Walker transport and
+Thomas precession. The circular-orbit reference angle per revolution is
+`-2π(γ - 1)`. [Thomas precession derivation](https://galileoandeinstein.phys.virginia.edu/Elec_Mag/2022_Lectures/EM_68_Thomas_Precession.html)
+
+Intrinsic spin evolves through Euler's equations using rest inertia and
+elapsed proper time. Direct velocity edits prescribe the new boost with
+the current orientation.
+Angular locks restrict both intrinsic spin and the transport rotation.
+Swept impacts update the clock rate at the event. Their impulse and the
+persistent normal solver's impulse still use the translational model.
+
+Geometry is a quasi-rigid equal-lab-time slice. Let `C` be the contraction
+map at the center and `r` a local offset from the center of mass after
+quaternion rotation. The modeled offset on the slice is `C r`.
+The point velocity getters hold the boost fixed and return the center
+velocity plus `C (spin × r) / γ`. The world-point getter takes a point on
+the lab slice, such as a local point mapped through `r3Body_GetAffineTransform`.
+With contraction disabled, `C` is the identity. These instantaneous
+estimates omit changes in the boost during acceleration.
+They approximate rotation when local surface motion is small compared with
+the speed of light. Spin energy and angular work are outside the step energy
+budget. Linear sweeps keep orientation fixed during a flight segment.
+
 ### Elastic and inelastic sphere impacts
 
 In an SR world, the scalar solver handles a pair of dynamic bodies when each
@@ -340,9 +379,9 @@ provide a single point when clipping is unavailable. Contraction invalidates
 rigid-pose recycling. Warm starting reuses contact features when their
 normals and anchors still agree. Persistent restitution uses lab normal
 speed targets at fixed rest mass. The heat model applies to the supported
-swept responses. The model omits contact torque and spin. Contacts with
-friction, conveyor velocities, locked axes, or joints use the classical
-constraint path.
+swept responses. The momentum rows use center velocities and translational
+impulses. Contacts with friction, conveyor velocities, locked axes, or joints
+use the classical constraint path.
 
 Sensor overlaps use contracted visitor geometry. Swept tests cover relative
 translation for convex sensors and linear passage through static mesh and

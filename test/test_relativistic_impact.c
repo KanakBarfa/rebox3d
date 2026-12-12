@@ -1442,6 +1442,7 @@ static int KinematicWallEnergyTest( void )
 		bodyDef = r3DefaultBodyDef();
 		bodyDef.type = r3_dynamicBody;
 		bodyDef.position.x = 4.0;
+		bodyDef.angularVelocity.z = 1.0f;
 		r3BodyId ball = r3CreateBody( world, &bodyDef );
 		r3Sphere sphere = { .radius = 0.5f };
 		r3ShapeId ballShape = r3CreateSphereShape( ball, &shapeDef, &sphere );
@@ -1462,6 +1463,14 @@ static int KinematicWallEnergyTest( void )
 			r3Body_GetPosition( ball ).x - ( 4.0 + ( 0.25 - impactTime ) * expectedSpeed ), 2e-5 );
 		ENSURE_SMALL( r3Body_GetSpeed( ball ) - expectedSpeed, 2e-6 );
 		ENSURE_SMALL( r3Body_GetSpeed( wall ) - 20.0, 1e-8 );
+		// The body is at rest before impact and advances its spin at the outgoing
+		// proper-time rate for the rest of this same substep.
+		double beta = expectedSpeed / c;
+		double spinAngle = impactTime + ( 0.25 - impactTime ) * sqrt( 1.0 - beta * beta );
+		r3Vec3 axis = r3RotateVector( r3Body_GetRotation( ball ), r3Vec3_axisX );
+		ENSURE_SMALL( axis.x - cos( spinAngle ), 2e-6 );
+		ENSURE_SMALL( axis.y - sin( spinAngle ), 2e-6 );
+		ENSURE_SMALL( r3Body_GetProperTime( ball ) - spinAngle, 2e-6 );
 		ENSURE_SMALL( r3Body_GetInternalEnergy( ball ) - expectedHeat, 2e-6 );
 		r3EnergyBudget budget = r3World_GetEnergyBudget( world );
 		ENSURE_SMALL( budget.heatAdded - expectedHeat, 2e-6 );

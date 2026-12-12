@@ -92,7 +92,141 @@ void r3SyncRelativisticSolverVelocity( const r3World* world, const r3Body* body,
 	state->linearVelocity = r3SolverVelocityFromMomentum( sim->momentum, c );
 }
 
-// Integrate velocities, apply damping, and gyroscopic torque
+// Solve I * (omega2 - omega1) + h * cross(omega2, I * omega2) = 0.
+static r3Vec3 r3SolveGyroscopicStep( r3Matrix3 inertia, r3Vec3 omega1, float h )
+{
+	r3Vec3 omega2 = omega1;
+
+	// Symmetric inertia tensor: 6 unique entries (column-major)
+	float i00 = inertia.cx.x;
+	float i01 = inertia.cy.x;
+	float i02 = inertia.cz.x;
+	float i11 = inertia.cy.y;
+	float i12 = inertia.cz.y;
+	float i22 = inertia.cz.z;
+
+	for ( int gyroIteration = 0; gyroIteration < R3_GYROSCOPIC_ITERATIONS; ++gyroIteration )
+	{
+		float w1 = omega2.x;
+		float w2 = omega2.y;
+		float w3 = omega2.z;
+
+		// Iw = I * omega2 (shared between residual and Jacobian)
+		float Iw1 = i00 * w1 + i01 * w2 + i02 * w3;
+		float Iw2 = i01 * w1 + i11 * w2 + i12 * w3;
+		float Iw3 = i02 * w1 + i12 * w2 + i22 * w3;
+
+		// Residual: b = I * (omega2 - omega1) + h * cross(omega2, I * omega2)
+		r3Vec3 dw = r3Sub( omega2, omega1 );
+		r3Vec3 b = {
+			i00 * dw.x + i01 * dw.y + i02 * dw.z + h * ( w2 * Iw3 - w3 * Iw2 ),
+			i01 * dw.x + i11 * dw.y + i12 * dw.z + h * ( w3 * Iw1 - w1 * Iw3 ),
+			i02 * dw.x + i12 * dw.y + i22 * dw.z + h * ( w1 * Iw2 - w2 * Iw1 ),
+		};
+
+		// Jacobian J = I + h * (skew(omega2) * I - skew(I * omega2))
+		// Jacobian derived by Erin Catto, Ph.D. Do not attempt to do this without a Ph.D.
+		// Doubled inertia terms above fold into Iw, e.g. row 2 col 1: i00*w3 - i02*w1 - Iw3.
+		r3Matrix3 J = {
+			{ i00 + h * ( w2 * i02 - w3 * i01 ), i01 + h * ( w3 * i00 - w1 * i02 - Iw3 ),
+			  i02 + h * ( w1 * i01 - w2 * i00 + Iw2 ) },
+			{ i01 + h * ( w2 * i12 - w3 * i11 + Iw3 ), i11 + h * ( w3 * i01 - w1 * i12 ),
+			  i12 + h * ( w1 * i11 - w2 * i01 - Iw1 ) },
+			{ i02 + h * ( w2 * i22 - w3 * i12 - Iw2 ), i12 + h * ( w3 * i02 - w1 * i22 + Iw1 ),
+			  i22 + h * ( w1 * i12 - w2 * i02 ) },
+		};
+
+		omega2 = r3Sub( omega2, r3Solve3( J, b ) );
+	}
+	return omega2;
+}
+
+static r3Vec3 r3LockSpinAxes( uint32_t flags, r3Vec3 spin )
+{
+	spin.x = ( flags & r3_lockAngularX ) ? 0.0f : spin.x;
+	spin.y = ( flags & r3_lockAngularY ) ? 0.0f : spin.y;
+	spin.z = ( flags & r3_lockAngularZ ) ? 0.0f : spin.z;
+	return spin;
+}
+
+// A geodesic between the momentum samples gives Fermi–Walker transport.
+// Its rotation in the canonical boost axes is the holonomy of the
+// velocity-space triangle from rest to the old and new four-velocities.
+void r3TransportRestFrame( r3BodyState* state, r3Vec4d before, r3Vec4d after, double mc )
+{
+	if ( ( state->flags & r3_fixedRotation ) == r3_fixedRotation ||
+		 ( before.x == after.x && before.y == after.y && before.z == after.z ) )
+	{
+		return;
+	}
+
+	// Half-rapidity vectors in the unit ball.
+	double scaleA = 1.0 / ( before.w + mc );
+	double scaleB = 1.0 / ( after.w + mc );
+	r3Vec3d oldMomentum = r3SpatialMomentum( before );
+	r3Vec3d newMomentum = r3SpatialMomentum( after );
+	r3Vec3d a = r3Scale3d( scaleA, oldMomentum );
+	r3Vec3d b = r3Scale3d( scaleB, newMomentum );
+	r3Vec3d delta = r3Scale3d( scaleB, r3Sub3d( newMomentum, oldMomentum ) );
+	r3Vec3d axis = r3Cross3d( delta, a );
+
+	if ( axis.x == 0.0 && axis.y == 0.0 && axis.z == 0.0 )
+	{
+		return;
+	}
+
+	// 1 - dot(a,b), evaluated without cancellation at high gamma.
+	r3Vec3d d = r3Sub3d( b, a );
+	double scalar = mc * scaleA + mc * scaleB + 0.5 * r3Dot3d( d, d );
+	double axisLength = hypot( hypot( axis.x, axis.y ), axis.z );
+	double invNorm = 1.0 / hypot( scalar, axisLength );
+	r3Quat transport = { r3Vec3From3d( r3Scale3d( invNorm, axis ) ), (float)( scalar * invNorm ) };
+	if ( ( state->flags & r3_fixedRotation ) != 0 )
+	{
+		double angle = 2.0 * atan2( axisLength, scalar );
+		r3Vec3 rotation =
+			r3LockSpinAxes( state->flags, r3Vec3From3d( r3Scale3d( angle / axisLength, axis ) ) );
+		transport = r3QuatFromExponentialMap( rotation );
+	}
+
+	state->deltaRotation = r3NormalizeQuat( r3MulQuat( transport, state->deltaRotation ) );
+	state->angularVelocity =
+		r3LockSpinAxes( state->flags, r3RotateVector( transport, state->angularVelocity ) );
+}
+
+// Intrinsic spin is expressed in the canonical boost axes per unit proper time.
+static void r3DriftRestSpin( const r3BodySim* sim, r3BodyState* state, r3Vec3 spin,
+							 float properStep )
+{
+	r3Vec3 rotation = r3MulSV( properStep, spin );
+	if ( r3LengthSquared( rotation ) == 0.0f )
+	{
+		return;
+	}
+
+	bool gyro =
+		( sim->flags & r3_enableGyroscopicTorque ) != 0 && ( state->flags & r3_fixedRotation ) == 0;
+	if ( gyro )
+	{
+		r3Quat pose = r3NormalizeQuat( r3MulQuat( state->deltaRotation, sim->transform.q ) );
+		r3Vec3 localSpin = r3InvRotateVector( pose, spin );
+		r3Vec3 midpoint = r3SolveGyroscopicStep( sim->inertia, localSpin, 0.5f * properStep );
+		// The Cayley rotation pairs with Euler's implicit midpoint equation
+		// and keeps the spatial angular momentum fixed during free drift.
+		r3Vec3 halfStep = r3MulSV( 0.5f * properStep, r3RotateVector( pose, midpoint ) );
+		r3Quat increment = r3NormalizeQuat( (r3Quat){ halfStep, 1.0f } );
+		state->deltaRotation = r3NormalizeQuat( r3MulQuat( increment, state->deltaRotation ) );
+		r3Vec3 endSpin = r3Sub( r3MulSV( 2.0f, midpoint ), localSpin );
+		state->angularVelocity = r3RotateVector( r3MulQuat( increment, pose ), endSpin );
+	}
+	else
+	{
+		state->deltaRotation = r3NormalizeQuat(
+			r3MulQuat( r3QuatFromExponentialMap( rotation ), state->deltaRotation ) );
+	}
+}
+
+// Integrate lab momentum under applied forces, damping, and the speed cap.
 void r3KickRelativisticBody( const r3World* world, const r3Body* body, r3BodySim* sim,
 							 r3BodyState* state, float h, r3EnergyBudget* budget )
 {
@@ -172,12 +306,36 @@ static void r3IntegrateVelocitiesTask( r3SolverBlock block, r3StepContext* conte
 				{
 					context->impactDrifts[i].beforeKick = sim->momentum;
 				}
+				else
+				{
+					context->singleBodyBeforeKick = sim->momentum;
+				}
 				r3KickRelativisticBody( world, body, sim, state, h,
 										context->energyBudgets != NULL ? context->energyBudgets + i
 																	   : NULL );
 			}
 
-			v = r3SolverVelocityFromMomentum( sim->momentum, speedOfLight );
+			state->linearVelocity = r3SolverVelocityFromMomentum( sim->momentum, speedOfLight );
+			if ( body->type == r3_dynamicBody )
+			{
+				double mass = r3BodyMomentumMass( body, sim, speedOfLight );
+				float properStep =
+					(float)( h / r3GammaFromMomentum( sim->momentum, mass, speedOfLight ) );
+				w = state->angularVelocity;
+				if ( sim->torque.x != 0.0f || sim->torque.y != 0.0f || sim->torque.z != 0.0f )
+				{
+					r3Quat pose = r3MulQuat( state->deltaRotation, sim->transform.q );
+					r3Matrix3 invInertia = r3RotateInertia( pose, sim->invInertiaLocal );
+					w = r3MulAdd( w, properStep, r3MulMV( invInertia, sim->torque ) );
+				}
+				state->angularVelocity =
+					r3MulSV( 1.0f / ( 1.0f + properStep * sim->angularDamping ), w );
+			}
+			else
+			{
+				state->angularVelocity = r3MulSV( angularDamping, w );
+			}
+			continue;
 		}
 		else
 		{
@@ -191,66 +349,11 @@ static void r3IntegrateVelocitiesTask( r3SolverBlock block, r3StepContext* conte
 		r3Vec3 angularVelocityDelta = r3MulSV( h, r3MulMV( sim->invInertiaWorld, sim->torque ) );
 		w = r3MulAdd( angularVelocityDelta, angularDamping, w );
 
-		// Gyroscopic torque by solving this nonlinear equation using Newton-Raphson.
-		// I * (w2 - w1) + h * cross(w2, I * w2) = 0
-		// This is all done in local coordinates where the Jacobian is easier to compute.
-		// This improves the simulation of long skinny bodies.
-		// If the principal inertia values of I are roughly equal (isotropic) then
-		// cross(w2, I * w2) ~= 0, so this can be skipped.
 		if ( sim->flags & r3_enableGyroscopicTorque )
 		{
-			// Uniform heat scaling cancels from the torque-free angular equation.
-			// Get current rotation.
-			r3Quat q0 = sim->transform.q;
-			r3Quat q = r3MulQuat( state->deltaRotation, q0 );
-
-			// Compute local angular velocity
-			r3Vec3 omega1 = r3InvRotateVector( q, w );
-			r3Vec3 omega2 = omega1;
-
-			// Symmetric inertia tensor: 6 unique entries (column-major)
-			float i00 = sim->inertia.cx.x;
-			float i01 = sim->inertia.cy.x;
-			float i02 = sim->inertia.cz.x;
-			float i11 = sim->inertia.cy.y;
-			float i12 = sim->inertia.cz.y;
-			float i22 = sim->inertia.cz.z;
-
-			for ( int gyroIteration = 0; gyroIteration < R3_GYROSCOPIC_ITERATIONS; ++gyroIteration )
-			{
-				float w1 = omega2.x;
-				float w2 = omega2.y;
-				float w3 = omega2.z;
-
-				// Iw = I * omega2 (shared between residual and Jacobian)
-				float Iw1 = i00 * w1 + i01 * w2 + i02 * w3;
-				float Iw2 = i01 * w1 + i11 * w2 + i12 * w3;
-				float Iw3 = i02 * w1 + i12 * w2 + i22 * w3;
-
-				// Residual: b = I * (omega2 - omega1) + h * cross(omega2, I * omega2)
-				r3Vec3 dw = r3Sub( omega2, omega1 );
-				r3Vec3 b = {
-					i00 * dw.x + i01 * dw.y + i02 * dw.z + h * ( w2 * Iw3 - w3 * Iw2 ),
-					i01 * dw.x + i11 * dw.y + i12 * dw.z + h * ( w3 * Iw1 - w1 * Iw3 ),
-					i02 * dw.x + i12 * dw.y + i22 * dw.z + h * ( w1 * Iw2 - w2 * Iw1 ),
-				};
-
-				// Jacobian J = I + h * (skew(omega2) * I - skew(I * omega2))
-				// Jacobian derived by Erin Catto, Ph.D. Do not attempt to do this without a Ph.D.
-				// Doubled inertia terms above fold into Iw, e.g. row 2 col 1: i00*w3 - i02*w1 - Iw3.
-				r3Matrix3 J = {
-					{ i00 + h * ( w2 * i02 - w3 * i01 ), i01 + h * ( w3 * i00 - w1 * i02 - Iw3 ),
-					  i02 + h * ( w1 * i01 - w2 * i00 + Iw2 ) },
-					{ i01 + h * ( w2 * i12 - w3 * i11 + Iw3 ), i11 + h * ( w3 * i01 - w1 * i12 ),
-					  i12 + h * ( w1 * i11 - w2 * i01 - Iw1 ) },
-					{ i02 + h * ( w2 * i22 - w3 * i12 - Iw2 ), i12 + h * ( w3 * i02 - w1 * i22 + Iw1 ),
-					  i22 + h * ( w1 * i12 - w2 * i02 ) },
-				};
-
-				omega2 = r3Sub( omega2, r3Solve3( J, b ) );
-			}
-
-			w = r3RotateVector( q, omega2 );
+			r3Quat q = r3MulQuat( state->deltaRotation, sim->transform.q );
+			r3Vec3 localSpin = r3InvRotateVector( q, w );
+			w = r3RotateVector( q, r3SolveGyroscopicStep( sim->inertia, localSpin, h ) );
 		}
 
 		state->linearVelocity = v;
@@ -287,24 +390,45 @@ static void r3IntegratePositionsTask( r3SolverBlock block, r3StepContext* contex
 		r3Vec3 w = state->angularVelocity;
 
 		// Motion locks - these can be viewed as a constraint that come last
-		w.x = ( state->flags & r3_lockAngularX ) ? 0.0f : w.x;
-		w.y = ( state->flags & r3_lockAngularY ) ? 0.0f : w.y;
-		w.z = ( state->flags & r3_lockAngularZ ) ? 0.0f : w.z;
+		w = r3LockSpinAxes( state->flags, w );
+		double spinTime = h;
+		bool useRestSpin = false;
 
 		if ( isSpecialRelativity )
 		{
+			const r3Body* body = world->bodies.data + sim->bodyId;
+			useRestSpin = body->type == r3_dynamicBody;
 			if ( context->impactDrifts == NULL || context->impactDrifts[i].shape == NULL )
 			{
-				const r3Body* body = world->bodies.data + sim->bodyId;
 				r3SyncRelativisticSolverVelocity( world, body, sim, state );
-				double gamma = r3GammaFromMomentum(
-					sim->momentum, r3BodyMomentumMass( body, sim, world->speedOfLight ),
-					world->speedOfLight );
-				sim->properTime += properTimeStep / gamma;
+				double c = world->speedOfLight;
+				double mass = r3BodyMomentumMass( body, sim, c );
+				if ( context->impactDrifts == NULL && useRestSpin && body->mass > 0.0f )
+				{
+					r3TransportRestFrame( state, context->singleBodyBeforeKick, sim->momentum,
+										  mass * c );
+					w = state->angularVelocity;
+				}
+				double gamma = r3GammaFromMomentum( sim->momentum, mass, c );
+				double elapsed = properTimeStep / gamma;
+				sim->properTime += elapsed;
+				if ( useRestSpin )
+				{
+					spinTime = elapsed;
+				}
 
 				r3Vec3d velocity = r3VelocityFromMomentum( sim->momentum, world->speedOfLight );
 				state->deltaPosition =
 					r3Add( state->deltaPosition, r3Vec3From3d( r3Scale3d( (double)h, velocity ) ) );
+			}
+			else
+			{
+				double elapsed = context->impactDrifts[i].elapsedProperTime;
+				sim->properTime += elapsed;
+				if ( useRestSpin )
+				{
+					spinTime = elapsed;
+				}
 			}
 		}
 		else
@@ -323,16 +447,25 @@ static void r3IntegratePositionsTask( r3SolverBlock block, r3StepContext* contex
 			state->deltaPosition = r3MulAdd( state->deltaPosition, h, v );
 		}
 
-		// Clamp to max angular speed
-		if ( r3Dot( w, w ) > maxAngularSpeedSquared && ( state->flags & r3_allowFastRotation ) == 0 )
+		// The existing cap limits the intrinsic angular displacement per lab step.
+		float spinRateScale = useRestSpin ? (float)( spinTime / properTimeStep ) : 1.0f;
+		if ( r3Dot( w, w ) * spinRateScale * spinRateScale > maxAngularSpeedSquared &&
+			 ( state->flags & r3_allowFastRotation ) == 0 )
 		{
-			float ratio = maxAngularSpeed / r3Length( w );
+			float ratio = maxAngularSpeed / ( spinRateScale * r3Length( w ) );
 			w = r3MulSV( ratio, w );
 			state->flags |= r3_isSpeedCapped;
 		}
 
 		state->angularVelocity = w;
-		state->deltaRotation = r3IntegrateRotation( state->deltaRotation, r3MulSV( h, w ) );
+		if ( useRestSpin )
+		{
+			r3DriftRestSpin( sim, state, w, (float)spinTime );
+		}
+		else
+		{
+			state->deltaRotation = r3IntegrateRotation( state->deltaRotation, r3MulSV( h, w ) );
+		}
 	}
 
 	r3TracyCZoneEnd( integrate_positions );

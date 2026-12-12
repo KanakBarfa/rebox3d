@@ -640,6 +640,8 @@ R3_API r3Vec3 r3Body_GetWorldVector( r3BodyId bodyId, r3Vec3 localVector );
 R3_API r3Vec3 r3Body_GetLinearVelocity( r3BodyId bodyId );
 
 /// Get the angular velocity of a body in radians per second.
+/// In special relativity mode, dynamic body spin uses proper time and the pure-boost rest-frame
+/// axes.
 R3_API r3Vec3 r3Body_GetAngularVelocity( r3BodyId bodyId );
 
 /// Set the linear velocity of a body at the center of mass. Usually in meters per second.
@@ -647,6 +649,8 @@ R3_API r3Vec3 r3Body_GetAngularVelocity( r3BodyId bodyId );
 R3_API void r3Body_SetLinearVelocity( r3BodyId bodyId, r3Vec3 linearVelocity );
 
 /// Set the angular velocity of a body in radians per second.
+/// In special relativity mode, dynamic body spin uses proper time and the pure-boost rest-frame
+/// axes.
 R3_API void r3Body_SetAngularVelocity( r3BodyId bodyId, r3Vec3 angularVelocity );
 
 /// Set the velocity to reach the given transform after a given time step.
@@ -658,9 +662,12 @@ R3_API void r3Body_SetTargetTransform( r3BodyId bodyId, r3WorldTransform target,
 									   bool wake );
 
 /// Get the linear velocity of a local point attached to a body. Usually in meters per second.
+/// In special relativity mode, a dynamic body point velocity holds the instantaneous boost fixed.
 R3_API r3Vec3 r3Body_GetLocalPointVelocity( r3BodyId bodyId, r3Vec3 localPoint );
 
 /// Get the linear velocity of a world point attached to a body. Usually in meters per second.
+/// In special relativity mode, give the point on the equal-lab-time slice. A dynamic body point
+/// velocity holds the instantaneous boost fixed.
 R3_API r3Vec3 r3Body_GetWorldPointVelocity( r3BodyId bodyId, r3Pos worldPoint );
 
 /// Apply a force at a world point. If the force is not applied at the center of mass,

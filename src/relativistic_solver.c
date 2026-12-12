@@ -505,6 +505,12 @@ void r3FinishSleepingImpacts( r3StepContext* context )
 		*sim = sleeper->sim;
 		state->linearVelocity = sleeper->state.linearVelocity;
 		sim->center = r3OffsetPos( sim->center, sleeper->state.deltaPosition );
+		if ( r3LengthSquared( sleeper->state.deltaRotation.v ) > 0.0f )
+		{
+			sim->transform.q =
+				r3NormalizeQuat( r3MulQuat( sleeper->state.deltaRotation, sim->transform.q ) );
+			sim->invInertiaWorld = r3RotateInertia( sim->transform.q, sim->invInertiaLocal );
+		}
 		sim->transform.p = r3OffsetPos(
 			sim->center, r3Neg( r3RotateVector( sim->transform.q, sim->localCenter ) ) );
 		sim->center0 = sim->center;
@@ -554,7 +560,7 @@ static void r3AdvanceImpactBodies( r3StepContext* context, double time )
 			r3ImpactSleeper* sleeper = r3GetImpactSleeper( context, i );
 			if ( sleeper == NULL )
 			{
-				r3ImpactSim( context, i )->properTime += time * drift->inverseGamma;
+				drift->elapsedProperTime += time * drift->inverseGamma;
 			}
 			else if ( sleeper->active )
 			{
@@ -1188,16 +1194,26 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
 	for ( int i = 0; i < awakeCount; ++i )
 	{
 		r3BodySim* sim = r3ImpactSim( context, i );
+		r3BodyState* state = r3ImpactState( context, i );
 		const r3Body* body = world->bodies.data + sim->bodyId;
 		const r3Shape* shape = r3FirstImpactShape( world, body );
 		r3ImpactDrift* drift = r3GetImpactDrift( context, i );
+		if ( body->type == r3_dynamicBody && body->mass > 0.0f )
+		{
+			// Forces and persistent constraint impulses act before this drift.
+			// Their net boost vanishes for a body in translational equilibrium.
+			r3SyncRelativisticSolverVelocity( world, body, sim, state );
+			double c = world->speedOfLight;
+			double mass = r3BodyMomentumMass( body, sim, c );
+			r3TransportRestFrame( state, drift->beforeKick, sim->momentum, mass * c );
+		}
 		drift->analyticSphere = shape != NULL && r3IsRelativisticSphereBody( body, sim, shape );
 		drift->shape = world->enableContinuous || drift->analyticSphere ? shape : NULL;
 		drift->hadSphereImpact = false;
+		drift->elapsedProperTime = 0.0;
 		if ( drift->shape != NULL )
 		{
-			r3SyncRelativisticSolverVelocity( world, body, sim, r3ImpactState( context, i ) );
-			drift->displacement = r3ToVec3d( r3ImpactState( context, i )->deltaPosition );
+			drift->displacement = r3ToVec3d( state->deltaPosition );
 			drift->positionRoundoff = r3SpherePositionRoundoff( sim->center, drift->displacement );
 			drift->radius =
 				r3Length3d( r3ToVec3d( sim->maxExtent ) ) * ( 1.0 + 4.0 * FLT_EPSILON ) +
@@ -1217,6 +1233,10 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
 			sleeper->drift.hadSphereImpact = false;
 			r3KickRelativisticBody( world, body, sim, &sleeper->state, context->h,
 									context->energyBudgets != NULL ? &sleeper->budget : NULL );
+			double c = world->speedOfLight;
+			double mass = r3BodyMomentumMass( body, sim, c );
+			r3TransportRestFrame( &sleeper->state, sleeper->drift.beforeKick, sim->momentum,
+								  mass * c );
 			sleeper->state.linearVelocity =
 				r3SolverVelocityFromMomentum( sim->momentum, world->speedOfLight );
 			r3UpdateImpactMotion( world, body, sim, &sleeper->drift );

@@ -360,6 +360,8 @@ typedef struct r3BodyDef
 	r3Vec3 linearVelocity;
 
 	/// The initial angular velocity of the body. Radians per second.
+	/// In special relativity mode, dynamic body spin uses proper time and the pure-boost rest-frame
+	/// axes.
 	r3Vec3 angularVelocity;
 
 	/// Linear damping is used to reduce the linear velocity. The damping parameter

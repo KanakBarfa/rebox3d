@@ -12,6 +12,7 @@ ReBox3d is a 3D physics engine with a Box3D-style C API. The release goal is spe
 | Stage 3 · Elastic sphere impacts | Complete. The scalar world solver advances smooth sphere pairs to swept contact and resolves their elastic response. Head-on and oblique solutions, boosted four-momentum, and accelerated impact convergence pass. | Wider contact coverage in Stage 5. |
 | Stage 4 · Inelastic sphere impacts | Complete. The scalar sphere solver stores dissipated energy as heat, updates invariant mass and inertia, and passes four-momentum audits in the COM and boosted lab frames. | Dissipative friction and spin in Stage 6. |
 | Stage 5 · Shapes, queries, and contact coverage | Complete. Contracted convex queries and sweeps, frictionless persistent normal constraints, multipoint hull manifolds, connected elastic swept impacts, and moving sensor sweeps have regression coverage. | Spin, friction, and joints in Stage 6. |
+| Stage 6 · Spin, friction, and joints | In progress. Proper-time spin and force-driven Fermi–Walker transport pass circular-orbit and symmetric-top checks. Point velocity queries use the instantaneous equal-time boost. | Spin-aware contact impulses, frictional heating, and relativistic joints. |
 | Geometry and constraints | Solid queries and contacts use lab-time contraction. The frictionless normal solver and swept collision paths work in canonical momentum. | Spin-aware contacts, friction, and joints. |
 | Energy and replay | Body getters expose heat and translational energy. The SR step budget reports applied-force and swept moving-wall work, linear damping, speed-cap losses, and swept impact heat. The classical recording path and tests exist. | Preserve SR configuration and state through replay and checkpoints. |
 
@@ -139,7 +140,9 @@ The [simulation guide](docs/simulation.md#contracted-contacts-and-sweeps) descri
 
 ## Stage 6 · Spin, friction, and joints
 
-Specify rest-frame spin, local frames, and the equal-time geometry approximation for rotating bodies. Implement tetrad and Fermi–Walker transport, torque-free rotation, and spin-aware contact-point velocities. Define friction in the contact frame and connect its dissipation to Stage 4. Port joints progressively using representative distance, revolute, and motor constraints before the rest of the Box3D surface.
+The [simulation guide](docs/simulation.md#rest-frame-spin) specifies the body tetrad, spin, and equal-time geometry. The first increment implements proper-time Euler rotation and Fermi–Walker transport for force-driven motion. Analytic tests cover Thomas precession, torque-free spin, and boosted point velocity.
+
+Next, use the same spin kinematics in the scalar contact solver. Define friction in the contact frame and connect its dissipation to Stage 4. Port joints progressively using representative distance, revolute, and motor constraints before the rest of the Box3D surface.
 
 **Exit criteria**
 
