@@ -641,6 +641,62 @@ typedef struct r3ShapeDef
 /// @ingroup shape
 R3_API r3ShapeDef r3DefaultShapeDef( void );
 
+/// Energy components of a body, in the world's energy units (mass times squared speed).
+/// @ingroup body
+typedef struct r3BodyEnergyBreakdown
+{
+	/// Cold rest energy in special relativity mode. Zero in classical mode.
+	double coldRestEnergy;
+
+	/// Stored internal energy measured in the body's rest frame.
+	double restFrameHeat;
+
+	/// Rotational kinetic energy using rest-frame inertia and angular velocity.
+	/// In classical mode this is the Newtonian rotational energy.
+	double restFrameSpinEnergy;
+
+	/// Center-of-mass kinetic energy in the lab, including translation of stored heat in SR.
+	double labTranslationalKineticEnergy;
+
+	/// The legacy total energy. The SR value includes cold rest energy and stored heat.
+	double labMassShellEnergy;
+
+	/// Energy used by the SR friction audit. Includes spin in the invariant energy at fixed
+	/// canonical spatial momentum. In classical mode this sums translation and spin.
+	double labSpinInclusiveEnergy;
+} r3BodyEnergyBreakdown;
+
+/// Version 1 lab-frame energy and spatial momentum, in world units.
+/// Divide energy by c to express all four components in momentum units.
+typedef struct r3EnergyMomentumV1
+{
+	double energy;
+	double momentum[3];
+} r3EnergyMomentumV1;
+
+/// Version 1 balance of enabled, massive dynamic bodies over an SR step.
+/// The energy convention includes stored heat and spin at fixed spatial momentum.
+typedef struct r3EnergyAuditV1
+{
+	r3EnergyMomentumV1 before, after;
+	/// Energy change evaluated with cold rest energy removed to preserve precision.
+	double energyChange;
+	/// Signed work from force, torque, and supported prescribed-surface interactions.
+	double externalWork;
+	/// Positive energy removed by the audited linear and angular damping operators.
+	double dampingLoss;
+	/// Positive energy removed by audited translational speed caps.
+	double speedCapLoss;
+	/// Net signed energy change during SR joint responses, including warm starts and bias.
+	double jointWork;
+	/// Rest-frame heat generated during the step. Already included in body energy.
+	double heatAdded;
+	/// Change left over after the measured work, damping, and caps are applied.
+	double unresolvedEnergy;
+	/// True after an advancing SR step with energy accounting enabled.
+	bool valid;
+} r3EnergyAuditV1;
+
 /// Energy changes measured during the latest special-relativity world step.
 /// All values use the world's energy units (mass times squared speed).
 /// @ingroup world

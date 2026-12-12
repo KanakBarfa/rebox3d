@@ -2227,6 +2227,17 @@ r3Vec3 r3Body_GetMomentum( r3BodyId bodyId )
 	return r3MulSV( body->mass, state->linearVelocity );
 }
 
+static double r3ClassicalTranslationalEnergy( const r3Body* body, const r3BodyState* state )
+{
+	if ( state == NULL )
+	{
+		return 0.0;
+	}
+
+	double speed = r3Length( state->linearVelocity );
+	return 0.5 * body->mass * speed * speed;
+}
+
 double r3Body_GetTotalEnergy( r3BodyId bodyId )
 {
 	r3World* world = r3GetUnlockedWorld( bodyId.world0 );
@@ -2247,14 +2258,7 @@ double r3Body_GetTotalEnergy( r3BodyId bodyId )
 		return r3TotalEnergy( sim->momentum, world->speedOfLight );
 	}
 
-	r3BodyState* state = r3GetBodyState( world, body );
-	if ( state == NULL )
-	{
-		return 0.0;
-	}
-
-	double speed = (double)r3Length( state->linearVelocity );
-	return 0.5 * (double)body->mass * speed * speed;
+	return r3ClassicalTranslationalEnergy( body, r3GetBodyState( world, body ) );
 }
 
 double r3Body_GetKineticEnergy( r3BodyId bodyId )
@@ -2278,14 +2282,84 @@ double r3Body_GetKineticEnergy( r3BodyId bodyId )
 								world->speedOfLight );
 	}
 
-	r3BodyState* state = r3GetBodyState( world, body );
-	if ( state == NULL )
+	return r3ClassicalTranslationalEnergy( body, r3GetBodyState( world, body ) );
+}
+
+r3BodyEnergyBreakdown r3Body_GetEnergyBreakdown( r3BodyId bodyId )
+{
+	r3BodyEnergyBreakdown energy = { 0 };
+	r3World* world = r3GetUnlockedWorld( bodyId.world0 );
+	if ( world == NULL )
 	{
-		return 0.0;
+		return energy;
 	}
 
-	double speed = (double)r3Length( state->linearVelocity );
-	return 0.5 * (double)body->mass * speed * speed;
+	r3Body* body = r3GetBodyFullId( world, bodyId );
+	const r3BodySim* sim = r3GetBodySim( world, body );
+	energy.restFrameHeat = sim->internalEnergy;
+	if ( body->type != r3_dynamicBody || body->mass <= 0.0f )
+	{
+		return energy;
+	}
+
+	const r3BodyState* state = r3GetBodyState( world, body );
+	if ( state != NULL )
+	{
+		energy.restFrameSpinEnergy =
+			r3RestSpinEnergy( sim->inertia, r3GetBodyMassScale( world, body, sim ),
+							  sim->transform.q, state->angularVelocity );
+	}
+
+	if ( world->relativityMode == r3_relativitySpecial )
+	{
+		double c = world->speedOfLight;
+		double restMass = r3BodyMomentumMass( body, sim, c );
+		energy.coldRestEnergy = ( body->mass * c ) * c;
+		energy.labTranslationalKineticEnergy = r3KineticEnergy( sim->momentum, restMass, c );
+		energy.labMassShellEnergy = r3TotalEnergy( sim->momentum, c );
+		energy.labSpinInclusiveEnergy =
+			c * r3EnergyOverCWithSpin( sim->momentum, restMass * c, energy.restFrameSpinEnergy, c );
+	}
+	else
+	{
+		energy.labTranslationalKineticEnergy = r3ClassicalTranslationalEnergy( body, state );
+		energy.labMassShellEnergy = energy.labTranslationalKineticEnergy;
+		energy.labSpinInclusiveEnergy = energy.labMassShellEnergy + energy.restFrameSpinEnergy;
+	}
+
+	return energy;
+}
+
+r3BodyEnergySample r3SampleBodyEnergy( const r3Body* body, const r3BodySim* sim,
+									   const r3BodyState* state, r3Quat pose, double c )
+{
+	double spin =
+		state != NULL ? r3MeasureBodySpin( body, sim, pose, state->angularVelocity, c ) : 0.0;
+	double mass = r3BodyMomentumMass( body, sim, c );
+	r3Vec4d momentum = r3MomentumWithSpin( sim->momentum, mass * c, spin, c );
+	double kinetic = r3KineticEnergy( momentum, mass + ( spin / c ) / c, c );
+	return (r3BodyEnergySample){ momentum, kinetic, spin };
+}
+
+r3EnergyMomentumV1 r3Body_GetEnergyMomentumV1( r3BodyId bodyId )
+{
+	r3World* world = r3GetUnlockedWorld( bodyId.world0 );
+	if ( world == NULL || world->relativityMode != r3_relativitySpecial )
+	{
+		return (r3EnergyMomentumV1){ 0 };
+	}
+
+	r3Body* body = r3GetBodyFullId( world, bodyId );
+	if ( body->type != r3_dynamicBody || body->mass <= 0.0f )
+	{
+		return (r3EnergyMomentumV1){ 0 };
+	}
+
+	const r3BodySim* sim = r3GetBodySim( world, body );
+	r3BodyEnergySample sample = r3SampleBodyEnergy( body, sim, r3GetBodyState( world, body ),
+													sim->transform.q, world->speedOfLight );
+	r3Vec4d p = sample.momentum;
+	return (r3EnergyMomentumV1){ p.w * world->speedOfLight, { p.x, p.y, p.z } };
 }
 
 double r3Body_GetRapidity( r3BodyId bodyId )

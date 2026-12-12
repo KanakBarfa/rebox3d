@@ -278,6 +278,24 @@ static inline double r3BodyMomentumMass( const r3Body* body, const r3BodySim* si
 			   : 1.0;
 }
 
+typedef struct r3BodyEnergySample
+{
+	r3Vec4d momentum;
+	double kineticEnergy;
+	double restSpinEnergy;
+} r3BodyEnergySample;
+
+static inline double r3MeasureBodySpin( const r3Body* body, const r3BodySim* sim, r3Quat pose,
+										r3Vec3 angularVelocity, double c )
+{
+	double massScale = r3BodyMomentumMass( body, sim, c ) / body->mass;
+	return r3RestSpinEnergy( sim->inertia, massScale, pose, angularVelocity );
+}
+
+// Only massive dynamic bodies participate in this energy convention.
+r3BodyEnergySample r3SampleBodyEnergy( const r3Body* body, const r3BodySim* sim,
+									   const r3BodyState* state, r3Quat pose, double c );
+
 void r3RefreshBodyEffectiveMass( const r3World* world, const r3Body* body, r3BodySim* sim );
 void r3RefreshBodyContactIndices( r3World* world, r3Body* body );
 

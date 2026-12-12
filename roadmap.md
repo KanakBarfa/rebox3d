@@ -13,7 +13,7 @@ ReBox3d is a 3D physics engine with a Box3D-style C API. The release goal is spe
 | Stage 4 · Inelastic sphere impacts | Complete. The scalar sphere solver stores dissipated energy as heat, updates invariant mass and inertia, and passes four-momentum audits in the COM and boosted lab frames. | Dissipative friction and spin in Stage 6. |
 | Stage 5 · Shapes, queries, and contact coverage | Complete. Contracted convex queries and sweeps, frictionless persistent normal constraints, multipoint hull manifolds, connected elastic swept impacts, and moving sensor sweeps have regression coverage. | Spin, friction, and joints in Stage 6. |
 | Stage 6 · Spin, friction, and joints | Complete for the documented scalar model. Proper-time spin, spin-aware persistent contacts, contact-frame friction and heat, and every velocity-solving joint type have regression coverage. | Validate and clarify the supported SR model before Stage 7. |
-| Pre–Stage 7 · SR model validation | Cross-frame event tests and explicit solver dispatch are in place. | Settle the energy and momentum contract after the causal prototype. |
+| Pre–Stage 7 · SR model validation | Cross-frame tests, explicit solver dispatch, energy and momentum V1, and the 1D causal prototype are complete. | Carry their results into Stage 7 and the 3D causal design. |
 | Geometry and constraints | Solid queries, contacts, and joint anchors use lab-time contraction in supported configurations. Scalar contact, swept collision, and joint impulses work in canonical momentum. | Release compatibility and performance validation. |
 | Energy and replay | Body getters expose heat and translational energy. The SR step budget reports applied-force and moving-support work, linear damping, speed-cap losses, swept impact heat, and persistent sliding heat. The classical recording path and tests exist. | Preserve SR configuration and state through replay and checkpoints. |
 
@@ -152,19 +152,19 @@ The [simulation guide](docs/simulation.md#rest-frame-spin) specifies the body te
 
 ## Before Stage 7 · Validate the SR model
 
-Use the completed **B and D** harnesses to identify which path ran and where results diverge across frames. Develop **C and the 1D prototype for A** in parallel. The current energy breakdown can come first. Use the rod's stress, strain energy, and momentum balance to inform the new energy contract.
+Use the cross-frame harness and fallback report to evaluate supported responses. The energy and momentum V1 contract covers the quasi-rigid engine, with the 1D rod providing a reference for the stress-energy of deforming material.
 
 - **B · Cross-frame consistency.** `RelativisticFramesTest` transforms timestamped swept events, proper times, and outgoing four-momenta to a shared frame. It covers transverse-boosted oblique collisions, an accelerating compound, boosted spin, multi-body impacts, moving-body friction, and an accelerating distance joint. Three timestep resolutions measure refinement and persistent discrepancies. Opposite boosts reverse the order of a pair of spatially separated contacts. [Cross-frame results](docs/simulation.md#cross-frame-validation)
-- **C · Energy and momentum.** Expose the current mass-shell energy, stored heat, and rotational energy with their frames and units. Use the 1D prototype to specify how physically modeled elastic energy and local momentum fit with rotation, inertia, and work. Use conservation tests across contact, force, and joint paths. Introduce the new energy contract through a versioned API.
+- **C · Energy and momentum.** `r3Body_GetEnergyMomentumV1` and `r3World_GetEnergyAuditV1` use a shared spin-inclusive energy convention with heat and double-precision momentum. The balance measures force, torque, contact heat, damping, caps, and joint work. Tests exercise isolated impacts, forces, and joints. The 1D prototype validates the local stress-energy convention for material strain. [Energy and momentum V1](docs/simulation.md#per-body-energy-diagnostics)
 - **D · Explicit solver fallback.** Compatibility reports the reason and a representative interaction when using an inherited contact, joint, or CCD response. Strict SR dispatch requires support and reports rejected responses while the world advances. Keep using these diagnostics to track conversions of unsupported configurations. [Solver policy](docs/simulation.md#unsupported-solver-responses)
 
 ## Finite-speed force propagation
 
 The quasi-rigid solver can transfer load across a connected island on one lab-time slice. The center-of-mass speed cap bounds body motion. A three-body distance-joint fixture with two units of separation and `c = 10` transfers momentum to the far body within one `1/1024 s` step, while light takes `0.2 s` to cross the initial separation.
 
-Address **A** with a separate causal mechanics track. Start with a one-dimensional relativistic elastic rod and use the exact light-speed characteristic solution as a reference. Apply loads and contact at local boundary events. Compare a perturbed rod with a control before the wavefront arrives, then check arrival, reflections, four-momentum balance including boundary work, and agreement under boosts. Then test a smooth pulse before shock formation in a material with subluminal sound speed. Verify its wavefront and quiet exterior under a boost. [Relativistic rod reference](https://arxiv.org/abs/1406.0634)
+The **A · 1D prototype** covers a prescribed piston, free-end reflection, local contact and separation of identical rods, and a smooth subluminal pulse before shock formation. `CausalRodTest` compares events and conservation across boosted slices. The pulse inversion stays inside the past light cone and uses no stencil or remap. [Prototype and test scope](docs/simulation.md#one-dimensional-causal-rod-prototype)
 
-Keep a pulse-chain characterization of the quasi-rigid path. A causal solver must verify the numerical domain of dependence as well as the material equations. Check that stepping, boundary updates, and any remapping keep dependencies inside the light cone. Use the 1D results to choose the design and scope of the 3D work. Extending the guarantee to 3D means representing local inertia and strain within bodies, exchanging momentum at local contacts, and transmitting joint loads through material or local interfaces.
+A causal solver must verify the numerical domain of dependence as well as the material equations. Check that stepping, boundary updates, and any remapping keep dependencies inside the light cone. Use the 1D results to choose the design and scope of the 3D work. Extending the guarantee to 3D means representing local inertia and strain within bodies, exchanging momentum at local contacts, and transmitting joint loads through material or local interfaces.
 
 ## Stage 7 · SR release and default transition
 
@@ -172,7 +172,7 @@ Finish versioned recording and replay for the SR world configuration, canonical 
 
 Complete the Box3D feature parity checklist for supported bodies, shapes, compounds, joints, queries, events, replay, and multithreading. Specify SR semantics wherever a compatible API name has different units or frame conventions.
 
-Replay and determinism development for the documented quasi-rigid mode can proceed alongside the causal mechanics track. Freeze the replay format after B and D have established the supported behavior, the 1D prototype for A has informed C, and the energy and momentum contract is settled.
+Replay and determinism development for the documented quasi-rigid mode can proceed alongside the causal mechanics track. Use the verified SR dispatch behavior and energy and momentum V1 contract when versioning the replay format.
 
 Decide the default's scope from that evidence. The supported collision, joint, query, and replay paths must meet their exit criteria. Require zero classical responses across the supported SR default configurations. A causal default requires completed 3D causality validation across all features it supports. Keep an explicit classical option and run the Box3D compatibility suite in that mode. Tag the release after documentation, samples, and performance checks pass.
 

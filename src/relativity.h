@@ -176,6 +176,21 @@ static inline r3Vec3 r3SolverVelocityFromMomentum( r3Vec4d momentum, double spee
 	return result;
 }
 
+static inline double r3RestSpinEnergy( r3Matrix3 coldInertia, double massScale, r3Quat pose,
+									   r3Vec3 spin )
+{
+	r3Vec3 localSpin = r3InvRotateVector( pose, spin );
+	return 0.5 * massScale * r3Dot( localSpin, r3MulMV( coldInertia, localSpin ) );
+}
+
+// Diagnostic mass shell at fixed spatial momentum. Spin does not change the
+// canonical mass shell used for translation.
+static inline double r3EnergyOverCWithSpin( r3Vec4d momentum, double restMomentum,
+											double spinEnergy, double c )
+{
+	return hypot( r3Length3d( r3SpatialMomentum( momentum ) ), restMomentum + spinEnergy / c );
+}
+
 static inline double r3TotalEnergy( r3Vec4d momentum, double speedOfLight )
 {
 	return momentum.w * speedOfLight;
@@ -187,6 +202,24 @@ static inline double r3EnergyChangeAtFixedMass( r3Vec4d before, r3Vec4d after, d
 	r3Vec3d a = r3SpatialMomentum( before );
 	r3Vec3d b = r3SpatialMomentum( after );
 	return ( speedOfLight / ( before.w + after.w ) ) * r3Dot3d( r3Sub3d( b, a ), r3Add3d( b, a ) );
+}
+
+// Keep the spatial components and apply the energy convention used by the audit.
+static inline r3Vec4d r3MomentumWithSpin( r3Vec4d momentum, double restMomentum, double spinEnergy,
+										  double c )
+{
+	momentum.w = r3EnergyOverCWithSpin( momentum, restMomentum, spinEnergy, c );
+	return momentum;
+}
+
+// Spin changes the invariant energy. Taking the difference of squares avoids
+// subtracting two large cold rest energies when measuring small angular work.
+static inline double r3EnergyChangeFromSpin( r3Vec4d momentum, double restMomentum, double from,
+											 double to, double c )
+{
+	double a = r3EnergyOverCWithSpin( momentum, restMomentum, from, c );
+	double b = r3EnergyOverCWithSpin( momentum, restMomentum, to, c );
+	return ( to - from ) * ( 2.0 * restMomentum + ( from + to ) / c ) / ( a + b );
 }
 
 static inline double r3KineticEnergy( r3Vec4d momentum, double restMass, double speedOfLight )

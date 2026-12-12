@@ -2,11 +2,14 @@
 
 set(RBOX3D_TEST_FILES
     main.c
+    causal_rod.c
+    causal_rod.h
 	test_allocator.c
     test_bitset.c
 	test_body.c
 	test_body_query.c
 	test_broad_phase.c
+    test_causal_rod.c
     test_collision.c
     test_compat.c
     test_compound.c

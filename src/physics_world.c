@@ -1105,6 +1105,60 @@ static void r3Collide( r3StepContext* context )
 	r3TracyCZoneEnd( collide );
 }
 
+typedef struct r3EnergySum
+{
+	double sum, correction;
+} r3EnergySum;
+
+static void r3AddEnergy( r3EnergySum* energy, double value )
+{
+	// Neumaier's compensated sum keeps small changes next to large heat or kinetic terms.
+	double sum = energy->sum + value;
+	energy->correction += fabs( energy->sum ) >= fabs( value ) ? ( energy->sum - sum ) + value
+															   : ( value - sum ) + energy->sum;
+	energy->sum = sum;
+}
+
+static r3EnergySum r3SampleWorldEnergy( r3World* world, r3EnergyMomentumV1* momentum )
+{
+	r3EnergySum excess = { 0 };
+	double c = world->speedOfLight;
+	// Reduce in stable ID order, so sleep and wake transitions preserve summation order.
+	for ( int i = 0; i < world->bodies.count; ++i )
+	{
+		r3Body* body = world->bodies.data + i;
+		if ( body->setIndex < r3_awakeSet || body->type != r3_dynamicBody || body->mass <= 0.0f )
+		{
+			continue;
+		}
+		const r3BodySim* sim = r3GetBodySim( world, body );
+		r3BodyEnergySample sample =
+			r3SampleBodyEnergy( body, sim, r3GetBodyState( world, body ), sim->transform.q, c );
+		r3AddEnergy( &excess, sample.kineticEnergy );
+		r3AddEnergy( &excess, sample.restSpinEnergy );
+		r3AddEnergy( &excess, sim->internalEnergy );
+		momentum->energy += sample.momentum.w * c;
+		momentum->momentum[0] += sample.momentum.x;
+		momentum->momentum[1] += sample.momentum.y;
+		momentum->momentum[2] += sample.momentum.z;
+	}
+	return excess;
+}
+
+void r3AccumulateEnergyStepWork( r3World* world, const r3EnergyStepWork* work )
+{
+	world->energyBudget.externalWork += work->legacy.externalWork;
+	world->energyBudget.dampingLoss += work->legacy.dampingLoss;
+	world->energyBudget.speedCapLoss += work->legacy.speedCapLoss;
+	world->energyBudget.heatAdded += work->legacy.heatAdded;
+	r3EnergyAuditV1* audit = &world->energyAudit;
+	audit->externalWork += work->legacy.externalWork + work->externalWorkCorrection;
+	audit->dampingLoss += work->legacy.dampingLoss + work->dampingLossCorrection;
+	audit->speedCapLoss += work->legacy.speedCapLoss + work->speedCapLossCorrection;
+	audit->jointWork += work->jointWork;
+	audit->heatAdded += work->legacy.heatAdded;
+}
+
 void r3World_Step( r3WorldId worldId, float timeStep, int subStepCount )
 {
 	r3World* world = r3GetUnlockedWorldFromId( worldId );
@@ -1137,6 +1191,11 @@ void r3World_Step( r3WorldId worldId, float timeStep, int subStepCount )
 
 	world->profile = (r3Profile){ 0 };
 	world->energyBudget = (r3EnergyBudget){ 0 };
+	world->energyAudit = (r3EnergyAuditV1){ 0 };
+	bool auditEnergy = timeStep > 0.0f && world->enableEnergyAccounting &&
+					   world->relativityMode == r3_relativitySpecial;
+	r3EnergySum energyBefore =
+		auditEnergy ? r3SampleWorldEnergy( world, &world->energyAudit.before ) : (r3EnergySum){ 0 };
 	world->relativityFallbackReport = (r3RelativityFallbackReport){ 0 };
 
 	world->activeTaskCount = 0;
@@ -1239,6 +1298,17 @@ void r3World_Step( r3WorldId worldId, float timeStep, int subStepCount )
 		}
 		r3OverlapSensors( world );
 		world->profile.sensors = r3GetMilliseconds( sensorTicks );
+	}
+
+	if ( auditEnergy )
+	{
+		r3EnergyAuditV1* audit = &world->energyAudit;
+		r3EnergySum energyAfter = r3SampleWorldEnergy( world, &audit->after );
+		audit->energyChange = ( energyAfter.sum - energyBefore.sum ) +
+							  ( energyAfter.correction - energyBefore.correction );
+		audit->unresolvedEnergy = audit->energyChange - ( audit->externalWork - audit->dampingLoss -
+														  audit->speedCapLoss + audit->jointWork );
+		audit->valid = true;
 	}
 
 	world->profile.step = r3GetMilliseconds( stepTicks );
@@ -2488,6 +2558,12 @@ r3EnergyBudget r3World_GetEnergyBudget( r3WorldId worldId )
 {
 	const r3World* world = r3GetUnlockedWorldFromId( worldId );
 	return world != NULL ? world->energyBudget : (r3EnergyBudget){ 0 };
+}
+
+r3EnergyAuditV1 r3World_GetEnergyAuditV1( r3WorldId worldId )
+{
+	const r3World* world = r3GetUnlockedWorldFromId( worldId );
+	return world != NULL ? world->energyAudit : (r3EnergyAuditV1){ 0 };
 }
 
 void r3World_SetIsotropicInertiaTolerance( r3WorldId worldId, float tolerance )

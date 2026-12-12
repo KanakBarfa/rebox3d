@@ -337,6 +337,67 @@ spin-inclusive energy audit is described below. Direct state edits, impulses
 between steps, other angular work, and work by persistent normal constraints
 and joints are outside this balance.
 
+#### Per-body energy diagnostics
+
+`r3Body_GetEnergyBreakdown` reports the cold rest energy, stored rest-frame
+heat, rest-frame rotational kinetic energy, and lab-frame translational
+kinetic energy alongside both lab energy measures. All fields use mass
+times speed squared. For a massive dynamic body in SR mode,
+
+- `labMassShellEnergy` is the energy used by the translational integrator,
+  `hypot(c |p|, E_cold + Q)`.
+- `labSpinInclusiveEnergy` is the friction audit's energy at the same
+  canonical spatial momentum, `hypot(c |p|, E_cold + Q + K_spin)`.
+- `labTranslationalKineticEnergy` subtracts `E_cold + Q` from the mass-shell
+  energy. It includes the cost of translating the stored heat.
+
+The rest-frame spin term uses `0.5 ω · Iω` with the heat-scaled inertia.
+The existing total and kinetic energy getters use their translational
+definitions. In classical mode, the spin-inclusive field sums Newtonian
+translation and rotation. Stored heat is reported as a separate field.
+Bodies without dynamic mass expose their stored internal energy only.
+
+**Energy and momentum V1.** `r3Body_GetEnergyMomentumV1` returns the
+spin-inclusive lab energy and canonical spatial momentum in double
+precision. The quasi-rigid integrator evolves translation with its
+heat-inclusive mass shell and evolves spin as a separate degree of freedom. The
+accounting convention includes spin as invariant energy at fixed momentum
+and is shared by the body query, friction audit, and the world balance.
+
+`r3World_GetEnergyAuditV1` reports the before and after totals of enabled,
+massive dynamic bodies when the latest advancing SR step uses energy
+accounting. Its energy change is formed from compensated sums of heat,
+spin, and kinetic energy, with the constant cold rest energy removed from
+the difference. The balance is
+
+```text
+energyChange = externalWork - dampingLoss - speedCapLoss + jointWork + unresolvedEnergy
+```
+
+The work term includes applied force and torque, and work reported by
+supported prescribed-surface responses. The damping term includes angular
+damping. Joint work measures the net change across SR warm starts, velocity
+solves, and bias corrections. This can include numerical loss or energy
+injection by a motor. Heat is a rest-frame conversion inside the energy
+balance. Keep it in the reported body energy instead of adding it again
+as external work. Use a zero-duration step to clear the report.
+
+The unresolved term exposes changes outside the audited operators. These
+include persistent normal recovery and relaxation effects, speed removed at
+angular motion limits, sleeping losses, compatibility responses, and the
+difference between the spin-inclusive convention and swept responses that
+solve the translational mass shell. Use the separate fallback report for
+unsupported response dispatch. The V1 balance gives a common accounting
+contract for the quasi-rigid engine. It exposes the effects of approximations that
+can violate covariance or alter total energy.
+
+For elastic material the corresponding lab energy and momentum are
+integrals of `T00` and `T0i/c` over the chosen lab slice. Include heat and
+constitutive strain energy in local rest energy before transforming the
+stress-energy tensor. Material under stress contributes momentum flux.
+The test rod implements this convention. Quasi-rigid joint bias and springs
+remain measured joint work until the solver represents material strain.
+
 #### Contracted contacts and sweeps
 
 The translational model uses an equal-lab-time geometry slice. Each linear
@@ -485,6 +546,42 @@ handoff to persistent contact are part of collision detection and scheduling.
 A handoff preserves the protected pose until persistent dispatch can evaluate
 the contact policy. Recording and replay of SR world settings are tracked in
 Stage 7.
+
+### One-dimensional causal rod prototype
+
+`CausalRodTest` exercises an exact characteristic model with a rod initially
+at rest, a prescribed piston at its left end, and a free right end. The
+piston starts at one event and launches a compression front at light speed.
+The free end reflects it as a release front. The current solution covers
+the approach of that reflected front back to the piston. The test compares
+the unperturbed region with a relaxed control, checks both fronts in three
+inertial frames, and verifies energy, momentum, and material-length balance
+on equal-time slices with piston work and impulse included. The model uses
+the light-speed elastic equation of state. [Relativistic elasticity of rigid rods and strings](https://arxiv.org/html/1406.0634)
+
+For this material the proper energy density is `ρ₀(1 + n²)/2`, where
+`n` is the proper material density relative to its relaxed value.
+The excess energy above relaxed material is `ρ₀(n − 1)²/2` per unit of
+current proper length. The prototype integrates that excess by material
+element and obtains lab energy and momentum from the full stress-energy
+tensor.
+
+The identical-rod contact fixture follows two initially relaxed rods
+through first contact, reflected release, and separation. Pressure and
+velocity match locally at their common contact during compression.
+Perturbed and quiet regions are separated by null characteristics and
+the combined four-momentum agrees in three boosted frames.
+
+The subluminal fixture uses a compact, smooth simple wave and the
+constant-sound-speed equation of state. Each sample inverts its
+characteristic within the backward light cone on the initial slice.
+The closed-form exterior state and the bounded inversion prevent a
+numerical precursor. Tests check the transformed acoustic front and
+interior crest, and integrate the excess stress-energy over refined lab
+slices in three frames. The solver enforces a pre-shock time bound.
+This characteristic prototype uses no spatial stencil or remap. A separate
+distance-joint chain test reproduces same-step momentum transmission in
+the quasi-rigid solver. [Relativistic elasticity of rigid rods and strings](https://arxiv.org/html/1406.0634)
 
 ### Cross-frame validation
 

@@ -401,6 +401,29 @@ static int CappedSphereImpactTest( void )
 	return 0;
 }
 
+static int EnergyAuditHeatTest( void )
+{
+	r3WorldDef def = ImpactWorldDef();
+	r3WorldId world = r3CreateWorld( &def );
+	r3ShapeId shape;
+	r3BodyId a =
+		MakeImpactBody( world, (r3Pos){ -3, 0, 0 }, (r3Vec3){ 40, 0, 0 }, 1.0f, false, &shape );
+	r3Shape_SetRestitution( shape, 0.25f );
+	r3BodyId b =
+		MakeImpactBody( world, (r3Pos){ 3, 0, 0 }, (r3Vec3){ -40, 0, 0 }, 1.0f, false, &shape );
+	r3Shape_SetRestitution( shape, 0.25f );
+	r3World_Step( world, 0.125f, 2 );
+	r3EnergyAuditV1 audit = r3World_GetEnergyAuditV1( world );
+	ENSURE( audit.valid && audit.heatAdded > 1.0 );
+	ENSURE_SMALL( audit.heatAdded - r3Body_GetInternalEnergy( a ) - r3Body_GetInternalEnergy( b ),
+				  1e-10 );
+	ENSURE_SMALL( audit.energyChange, 1e-9 );
+	ENSURE_SMALL( audit.unresolvedEnergy, 1e-9 );
+	ENSURE_SMALL( audit.after.momentum[0] - audit.before.momentum[0], 1e-10 );
+	r3DestroyWorld( world );
+	return 0;
+}
+
 static int SleepingImpactTargetTest( void )
 {
 	r3WorldDef def = ImpactWorldDef();
@@ -1505,6 +1528,8 @@ static int StaticFrictionHeatTest( void )
 		float dt = 1.0f / 64.0f;
 		r3World_Step( world, dt, 1 );
 		energy[trial] = TotalEnergyWithSpin( ball );
+		r3BodyEnergyBreakdown breakdown = r3Body_GetEnergyBreakdown( ball );
+		ENSURE_SMALL( breakdown.labSpinInclusiveEnergy - energy[trial], 1e-7 );
 		heat[trial] = r3Body_GetInternalEnergy( ball );
 		ENSURE_SMALL( r3World_GetEnergyBudget( world ).heatAdded - heat[trial], 1e-12 );
 		ENSURE_SMALL( r3Body_GetLinearVelocity( ball ).y, 1e-5 );
@@ -2518,6 +2543,7 @@ int RelativisticImpactTest( void )
 	RUN_SUBTEST( GrazingAndFilteredImpactTest );
 	RUN_SUBTEST( TouchingImpactTest );
 	RUN_SUBTEST( CappedSphereImpactTest );
+	RUN_SUBTEST( EnergyAuditHeatTest );
 	RUN_SUBTEST( SleepingImpactTargetTest );
 	RUN_SUBTEST( SequentialSphereImpactTest );
 	RUN_SUBTEST( TranslatedStepBoundaryImpactTest );

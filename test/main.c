@@ -30,6 +30,7 @@ extern int BitTest( void );
 extern int BodyTest( void );
 extern int BodyQueryTest( void );
 extern int BroadPhaseTest( void );
+extern int CausalRodTest( void );
 extern int CollisionTest( void );
 extern int CompatTest( void );
 extern int CompoundTest( void );
@@ -115,6 +116,7 @@ int main( int argc, char** argv )
 	MAYBE_RUN_TEST( BodyTest );
 	MAYBE_RUN_TEST( BodyQueryTest );
 	MAYBE_RUN_TEST( BroadPhaseTest );
+	MAYBE_RUN_TEST( CausalRodTest );
 	MAYBE_RUN_TEST( CollisionTest );
 	MAYBE_RUN_TEST( CompatTest );
 	MAYBE_RUN_TEST( CompoundTest );

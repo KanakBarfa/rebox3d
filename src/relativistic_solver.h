@@ -77,9 +77,9 @@ typedef struct r3StaticFlight
 
 r3StaticImpact r3SweepImpactAgainstStatics( r3World* world, r3BodySim* sim, int shapeId,
 											r3StaticFlight flight );
-struct r3EnergyBudget;
+struct r3EnergyStepWork;
 void r3KickRelativisticBody( const r3World* world, const r3Body* body, r3BodySim* sim,
-							 r3BodyState* state, float h, struct r3EnergyBudget* budget );
+							 r3BodyState* state, float h, struct r3EnergyStepWork* budget );
 void r3SyncRelativisticSolverVelocity( const r3World* world, const r3Body* body, r3BodySim* sim,
 									   r3BodyState* state );
 void r3TransportRestFrame( r3BodyState* state, r3Vec4d before, double beforeMassC, r3Vec4d after,

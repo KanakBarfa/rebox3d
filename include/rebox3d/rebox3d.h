@@ -277,6 +277,9 @@ R3_API bool r3World_GetEnergyAccounting( r3WorldId worldId );
 /// Includes work from applied forces and supported moving-surface interactions.
 R3_API r3EnergyBudget r3World_GetEnergyBudget( r3WorldId worldId );
 
+/// Get the audit for the latest advancing special-relativity step with energy accounting enabled.
+R3_API r3EnergyAuditV1 r3World_GetEnergyAuditV1( r3WorldId worldId );
+
 /// Set the tolerance for gyroscopic torque. [0, 1]
 /// @note modifying this only affects new bodies or bodies that get their mass updated.
 R3_API void r3World_SetIsotropicInertiaTolerance( r3WorldId worldId, float tolerance );
@@ -753,6 +756,14 @@ R3_API double r3Body_GetTotalEnergy( r3BodyId bodyId );
 
 /// Get the lab-frame translational kinetic energy.
 R3_API double r3Body_GetKineticEnergy( r3BodyId bodyId );
+
+/// Get the mass-shell and spin-inclusive energy diagnostics for a body. For bodies without
+/// dynamic mass, only the stored internal energy is reported.
+R3_API r3BodyEnergyBreakdown r3Body_GetEnergyBreakdown( r3BodyId bodyId );
+
+/// Get spin-inclusive lab energy and canonical spatial momentum in double precision.
+/// Returns zero outside special relativity mode and for bodies without dynamic mass.
+R3_API r3EnergyMomentumV1 r3Body_GetEnergyMomentumV1( r3BodyId bodyId );
 
 /// Get the translational rapidity magnitude. Returns 0 in classical mode.
 R3_API double r3Body_GetRapidity( r3BodyId bodyId );

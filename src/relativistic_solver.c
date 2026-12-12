@@ -356,7 +356,7 @@ typedef struct r3ImpactSleeper
 	r3BodySim sim;
 	r3BodyState state;
 	r3ImpactDrift drift;
-	r3EnergyBudget budget;
+	r3EnergyStepWork budget;
 	uint64_t queryStamp;
 	bool active;
 } r3ImpactSleeper;
@@ -399,7 +399,7 @@ static r3ImpactDrift* r3GetImpactDrift( r3StepContext* context, int index )
 	return sleeper != NULL ? &sleeper->drift : context->impactDrifts + index;
 }
 
-static r3EnergyBudget* r3ImpactBudget( r3StepContext* context, int index )
+static r3EnergyStepWork* r3ImpactBudget( r3StepContext* context, int index )
 {
 	r3ImpactSleeper* sleeper = r3GetImpactSleeper( context, index );
 	return sleeper != NULL ? &sleeper->budget : context->energyBudgets + index;
@@ -534,9 +534,7 @@ void r3FinishSleepingImpacts( r3StepContext* context )
 								  .transform = sim->transform,
 								  .bodyId = { body->id + 1, world->worldId, body->generation } };
 		r3Array_Push( world->bodyMoveEvents, event );
-		world->energyBudget.externalWork += sleeper->budget.externalWork;
-		world->energyBudget.speedCapLoss += sleeper->budget.speedCapLoss;
-		world->energyBudget.heatAdded += sleeper->budget.heatAdded;
+		r3AccumulateEnergyStepWork( world, &sleeper->budget );
 	}
 	r3StackFree( &world->stack, sleeping->bodyIndices );
 	r3StackFree( &world->stack, sleeping->active );
@@ -594,10 +592,20 @@ static void r3SetImpactMomentum( r3StepContext* context, int index, r3Vec4d outg
 									 world->maxLinearSpeed );
 	if ( context->energyBudgets != NULL )
 	{
-		r3EnergyBudget* budget = r3ImpactBudget( context, index );
-		budget->heatAdded += heat;
-		budget->speedCapLoss +=
-			r3EnergyChangeAtFixedMass( sim->momentum, outgoing, world->speedOfLight );
+		r3EnergyStepWork* budget = r3ImpactBudget( context, index );
+		budget->legacy.heatAdded += heat;
+		double c = world->speedOfLight;
+		double cap = r3EnergyChangeAtFixedMass( sim->momentum, outgoing, c );
+		budget->legacy.speedCapLoss += cap;
+		if ( cap != 0.0 )
+		{
+			r3Quat pose = r3MulQuat( state->deltaRotation, sim->transform.q );
+			double spin = r3MeasureBodySpin( body, sim, pose, state->angularVelocity, c );
+			r3Vec4d beforeCap = r3MomentumWithSpin( outgoing, mass * c, spin, c );
+			r3Vec4d afterCap = r3MomentumWithSpin( sim->momentum, mass * c, spin, c );
+			budget->speedCapLossCorrection +=
+				r3EnergyChangeAtFixedMass( afterCap, beforeCap, c ) - cap;
+		}
 	}
 	if ( sim->momentum.w != outgoing.w )
 	{
@@ -1534,7 +1542,8 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepInde
 					r3Vec3d impulse =
 						r3Sub3d( r3SpatialMomentum( outgoingA ),
 								 r3SpatialMomentum( r3ImpactSim( context, hitA )->momentum ) );
-					r3ImpactBudget( context, hitA )->externalWork += r3Dot3d( impulse, velocity );
+					r3ImpactBudget( context, hitA )->legacy.externalWork +=
+						r3Dot3d( impulse, velocity );
 				}
 			}
 			r3SetImpactMomentum( context, hitA, outgoingA, heatA );

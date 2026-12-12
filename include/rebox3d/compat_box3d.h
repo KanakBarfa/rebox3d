@@ -775,6 +775,9 @@
 #define b3PrismaticJoint_SetTargetTranslation r3PrismaticJoint_SetTargetTranslation
 #define b3Profile r3Profile
 #define b3EnergyBudget r3EnergyBudget
+#define b3BodyEnergyBreakdown r3BodyEnergyBreakdown
+#define b3EnergyMomentumV1 r3EnergyMomentumV1
+#define b3EnergyAuditV1 r3EnergyAuditV1
 #define b3Quat r3Quat
 #define b3Quat_identity r3Quat_identity
 #define b3QueryCompound r3QueryCompound
@@ -1229,6 +1232,7 @@
 #define b3World_SetEnergyAccounting r3World_SetEnergyAccounting
 #define b3World_GetEnergyAccounting r3World_GetEnergyAccounting
 #define b3World_GetEnergyBudget r3World_GetEnergyBudget
+#define b3World_GetEnergyAuditV1 r3World_GetEnergyAuditV1
 #define b3Body_GetAffineTransform r3Body_GetAffineTransform
 #define b3Body_GetRestMass r3Body_GetRestMass
 #define b3Body_GetRelativisticMass r3Body_GetRelativisticMass
@@ -1237,6 +1241,8 @@
 #define b3Body_GetMomentum r3Body_GetMomentum
 #define b3Body_GetTotalEnergy r3Body_GetTotalEnergy
 #define b3Body_GetKineticEnergy r3Body_GetKineticEnergy
+#define b3Body_GetEnergyBreakdown r3Body_GetEnergyBreakdown
+#define b3Body_GetEnergyMomentumV1 r3Body_GetEnergyMomentumV1
 #define b3Body_GetRapidity r3Body_GetRapidity
 #define b3Body_GetProperTime r3Body_GetProperTime
 #define b3Body_GetInternalEnergy r3Body_GetInternalEnergy

@@ -1705,9 +1705,186 @@ static int TorqueFreeSymmetricTopTest( void )
 	return 0;
 }
 
+static int BodyEnergyBreakdownTest( void )
+{
+	for ( int mode = 0; mode < 2; ++mode )
+	{
+		bool sr = mode == 1;
+		r3WorldDef def = r3DefaultWorldDef();
+		def.relativityMode = sr ? r3_relativitySpecial : r3_relativityOff;
+		def.gravityModel = r3_gravityModelOff;
+		def.speedOfLight = 100.0;
+		def.enableSleep = false;
+		r3WorldId world = r3CreateWorld( &def );
+
+		r3BodyDef bodyDef = r3DefaultBodyDef();
+		bodyDef.type = r3_dynamicBody;
+		bodyDef.rotation = r3MakeQuatFromAxisAngle( r3Vec3_axisZ, 0.5f * R3_PI );
+		r3BodyId body = r3CreateBody( world, &bodyDef );
+		r3MassData mass = { .mass = 2.0f, .inertia = { { 2, 0, 0 }, { 0, 4, 0 }, { 0, 0, 5 } } };
+		r3Body_SetMassData( body, mass );
+		r3Body_SetLinearVelocity( body, (r3Vec3){ 60, 0, 0 } );
+		r3Body_SetAngularVelocity( body, (r3Vec3){ -3, 0, 0 } );
+		r3Body_SetInternalEnergy( body, 5000.0 );
+
+		r3BodyEnergyBreakdown energy = r3Body_GetEnergyBreakdown( body );
+		ENSURE( energy.restFrameHeat == 5000.0 );
+		ENSURE( energy.coldRestEnergy == ( sr ? 20000.0 : 0.0 ) );
+		ENSURE_SMALL( energy.restFrameSpinEnergy - ( sr ? 22.5 : 18.0 ), 1e-5 );
+		ENSURE_SMALL( energy.labTranslationalKineticEnergy - ( sr ? 6250.0 : 3600.0 ), 1e-9 );
+		ENSURE_SMALL( energy.labMassShellEnergy - ( sr ? 31250.0 : 3600.0 ), 1e-9 );
+		double expectedSpinInclusive = sr ? hypot( 18750.0, 25022.5 ) : 3618.0;
+		ENSURE_SMALL( energy.labSpinInclusiveEnergy - expectedSpinInclusive, 1e-5 );
+		ENSURE( energy.labMassShellEnergy == r3Body_GetTotalEnergy( body ) );
+		ENSURE( energy.labTranslationalKineticEnergy == r3Body_GetKineticEnergy( body ) );
+
+		bodyDef.type = r3_kinematicBody;
+		r3BodyId prescribed = r3CreateBody( world, &bodyDef );
+		r3Body_SetInternalEnergy( prescribed, 2.0 );
+		energy = r3Body_GetEnergyBreakdown( prescribed );
+		ENSURE( energy.restFrameHeat == 2.0 && energy.labSpinInclusiveEnergy == 0.0 );
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
+static int EnergyAuditForceAndTorqueTest( void )
+{
+	r3WorldDef def = r3DefaultWorldDef();
+	def.relativityMode = r3_relativitySpecial;
+	def.gravityModel = r3_gravityModelOff;
+	def.speedOfLight = 100.0;
+	def.maximumLinearSpeed = 30.0f;
+	def.enableSleep = false;
+	r3WorldId world = r3CreateWorld( &def );
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	bodyDef.type = r3_dynamicBody;
+	bodyDef.linearDamping = 2.0f;
+	bodyDef.angularDamping = 3.0f;
+	r3BodyId body = r3CreateBody( world, &bodyDef );
+	r3MassData mass = { .mass = 2.0f, .inertia = { { 4, 0, 0 }, { 0, 4, 0 }, { 0, 0, 4 } } };
+	r3Body_SetMassData( body, mass );
+	r3Body_SetInternalEnergy( body, 5000.0 );
+	r3Body_SetLinearVelocity( body, (r3Vec3){ 20, 0, 0 } );
+	r3Body_SetAngularVelocity( body, (r3Vec3){ 0, 0, 2 } );
+	r3Body_ApplyForceToCenter( body, (r3Vec3){ 2400, 0, 0 }, true );
+	r3Body_ApplyTorque( body, (r3Vec3){ 0, 0, 20 }, true );
+
+	const float dt = 0.0625f;
+	const double c = def.speedOfLight;
+	const double restEnergy = 25000.0;
+	const double inertia = 5.0;
+	const double spin = 0.5 * inertia * 4.0;
+	double p0 = ( restEnergy / c ) * 0.2 / sqrt( 1.0 - 0.2 * 0.2 );
+	double p1 = p0 + 2400.0 * dt;
+	double p2 = p1 / ( 1.0 + 2.0 * dt );
+	double inverseGamma = sqrt( 1.0 - 0.3 * 0.3 );
+	double p3 = ( restEnergy / c ) * 0.3 / inverseGamma;
+	double spinAfterTorque = 2.0 + 20.0 * dt * inverseGamma / inertia;
+	double spinAfterDamping = spinAfterTorque / ( 1.0 + 3.0 * dt * inverseGamma );
+	double e0 = hypot( c * p0, restEnergy + spin );
+	double e1 = hypot( c * p1, restEnergy + spin );
+	double e2 = hypot( c * p2, restEnergy + spin );
+	double e3 = hypot( c * p3, restEnergy + spin );
+	double e4 = hypot( c * p3, restEnergy + 0.5 * inertia * spinAfterTorque * spinAfterTorque );
+	double e5 = hypot( c * p3, restEnergy + 0.5 * inertia * spinAfterDamping * spinAfterDamping );
+
+	r3World_Step( world, dt, 1 );
+	r3EnergyAuditV1 audit = r3World_GetEnergyAuditV1( world );
+	ENSURE( audit.valid );
+	ENSURE_SMALL( audit.before.energy - e0, 1e-8 );
+	ENSURE_SMALL( audit.after.energy - e5, 5e-6 );
+	ENSURE_SMALL( audit.after.momentum[0] - p3, 1e-9 );
+	ENSURE_SMALL( audit.externalWork - ( e1 - e0 + e4 - e3 ), 5e-6 );
+	ENSURE_SMALL( audit.dampingLoss - ( e1 - e2 + e4 - e5 ), 5e-6 );
+	ENSURE_SMALL( audit.speedCapLoss - ( e2 - e3 ), 1e-8 );
+	ENSURE_SMALL( audit.unresolvedEnergy, 5e-6 );
+	ENSURE( audit.jointWork == 0.0 && audit.heatAdded == 0.0 );
+
+	r3EnergyMomentumV1 sample = r3Body_GetEnergyMomentumV1( body );
+	r3BodyEnergyBreakdown breakdown = r3Body_GetEnergyBreakdown( body );
+	ENSURE( sample.energy == audit.after.energy && sample.momentum[0] == audit.after.momentum[0] );
+	ENSURE( sample.energy == breakdown.labSpinInclusiveEnergy );
+	r3World_Step( world, 0.0f, 1 );
+	ENSURE( !r3World_GetEnergyAuditV1( world ).valid );
+	r3World_SetEnergyAccounting( world, false );
+	r3World_Step( world, dt, 1 );
+	ENSURE( !r3World_GetEnergyAuditV1( world ).valid );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int EnergyAuditPrecisionTest( void )
+{
+	r3WorldDef def = r3DefaultWorldDef();
+	def.relativityMode = r3_relativitySpecial;
+	def.gravityModel = r3_gravityModelOff;
+	def.speedOfLight = 1e8;
+	def.enableSleep = false;
+	r3WorldId world = r3CreateWorld( &def );
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	bodyDef.type = r3_dynamicBody;
+	r3BodyId hot = r3CreateBody( world, &bodyDef );
+	r3BodyId moving = r3CreateBody( world, &bodyDef );
+	r3Body_SetMassData( hot, (r3MassData){ .mass = 1.0f } );
+	r3Body_SetMassData( moving, (r3MassData){ .mass = 2.0f } );
+	r3Body_SetInternalEnergy( hot, 1e20 );
+	r3Body_ApplyForceToCenter( moving, (r3Vec3){ 32, 0, 0 }, true );
+	r3World_Step( world, 0.125f, 1 );
+
+	r3EnergyAuditV1 audit = r3World_GetEnergyAuditV1( world );
+	ENSURE( audit.valid && audit.before.energy == audit.after.energy );
+	ENSURE_SMALL( audit.energyChange - 4.0, 1e-12 );
+	ENSURE_SMALL( audit.externalWork - 4.0, 1e-12 );
+	ENSURE_SMALL( audit.after.momentum[0] - 4.0, 1e-12 );
+	ENSURE_SMALL( audit.unresolvedEnergy, 1e-12 );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int EnergyAuditJointWorkTest( void )
+{
+	r3WorldDef def = r3DefaultWorldDef();
+	def.relativityMode = r3_relativitySpecial;
+	def.relativityFallbackPolicy = r3_relativityFallbackStrict;
+	def.gravityModel = r3_gravityModelOff;
+	def.speedOfLight = 100.0;
+	def.enableSleep = false;
+	r3WorldId world = r3CreateWorld( &def );
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	bodyDef.type = r3_dynamicBody;
+	bodyDef.position.x = -1.0;
+	r3BodyId a = r3CreateBody( world, &bodyDef );
+	bodyDef.position.x = 1.0;
+	r3BodyId b = r3CreateBody( world, &bodyDef );
+	r3Body_SetMassData( a, (r3MassData){ .mass = 1.0f } );
+	r3Body_SetMassData( b, (r3MassData){ .mass = 1.0f } );
+	r3Body_SetLinearVelocity( a, (r3Vec3){ -8, 0, 0 } );
+	r3Body_SetLinearVelocity( b, (r3Vec3){ 8, 0, 0 } );
+	r3DistanceJointDef joint = r3DefaultDistanceJointDef();
+	joint.base.bodyIdA = a;
+	joint.base.bodyIdB = b;
+	joint.length = 2.0f;
+	r3CreateDistanceJoint( world, &joint );
+
+	r3World_Step( world, 1.0f / 32.0f, 4 );
+	r3EnergyAuditV1 audit = r3World_GetEnergyAuditV1( world );
+	ENSURE( audit.valid && audit.jointWork < -1.0 );
+	ENSURE( audit.externalWork == 0.0 && audit.heatAdded == 0.0 );
+	ENSURE_SMALL( audit.energyChange - audit.jointWork, 1e-10 );
+	ENSURE_SMALL( audit.after.momentum[0] - audit.before.momentum[0], 1e-10 );
+	ENSURE_SMALL( audit.unresolvedEnergy, 1e-10 );
+	r3DestroyWorld( world );
+	return 0;
+}
+
 int RelativityTest( void )
 {
 	RUN_SUBTEST( FreeParticleMassShellTest );
+	RUN_SUBTEST( BodyEnergyBreakdownTest );
+	RUN_SUBTEST( EnergyAuditForceAndTorqueTest );
+	RUN_SUBTEST( EnergyAuditPrecisionTest );
+	RUN_SUBTEST( EnergyAuditJointWorkTest );
 	RUN_SUBTEST( HyperbolicMotionTest );
 	RUN_SUBTEST( ThomasPrecessionTest );
 	RUN_SUBTEST( BoostedSpinKinematicsTest );

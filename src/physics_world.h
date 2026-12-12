@@ -76,6 +76,17 @@ static inline bool r3AllowsClassicalResponse( r3RelativityMode mode,
 	return mode == r3_relativityOff || policy == r3_relativityFallbackCompatibility;
 }
 
+typedef struct r3EnergyStepWork
+{
+	r3EnergyBudget legacy;
+	double externalWorkCorrection;
+	double dampingLossCorrection;
+	double speedCapLossCorrection;
+	double jointWork;
+} r3EnergyStepWork;
+
+void r3AccumulateEnergyStepWork( r3World* world, const r3EnergyStepWork* work );
+
 bool r3FallbackPairPrecedes( r3ShapeId a, r3ShapeId b, const r3RelativityFallbackEntry* entry );
 void r3ReportShapeFallback( r3RelativityFallbackEntry* entry, uint16_t worldId, const r3Shape* a,
 							const r3Shape* b, bool skip );
@@ -256,6 +267,7 @@ typedef struct r3World
 	bool contractShapes;
 	bool enableEnergyAccounting;
 	r3EnergyBudget energyBudget;
+	r3EnergyAuditV1 energyAudit;
 	float hitEventThreshold;
 	float restitutionThreshold;
 	int restitutionIterations;

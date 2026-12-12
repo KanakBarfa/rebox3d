@@ -1688,11 +1688,58 @@ void r3PrepareJoint( r3JointSim* joint, r3StepContext* context )
 	joint->resetImpulses = false;
 }
 
+static bool r3AuditsJointEnergy( const r3JointSim* joint, const r3StepContext* context )
+{
+	return context->energyBudgets != NULL && joint->solverPath == r3_jointSolverMomentum &&
+		   joint->type != r3_filterJoint;
+}
+
+static void r3ReadJointEnergy( const r3JointSim* joint, r3StepContext* context,
+							   r3BodyEnergySample energy[2], bool accumulate )
+{
+	const int ids[] = { joint->bodyIdA, joint->bodyIdB };
+	double c = context->world->speedOfLight;
+	for ( int i = 0; i < 2; ++i )
+	{
+		const r3Body* body = context->world->bodies.data + ids[i];
+		if ( body->setIndex != r3_awakeSet || body->type != r3_dynamicBody || body->mass <= 0.0f )
+		{
+			continue;
+		}
+
+		const r3BodySim* sim = context->sims + body->localIndex;
+		const r3BodyState* state = context->states + body->localIndex;
+		r3Quat pose = r3MulQuat( state->deltaRotation, sim->transform.q );
+		r3BodyEnergySample sample = r3SampleBodyEnergy( body, sim, state, pose, c );
+		if ( accumulate )
+		{
+			double mC = r3BodyMomentumMass( body, sim, c ) * c;
+			double spin = energy[i].restSpinEnergy;
+			r3Vec4d afterLinear = r3MomentumWithSpin( sample.momentum, mC, spin, c );
+			double linear = r3EnergyChangeAtFixedMass( energy[i].momentum, afterLinear, c );
+			double angular =
+				r3EnergyChangeFromSpin( sample.momentum, mC, spin, sample.restSpinEnergy, c );
+			context->energyBudgets[body->localIndex].jointWork += linear + angular;
+		}
+		else
+		{
+			energy[i] = sample;
+		}
+	}
+}
+
 void r3WarmStartJoint( r3JointSim* joint, r3StepContext* context )
 {
 	if ( !r3JointSolverAuthorized( joint, context->world->relativityMode ) )
 	{
 		return;
+	}
+
+	bool audit = r3AuditsJointEnergy( joint, context );
+	r3BodyEnergySample energy[2] = { 0 };
+	if ( audit )
+	{
+		r3ReadJointEnergy( joint, context, energy, false );
 	}
 
 	switch ( joint->type )
@@ -1743,6 +1790,11 @@ void r3WarmStartJoint( r3JointSim* joint, r3StepContext* context )
 		default:
 			R3_ASSERT( false );
 	}
+
+	if ( audit )
+	{
+		r3ReadJointEnergy( joint, context, energy, true );
+	}
 }
 
 void r3SolveJoint( r3JointSim* joint, r3StepContext* context, bool useBias )
@@ -1753,6 +1805,13 @@ void r3SolveJoint( r3JointSim* joint, r3StepContext* context, bool useBias )
 	}
 
 	R3_UNUSED( useBias );
+
+	bool audit = r3AuditsJointEnergy( joint, context );
+	r3BodyEnergySample energy[2] = { 0 };
+	if ( audit )
+	{
+		r3ReadJointEnergy( joint, context, energy, false );
+	}
 
 	switch ( joint->type )
 	{
@@ -1801,6 +1860,11 @@ void r3SolveJoint( r3JointSim* joint, r3StepContext* context, bool useBias )
 
 		default:
 			R3_ASSERT( false );
+	}
+
+	if ( audit )
+	{
+		r3ReadJointEnergy( joint, context, energy, true );
 	}
 }
 

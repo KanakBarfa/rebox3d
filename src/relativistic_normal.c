@@ -287,11 +287,11 @@ static r3FrictionBody r3MakeFrictionBody( r3World* world, r3MomentumBody* body, 
 	}
 
 	result.pose = r3MulQuat( state->deltaRotation, sim->transform.q );
-	r3Vec3 localSpin = r3InvRotateVector( result.pose, state->angularVelocity );
 	double massScale = ( body->restMomentum / c ) / body->body->mass;
-	result.spinEnergy = 0.5 * massScale * r3Dot( localSpin, r3MulMV( sim->inertia, localSpin ) );
-	result.effectiveW = hypot( r3Length3d( r3SpatialMomentum( result.before ) ),
-							   body->restMomentum + result.spinEnergy / c );
+	result.spinEnergy =
+		r3RestSpinEnergy( sim->inertia, massScale, result.pose, state->angularVelocity );
+	result.effectiveW =
+		r3EnergyOverCWithSpin( result.before, body->restMomentum, result.spinEnergy, c );
 	return result;
 }
 
@@ -330,7 +330,8 @@ static r3FrictionTrial r3TrialFrictionImpulse( const r3FrictionBody* side,
 		massScale *
 		r3Dot( localChange, r3MulMV( inertia, r3MulAdd( localSpin, 0.5f, localChange ) ) );
 	trial.spinEnergy = fmax( 0.0, side->spinEnergy + spinChange );
-	trial.effectiveW = hypot( r3Length3d( q ), body->restMomentum + trial.spinEnergy / c );
+	trial.effectiveW =
+		r3EnergyOverCWithSpin( trial.momentum, body->restMomentum, trial.spinEnergy, c );
 	trial.spinMomentumSquaredChange =
 		( spinChange / c ) *
 		( 2.0 * body->restMomentum + ( side->spinEnergy + trial.spinEnergy ) / c );
@@ -392,7 +393,7 @@ static void r3CommitFrictionHeat( r3StepContext* context, r3MomentumBody* side,
 	}
 
 	r3World* world = context->world;
-	context->energyBudgets[side->body->localIndex].heatAdded +=
+	context->energyBudgets[side->body->localIndex].legacy.heatAdded +=
 		heat->energy - side->sim->internalEnergy;
 	side->sim->internalEnergy = heat->energy;
 	side->sim->momentum = heat->momentum;
@@ -598,7 +599,7 @@ static void r3SolveSlidingFriction( r3StepContext* context, r3RelativisticNormal
 	if ( context->energyBudgets != NULL && workOverC != 0.0 )
 	{
 		const r3Body* dynamic = a.body->restMomentum > 0.0 ? a.body->body : b.body->body;
-		context->energyBudgets[dynamic->localIndex].externalWork += workOverC * c;
+		context->energyBudgets[dynamic->localIndex].legacy.externalWork += workOverC * c;
 	}
 	r3Vec3 tangentImpulse = r3Vec3From3d( r3Scale3d( impulse, direction ) );
 	row->manifold->frictionImpulse = r3Add( row->manifold->frictionImpulse, tangentImpulse );
@@ -656,8 +657,16 @@ static void r3CapNormalBody( r3StepContext* context, const r3MomentumBody* side 
 		side->state->flags |= r3_isSpeedCapped;
 		if ( context->energyBudgets != NULL )
 		{
-			context->energyBudgets[side->body->localIndex].speedCapLoss +=
-				r3EnergyChangeAtFixedMass( after, before, c );
+			r3EnergyStepWork* budget = context->energyBudgets + side->body->localIndex;
+			double cap = r3EnergyChangeAtFixedMass( after, before, c );
+			budget->legacy.speedCapLoss += cap;
+			r3Quat pose = r3MulQuat( side->state->deltaRotation, side->sim->transform.q );
+			double spin =
+				r3MeasureBodySpin( side->body, side->sim, pose, side->state->angularVelocity, c );
+			r3Vec4d beforeCap = r3MomentumWithSpin( before, side->restMomentum, spin, c );
+			r3Vec4d afterCap = r3MomentumWithSpin( after, side->restMomentum, spin, c );
+			budget->speedCapLossCorrection +=
+				r3EnergyChangeAtFixedMass( afterCap, beforeCap, c ) - cap;
 		}
 	}
 }

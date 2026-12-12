@@ -230,7 +230,7 @@ static void r3DriftRestSpin( const r3BodySim* sim, r3BodyState* state, r3Vec3 sp
 
 // Integrate lab momentum under applied forces, damping, and the speed cap.
 void r3KickRelativisticBody( const r3World* world, const r3Body* body, r3BodySim* sim,
-							 r3BodyState* state, float h, r3EnergyBudget* budget )
+							 r3BodyState* state, float h, r3EnergyStepWork* budget )
 {
 	double speedOfLight = world->speedOfLight;
 	double m = r3BodyMomentumMass( body, sim, speedOfLight );
@@ -253,9 +253,29 @@ void r3KickRelativisticBody( const r3World* world, const r3Body* body, r3BodySim
 	if ( budget != NULL )
 	{
 		r3Vec4d kicked = r3MomentumFromSpatial( kickedMomentum, m, speedOfLight );
-		budget->externalWork += r3EnergyChangeAtFixedMass( beforeKick, kicked, speedOfLight );
-		budget->dampingLoss += r3EnergyChangeAtFixedMass( momentum, kicked, speedOfLight );
-		budget->speedCapLoss += r3EnergyChangeAtFixedMass( sim->momentum, momentum, speedOfLight );
+		double c = speedOfLight;
+		double work = r3EnergyChangeAtFixedMass( beforeKick, kicked, c );
+		double damping = r3EnergyChangeAtFixedMass( momentum, kicked, c );
+		double cap = r3EnergyChangeAtFixedMass( sim->momentum, momentum, c );
+		budget->legacy.externalWork += work;
+		budget->legacy.dampingLoss += damping;
+		budget->legacy.speedCapLoss += cap;
+
+		r3Quat pose = r3MulQuat( state->deltaRotation, sim->transform.q );
+		double spin = r3MeasureBodySpin( body, sim, pose, state->angularVelocity, c );
+		if ( spin != 0.0 )
+		{
+			r3Vec4d before = r3MomentumWithSpin( beforeKick, m * c, spin, c );
+			r3Vec4d afterKick = r3MomentumWithSpin( kicked, m * c, spin, c );
+			r3Vec4d afterDamping = r3MomentumWithSpin( momentum, m * c, spin, c );
+			r3Vec4d afterCap = r3MomentumWithSpin( sim->momentum, m * c, spin, c );
+			budget->externalWorkCorrection +=
+				r3EnergyChangeAtFixedMass( before, afterKick, c ) - work;
+			budget->dampingLossCorrection +=
+				r3EnergyChangeAtFixedMass( afterDamping, afterKick, c ) - damping;
+			budget->speedCapLossCorrection +=
+				r3EnergyChangeAtFixedMass( afterCap, afterDamping, c ) - cap;
+		}
 	}
 	if ( sim->momentum.x != p.x || sim->momentum.y != p.y || sim->momentum.z != p.z )
 	{
@@ -338,14 +358,27 @@ static void r3IntegrateVelocitiesTask( r3SolverBlock block, r3StepContext* conte
 				float properStep =
 					(float)( h / r3GammaFromMomentum( sim->momentum, mass, speedOfLight ) );
 				w = state->angularVelocity;
+				r3Quat pose = r3MulQuat( state->deltaRotation, sim->transform.q );
 				if ( sim->torque.x != 0.0f || sim->torque.y != 0.0f || sim->torque.z != 0.0f )
 				{
-					r3Quat pose = r3MulQuat( state->deltaRotation, sim->transform.q );
 					r3Matrix3 invInertia = r3RotateInertia( pose, sim->invInertiaLocal );
 					w = r3MulAdd( w, properStep, r3MulMV( invInertia, sim->torque ) );
 				}
-				state->angularVelocity =
-					r3MulSV( 1.0f / ( 1.0f + properStep * sim->angularDamping ), w );
+				r3Vec3 damped = r3MulSV( 1.0f / ( 1.0f + properStep * sim->angularDamping ), w );
+				if ( context->energyBudgets != NULL && body->mass > 0.0f &&
+					 ( sim->angularDamping != 0.0f || r3LengthSquared( sim->torque ) != 0.0f ) )
+				{
+					double c = speedOfLight;
+					double before = r3MeasureBodySpin( body, sim, pose, state->angularVelocity, c );
+					double kicked = r3MeasureBodySpin( body, sim, pose, w, c );
+					double after = r3MeasureBodySpin( body, sim, pose, damped, c );
+					r3EnergyStepWork* budget = context->energyBudgets + i;
+					budget->externalWorkCorrection +=
+						r3EnergyChangeFromSpin( sim->momentum, mass * c, before, kicked, c );
+					budget->dampingLossCorrection +=
+						r3EnergyChangeFromSpin( sim->momentum, mass * c, after, kicked, c );
+				}
+				state->angularVelocity = damped;
 			}
 			else
 			{
@@ -2020,7 +2053,7 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 		stepContext->bulletBodies = r3StackAlloc( &world->stack, awakeBodyCount * sizeof( int ), "bullet bodies" );
 		if ( world->relativityMode == r3_relativitySpecial && world->enableEnergyAccounting )
 		{
-			size_t size = awakeBodyCount * sizeof( r3EnergyBudget );
+			size_t size = awakeBodyCount * sizeof( r3EnergyStepWork );
 			stepContext->energyBudgets =
 				r3StackAlloc( &world->stack, size, "relativistic energy budgets" );
 			memset( stepContext->energyBudgets, 0, size );
@@ -2551,11 +2584,7 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 		{
 			for ( int i = 0; i < awakeBodyCount; ++i )
 			{
-				const r3EnergyBudget* budget = stepContext->energyBudgets + i;
-				world->energyBudget.externalWork += budget->externalWork;
-				world->energyBudget.dampingLoss += budget->dampingLoss;
-				world->energyBudget.speedCapLoss += budget->speedCapLoss;
-				world->energyBudget.heatAdded += budget->heatAdded;
+				r3AccumulateEnergyStepWork( world, stepContext->energyBudgets + i );
 			}
 		}
 
