@@ -436,7 +436,8 @@ typedef struct r3ContinuousContext
 	r3Pos base;
 	float fraction;
 	bool ignoreSensors;
-	bool ignoreStaticSolids;
+	bool useRelativisticDrift;
+	r3StaticFlight staticFlight;
 	r3StaticImpact staticImpact;
 	r3SensorHit sensorHits[B2_MAX_CONTINUOUS_SENSOR_HITS];
 	float sensorFractions[B2_MAX_CONTINUOUS_SENSOR_HITS];
@@ -450,15 +451,27 @@ typedef struct r3ContinuousContext
 static r3TOIOutput r3ContractedTimeOfImpact( r3ContinuousContext* context, const r3Shape* shape,
 											 const r3Body* body, const r3BodySim* sim,
 											 const r3Sweep* sweepA, const r3Body* movingBody,
-											 int* triangleIndex, int* childIndex )
+											 int* triangleIndex, int* childIndex,
+											 double* impactTime )
 {
 	const r3Sweep* sweepB = &context->sweep;
 	r3LabConvex moving = r3MakeLabConvex( context->world, movingBody, context->fastBodySim,
 										  context->fastShape, sweepB->q1 );
-	r3Vec3d start = r3Sub3d( r3ToVec3d( sweepB->c1 ), r3ToVec3d( sweepA->c1 ) );
-	r3Vec3d translationA = r3Sub3d( r3ToVec3d( sweepA->c2 ), r3ToVec3d( sweepA->c1 ) );
+	r3Vec3d centerA = r3ToVec3d( sweepA->c1 );
+	r3Vec3d start = r3Sub3d( r3ToVec3d( sweepB->c1 ), centerA );
+	r3Vec3d translationA = r3Sub3d( r3ToVec3d( sweepA->c2 ), centerA );
 	r3Vec3d translationB = r3Sub3d( r3ToVec3d( sweepB->c2 ), r3ToVec3d( sweepB->c1 ) );
 	r3Vec3d relative = r3Sub3d( translationB, translationA );
+	double horizon = context->fraction;
+	if ( context->ignoreSensors )
+	{
+		centerA = (r3Vec3d){ (double)sim->center.x - context->base.x,
+							 (double)sim->center.y - context->base.y,
+							 (double)sim->center.z - context->base.z };
+		start = r3Sub3d( context->staticFlight.start, centerA );
+		relative = context->staticFlight.velocity;
+		horizon = context->staticImpact.time;
+	}
 	r3LabConvexCast hit;
 	if ( r3IsConvex( shape->type ) )
 	{
@@ -468,15 +481,16 @@ static r3TOIOutput r3ContractedTimeOfImpact( r3ContinuousContext* context, const
 		{
 			return (r3TOIOutput){ .fraction = 0.0f };
 		}
-		hit = r3SweepLabConvexPair( &target, &moving, start, relative, context->fraction );
+		hit = r3SweepLabConvexPairAfterKick( &target, &moving, start, relative, horizon, NULL,
+											 context->staticFlight.beforeKick );
 	}
 	else
 	{
 		r3Vec3d centerOffset = r3ToVec3d( r3RotateVector( sweepA->q1, sweepA->localCenter ) );
-		r3LabSurfaceCast result =
-			r3SweepLabSurface( shape, sweepA->q1, &moving, r3Add3d( start, centerOffset ), relative,
-							   context->fastShape->localCentroid, context->fraction,
-							   shape->sensorIndex != R3_NULL_INDEX );
+		r3LabSurfaceCast result = r3SweepLabSurface(
+			shape, sweepA->q1, &moving, r3Add3d( start, centerOffset ), relative,
+			context->fastShape->localCentroid, horizon, shape->sensorIndex != R3_NULL_INDEX,
+			context->staticFlight.beforeKick );
 		hit = result.cast;
 		hit.point = r3Sub3d( hit.point, centerOffset );
 		*triangleIndex = result.triangleIndex;
@@ -486,7 +500,8 @@ static r3TOIOutput r3ContractedTimeOfImpact( r3ContinuousContext* context, const
 	{
 		return (r3TOIOutput){ .fraction = FLT_MAX };
 	}
-	r3Vec3d centerA = r3Add3d( r3ToVec3d( sweepA->c1 ), r3Scale3d( hit.time, translationA ) );
+	*impactTime = hit.time;
+	centerA = r3Add3d( centerA, r3Scale3d( hit.time, translationA ) );
 	return (r3TOIOutput){ .fraction = (float)hit.time,
 						  .normal = r3Vec3From3d( hit.normal ),
 						  .point = r3Vec3From3d( r3Add3d( centerA, hit.point ) ) };
@@ -537,7 +552,9 @@ static bool r3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 	}
 
 	r3Body* body = r3Array_Get( world->bodies, shape->bodyId );
-	if ( !isSensor && body->type == r3_staticBody && continuousContext->ignoreStaticSolids )
+	if ( !isSensor && continuousContext->useRelativisticDrift &&
+		 ( body->type == r3_staticBody ||
+		   r3KinematicWallSupportsSweep( world, fastShape, shape ) ) )
 	{
 		return true;
 	}
@@ -589,14 +606,24 @@ static bool r3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 		( body->type == r3_staticBody || ( isSensor && r3IsConvex( shape->type ) ) );
 	int triangleIndex = R3_NULL_INDEX;
 	int childIndex = R3_NULL_INDEX;
+	double impactTime = DBL_MAX;
 	r3TOIOutput output =
 		useContractedSweep
 			? r3ContractedTimeOfImpact( continuousContext, shape, body, bodySim, &sweepA, fastBody,
-										&triangleIndex, &childIndex )
+										&triangleIndex, &childIndex, &impactTime )
 			: r3ShapeTimeOfImpact( shape, fastShape, &sweepA, &continuousContext->sweep,
 								   continuousContext->fraction );
 	if ( isSensor )
 	{
+		if ( world->relativityMode == r3_relativitySpecial && output.fraction == 0.0f )
+		{
+			const r3Sensor* sensor = world->sensors.data + shape->sensorIndex;
+			r3Visitor visitor = { fastShape->id, fastShape->generation };
+			if ( r3SensorPreviouslyOverlapped( sensor, visitor ) )
+			{
+				return true;
+			}
+		}
 		// Only accept a sensor hit that is sooner than the current solid hit.
 		if ( output.fraction <= continuousContext->fraction && continuousContext->sensorCount < B2_MAX_CONTINUOUS_SENSOR_HITS )
 		{
@@ -613,13 +640,21 @@ static bool r3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 			continuousContext->sensorCount += 1;
 		}
 	}
-	else if ( 0.0f < output.fraction && output.fraction < continuousContext->fraction )
+	else if ( continuousContext->ignoreSensors
+				  ? impactTime <= continuousContext->staticImpact.time &&
+						( continuousContext->staticImpact.shape == NULL ||
+						  impactTime < continuousContext->staticImpact.time )
+				  : 0.0f < output.fraction && output.fraction < continuousContext->fraction )
 	{
 		bool didHit = true;
 
 		if ( world->preSolveFcn != NULL &&
 			 ( ( shape->flags | fastShape->flags ) & r3_enablePreSolveEvents ) != 0 )
 		{
+			if ( continuousContext->staticFlight.prediction )
+			{
+				return true;
+			}
 			r3ShapeId shapeIdA = { shape->id + 1, world->worldId, shape->generation };
 			r3ShapeId shapeIdB = { fastShape->id + 1, world->worldId, fastShape->generation };
 			r3Pos point = r3OffsetPos( continuousContext->base, output.point );
@@ -630,7 +665,7 @@ static bool r3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 		{
 			continuousContext->fraction = output.fraction;
 			continuousContext->staticImpact = (r3StaticImpact){
-				shape, output.point, output.normal, output.fraction, triangleIndex, childIndex };
+				shape, output.point, output.normal, impactTime, triangleIndex, childIndex };
 			continuousContext->distanceIterations = r3MaxInt( continuousContext->distanceIterations, output.distanceIterations );
 			continuousContext->pushBackIterations = r3MaxInt( continuousContext->pushBackIterations, output.pushBackIterations );
 			continuousContext->rootIterations = r3MaxInt( continuousContext->rootIterations, output.rootIterations );
@@ -642,14 +677,15 @@ static bool r3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 }
 
 r3StaticImpact r3SweepImpactAgainstStatics( r3World* world, r3BodySim* sim, int shapeId,
-											r3Quat rotation, r3Vec3d start, r3Vec3d end )
+											r3StaticFlight flight )
 {
 	r3DynamicTree* tree = world->broadPhase.trees + r3_staticBody;
 	if ( tree->proxyCount == 0 )
 	{
-		return (r3StaticImpact){ .fraction = 1.0f };
+		return (r3StaticImpact){ 0 };
 	}
 
+	r3Vec3d end = r3Add3d( flight.start, r3Scale3d( flight.horizon, flight.velocity ) );
 	r3Shape* shape = world->shapes.data + shapeId;
 	r3ContinuousContext context = {
 		.world = world,
@@ -657,33 +693,35 @@ r3StaticImpact r3SweepImpactAgainstStatics( r3World* world, r3BodySim* sim, int 
 		.fastShape = shape,
 		.base = sim->center,
 		.fraction = 1.0f,
-		.staticImpact = { .fraction = 1.0f },
+		.staticImpact = { .time = flight.horizon },
 		.ignoreSensors = true,
+		.staticFlight = flight,
 		.sweep =
 			{
-				.c1 = r3Vec3From3d( start ),
+				.c1 = r3Vec3From3d( flight.start ),
 				.c2 = r3Vec3From3d( end ),
-				.q1 = rotation,
-				.q2 = rotation,
+				.q1 = flight.rotation,
+				.q2 = flight.rotation,
 				.localCenter = sim->localCenter,
 			},
 	};
-	r3Vec3 offset = r3RotateVector( rotation, sim->localCenter );
-	r3Transform xf1 = { r3Sub( context.sweep.c1, offset ), rotation };
-	r3Transform xf2 = { r3Sub( context.sweep.c2, offset ), rotation };
+	r3Vec3 offset = r3RotateVector( flight.rotation, sim->localCenter );
+	r3Transform xf1 = { r3Sub( context.sweep.c1, offset ), flight.rotation };
+	r3Transform xf2 = { r3Sub( context.sweep.c2, offset ), flight.rotation };
 	r3AABB localBounds =
 		r3AABB_Union( r3ComputeShapeAABB( shape, xf1 ), r3ComputeShapeAABB( shape, xf2 ) );
 	if ( world->contractShapes )
 	{
 		const r3Body* body = world->bodies.data + sim->bodyId;
-		r3LabConvex convex = r3MakeLabConvex( world, body, sim, shape, rotation );
+		r3LabConvex convex = r3MakeLabConvex( world, body, sim, shape, flight.rotation );
 		r3AABB startBounds = r3ComputeLabConvexAABB( &convex, r3ToPos( context.sweep.c1 ) );
 		r3AABB endBounds = r3ComputeLabConvexAABB( &convex, r3ToPos( context.sweep.c2 ) );
 		localBounds = r3AABB_Union( localBounds, r3AABB_Union( startBounds, endBounds ) );
 	}
 	r3AABB bounds = r3OffsetAABB( localBounds, context.base );
-	r3DynamicTree_Query( tree, bounds, R3_DEFAULT_MASK_BITS, false, r3ContinuousQueryCallback,
-						 &context );
+	bool groupOverride = shape->filter.groupIndex > 0;
+	uint64_t mask = groupOverride ? 0 : R3_DEFAULT_MASK_BITS;
+	r3DynamicTree_Query( tree, bounds, mask, groupOverride, r3ContinuousQueryCallback, &context );
 	return context.staticImpact;
 }
 
@@ -751,7 +789,7 @@ static void r3SolveContinuous( r3StepContext* stepContext, int bodySimIndex,
 	context.base = base;
 	context.fastBodySim = fastBodySim;
 	context.fraction = 1.0f;
-	context.ignoreStaticSolids =
+	context.useRelativisticDrift =
 		stepContext->impactDrifts != NULL && stepContext->impactDrifts[bodySimIndex].shape != NULL;
 
 	bool isBullet = ( fastBodySim->flags & r3_isBullet ) != 0;
@@ -808,12 +846,17 @@ static void r3SolveContinuous( r3StepContext* stepContext, int bodySimIndex,
 			r3AABB endBounds = r3ComputeLabConvexAABB( &convex, r3OffsetPos( base, sweep.c2 ) );
 			sweptBox = r3AABB_Union( sweptBox, r3AABB_Union( startBounds, endBounds ) );
 		}
-		r3DynamicTree_Query( staticTree, sweptBox, R3_DEFAULT_MASK_BITS, false, r3ContinuousQueryCallback, &context );
+		bool groupOverride = fastShape->filter.groupIndex > 0;
+		uint64_t mask = groupOverride ? 0 : R3_DEFAULT_MASK_BITS;
+		r3DynamicTree_Query( staticTree, sweptBox, mask, groupOverride, r3ContinuousQueryCallback,
+							 &context );
 
 		if ( isBullet )
 		{
-			r3DynamicTree_Query( kinematicTree, sweptBox, R3_DEFAULT_MASK_BITS, false, r3ContinuousQueryCallback, &context );
-			r3DynamicTree_Query( dynamicTree, sweptBox, R3_DEFAULT_MASK_BITS, false, r3ContinuousQueryCallback, &context );
+			r3DynamicTree_Query( kinematicTree, sweptBox, mask, groupOverride,
+								 r3ContinuousQueryCallback, &context );
+			r3DynamicTree_Query( dynamicTree, sweptBox, mask, groupOverride,
+								 r3ContinuousQueryCallback, &context );
 		}
 	}
 

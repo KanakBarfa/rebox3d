@@ -26,6 +26,8 @@ typedef struct r3RelativisticNormalConstraint
 	double totalImpulse;
 	double incoming;
 	double target;
+	bool sweptWall;
+	bool skip;
 } r3RelativisticNormalConstraint;
 
 static bool r3NormalBodySupported( const r3Body* body )
@@ -126,6 +128,7 @@ void r3PrepareRelativisticNormals( r3StepContext* context )
 					.b = b,
 					.normal = normal,
 					.impulse = impulse,
+					.sweptWall = r3ContactUsesSweptWall( world, contact, point->triangleIndex ),
 				};
 			}
 		}
@@ -337,6 +340,16 @@ void r3SolveRelativisticNormals( r3StepContext* context, bool firstSubstep )
 		double derivative;
 		double speed = r3RelativeNormalSpeed( row, 0.0, c, &derivative );
 		double separation = r3NormalSeparation( row );
+		// Leave entry into a swept wall to CCD. Its wall-frame response
+		// accounts for heat and external work.
+		double tolerance = 8.0e-8 * r3GetLengthUnitsPerMeter();
+		row->skip = row->sweptWall && separation >= -tolerance &&
+					( separation > tolerance || speed < -world->restitutionThreshold );
+		if ( row->skip )
+		{
+			row->impulse = 0.0;
+			continue;
+		}
 		row->target = -fmax( 0.0, separation ) / context->h;
 		bool newTouch = !row->point->persisted || row->point->normalImpulse == 0.0f;
 		bool reachingContact = separation <= 0.25 * R3_LINEAR_SLOP ||
@@ -364,6 +377,10 @@ void r3SolveRelativisticNormals( r3StepContext* context, bool firstSubstep )
 		{
 			int i = ( iteration & 1 ) == 0 ? j : count - 1 - j;
 			r3RelativisticNormalConstraint* row = rows + i;
+			if ( row->skip )
+			{
+				continue;
+			}
 			double impulse = r3SolveNormalImpulse( row, row->target, c );
 			changed = changed || impulse != 0.0;
 			row->impulse += impulse;

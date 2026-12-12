@@ -690,7 +690,7 @@ static void r3CollideTask( int startIndex, int endIndex, int workerIndex, void* 
 		bool useRelativisticImpact =
 			r3GetRelativisticImpactRestitution( world, shapeA, bodySimA, shapeB, bodySimB ) >=
 				0.0 &&
-			!r3SpherePairUsesPersistentContact( world, shapeA, bodySimA, shapeB, bodySimB );
+			!r3PairUsesPersistentContact( world, shapeA, bodySimA, shapeB, bodySimB );
 
 		r3WorldTransform transformA = bodySimA->transform;
 		r3WorldTransform transformB = bodySimB->transform;

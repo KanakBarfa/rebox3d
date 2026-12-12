@@ -423,6 +423,64 @@ bool r3OverlapLabConvexPair( const r3LabConvex* a, const r3LabConvex* b, r3Vec3d
 	return r3DistanceLabPair( &pair, 1.0e-6 * R3_OVERLAP_SLOP ).distance < R3_OVERLAP_SLOP;
 }
 
+bool r3LabConvexPairSeparated( const r3LabConvex* a, const r3LabConvex* b,
+							   r3Vec3d centerDifference )
+{
+	r3LabConvexPair pair = { a, b, centerDifference };
+	double units = r3GetLengthUnitsPerMeter();
+	return r3DistanceLabPair( &pair, 1.0e-12 * units ).distance > 8.0e-8 * units;
+}
+
+static r3LabConvexCast r3ImpactFromLabOverlap( const r3LabConvex* a, const r3LabConvex* b,
+											   r3Vec3d offset, r3Vec3d velocity )
+{
+	r3LabConvexPair pair = { a, b, offset };
+	double units = r3GetLengthUnitsPerMeter();
+	r3SupportDistanceResult distance = r3DistanceLabPair( &pair, 1.0e-12 * units );
+	if ( distance.distance > 8.0e-8 * units ||
+		 !r3SupportPenetration( r3SupportLabPair, &pair, 1.0e-4 * R3_LINEAR_SLOP, &distance ) ||
+		 r3Dot3d( velocity, distance.normal ) >= 0.0 )
+	{
+		return (r3LabConvexCast){ 0 };
+	}
+	r3Vec3d point = r3Scale3d( 0.5, r3Add3d( distance.witness.a, distance.witness.b ) );
+	return (r3LabConvexCast){ distance.normal, point, 0.0, true };
+}
+
+r3LabConvexCast r3SweepLabConvexPairAfterKick( const r3LabConvex* a, const r3LabConvex* b,
+											   r3Vec3d offset, r3Vec3d velocity, double horizon,
+											   const r3Contraction* previousA,
+											   const r3Contraction* previousB )
+{
+	r3LabConvexCast cast = r3SweepLabConvexPair( a, b, offset, velocity, horizon );
+	if ( cast.hit || ( previousA == NULL && previousB == NULL ) )
+	{
+		return cast;
+	}
+
+	cast = r3ImpactFromLabOverlap( a, b, offset, velocity );
+	if ( cast.hit )
+	{
+		r3LabConvex oldA = *a;
+		r3LabConvex oldB = *b;
+		oldA.contraction = previousA != NULL ? *previousA : a->contraction;
+		oldB.contraction = previousB != NULL ? *previousB : b->contraction;
+		cast.hit = r3LabConvexPairSeparated( &oldA, &oldB, offset );
+	}
+	return cast;
+}
+
+static r3Contraction r3RotateContraction( r3Contraction contraction, r3Matrix3 rotation )
+{
+	r3Vec3d axis = r3MulMatrix3d( rotation, contraction.axis );
+	double length = r3Length3d( axis );
+	if ( length > 0.0 )
+	{
+		contraction.axis = r3Scale3d( 1.0 / length, axis );
+	}
+	return contraction;
+}
+
 typedef struct r3SurfaceSweep
 {
 	r3LabConvex convex;
@@ -431,6 +489,8 @@ typedef struct r3SurfaceSweep
 	r3Vec3d centroidOffset;
 	r3LabSurfaceCast hit;
 	double horizon;
+	r3Contraction beforeKick;
+	bool checkKick;
 	bool sensor;
 } r3SurfaceSweep;
 
@@ -442,11 +502,10 @@ static r3SurfaceSweep r3ReframeSurfaceSweep( const r3SurfaceSweep* sweep, r3Tran
 	local.translation = r3MulMatrix3d( inverse, sweep->translation );
 	local.centroidOffset = r3MulMatrix3d( inverse, sweep->centroidOffset );
 	local.convex.rotation = r3MulMM( inverse, sweep->convex.rotation );
-	r3Vec3d axis = r3MulMatrix3d( inverse, sweep->convex.contraction.axis );
-	double length = r3Length3d( axis );
-	if ( length > 0.0 )
+	local.convex.contraction = r3RotateContraction( sweep->convex.contraction, inverse );
+	if ( sweep->checkKick )
 	{
-		local.convex.contraction.axis = r3Scale3d( 1.0 / length, axis );
+		local.beforeKick = r3RotateContraction( sweep->beforeKick, inverse );
 	}
 	local.hit = (r3LabSurfaceCast){ .triangleIndex = R3_NULL_INDEX, .childIndex = R3_NULL_INDEX };
 	return local;
@@ -464,11 +523,11 @@ static void r3TestSurfaceConvex( r3SurfaceSweep* sweep, const r3LabConvex* targe
 	}
 	else
 	{
-		cast = r3SweepLabConvexPair( target, &sweep->convex, sweep->center, sweep->translation,
-									 sweep->horizon );
+		cast = r3SweepLabConvexPairAfterKick( target, &sweep->convex, sweep->center,
+											  sweep->translation, sweep->horizon, NULL,
+											  sweep->checkKick ? &sweep->beforeKick : NULL );
 	}
-	if ( cast.hit && ( sweep->sensor || cast.time > 0.0 ) &&
-		 ( !sweep->hit.cast.hit || cast.time < sweep->horizon ) )
+	if ( cast.hit && ( !sweep->hit.cast.hit || cast.time < sweep->horizon ) )
 	{
 		sweep->hit = (r3LabSurfaceCast){ cast, triangleIndex, R3_NULL_INDEX };
 		sweep->horizon = cast.time;
@@ -573,7 +632,8 @@ static void r3SweepLabSurfaceLocal( r3SurfaceSweep* sweep, const r3Shape* surfac
 
 r3LabSurfaceCast r3SweepLabSurface( const r3Shape* surface, r3Quat rotation,
 									const r3LabConvex* convex, r3Vec3d start, r3Vec3d translation,
-									r3Vec3 localCentroid, double horizon, bool sensor )
+									r3Vec3 localCentroid, double horizon, bool sensor,
+									const r3Contraction* beforeKick )
 {
 	r3Vec3d centroid =
 		r3RestToLabOffset( convex, r3Sub3d( r3ToVec3d( localCentroid ), convex->localCenter ) );
@@ -583,6 +643,11 @@ r3LabSurfaceCast r3SweepLabSurface( const r3Shape* surface, r3Quat rotation,
 							 .centroidOffset = centroid,
 							 .horizon = horizon,
 							 .sensor = sensor };
+	if ( beforeKick != NULL )
+	{
+		sweep.beforeKick = *beforeKick;
+		sweep.checkKick = true;
+	}
 	r3SurfaceSweep local = r3ReframeSurfaceSweep( &sweep, (r3Transform){ r3Vec3_zero, rotation } );
 	r3SweepLabSurfaceLocal( &local, surface );
 	r3Matrix3 matrix = r3MakeMatrixFromQuat( rotation );
@@ -597,7 +662,7 @@ bool r3OverlapLabConvexWithSurface( const r3Shape* surface, r3WorldTransform tra
 	r3Vec3d start = { (double)center.x - transform.p.x, (double)center.y - transform.p.y,
 					  (double)center.z - transform.p.z };
 	return r3SweepLabSurface( surface, transform.q, convex, start, (r3Vec3d){ 0 }, r3Vec3_zero, 0.0,
-							  true )
+							  true, NULL )
 		.cast.hit;
 }
 

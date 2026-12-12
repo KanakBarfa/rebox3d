@@ -38,6 +38,7 @@ typedef struct r3SensorTaskContext
 	r3BitSet eventBits;
 } r3SensorTaskContext;
 
+bool r3SensorPreviouslyOverlapped( const r3Sensor* sensor, r3Visitor visitor );
 void r3OverlapSensors( r3World* world );
 r3SensorPose* r3CaptureSensorPoses( r3World* world );
 void r3SweepMovingSensors( r3World* world, const r3SensorPose* poses );

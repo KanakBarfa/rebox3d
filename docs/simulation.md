@@ -299,7 +299,8 @@ sweep holds orientation and the contraction map fixed for its flight segment.
 Impulses can change contraction for the next segment. The broad phase bounds
 the actual rest-shape core vertices across all possible contraction axes and
 includes rounding and proxy margins. This keeps immediate world queries valid
-after velocity and mass-center edits.
+after velocity and mass-center edits. The impact drift uses a separate
+swept broad phase to select potential dynamic pairs for each flight segment.
 
 Initially separated, smooth dynamic convex pairs use contracted CCD and the
 isolated momentum response described above. Runtime compound shapes participate
@@ -312,10 +313,12 @@ individual collision responses for other swept ties and bounds the number of
 events per substep.
 
 Continuous collision accepts small approaching sphere overlaps from roundoff
-and overlaps caused by a force or damping kick expanding previously separated
-spheres. The sleeping-target wake sweep uses incoming velocities at the start
-of the step. Keep both bodies awake for impacts driven by acceleration within
-that step.
+and handles force or damping kicks that expand previously separated convex
+shapes into contact. Sleeping-target detection starts from the incoming
+velocities and can follow one predicted outgoing trajectory per dynamic body.
+A prescribed kinematic sweep can wake multiple receivers. Keep prospective
+targets awake for impacts driven by acceleration within the step or for more
+complex cascades that the wake prediction may miss.
 
 Smooth static convex surfaces, meshes, height fields, baked static compounds,
 and translating kinematic convex targets support swept normal reflection.

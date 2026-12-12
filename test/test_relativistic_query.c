@@ -482,6 +482,57 @@ static int TightContractionBoundsTest( void )
 	return 0;
 }
 
+static int SensorSweepFilteringAndLifecycleTest( void )
+{
+	for ( int mode = 0; mode < 8; ++mode )
+	{
+		r3WorldId world = CreateQueryWorld();
+		r3BodyDef bodyDef = r3DefaultBodyDef();
+		r3BodyId sensorBody = r3CreateBody( world, &bodyDef );
+		bodyDef.type = mode < 4 ? r3_kinematicBody : r3_dynamicBody;
+		int scenario = mode % 4;
+		bodyDef.position.x = scenario == 2 ? -4.0f : 0.0f;
+		r3BodyId visitorBody = r3CreateBody( world, &bodyDef );
+		r3ShapeDef def = r3DefaultShapeDef();
+		def.enableSensorEvents = true;
+		def.isSensor = true;
+		if ( scenario >= 2 )
+		{
+			def.filter.groupIndex = 1;
+			def.filter.maskBits = 0;
+		}
+		r3Sphere sphere = { .radius = 0.25f };
+		r3ShapeId sensor = r3CreateSphereShape( sensorBody, &def, &sphere );
+		def.isSensor = false;
+		r3ShapeId visitor = r3CreateSphereShape( visitorBody, &def, &sphere );
+
+		bool initialOverlapReported = scenario == 1 || scenario == 3;
+		if ( initialOverlapReported )
+		{
+			r3World_Step( world, 0.001f, 1 );
+			r3SensorEvents initial = r3World_GetSensorEvents( world );
+			ENSURE( initial.beginCount == 1 && initial.endCount == 0 );
+			ENSURE( R3_ID_EQUALS( initial.beginEvents[0].visitorShapeId, visitor ) );
+		}
+		r3Body_SetLinearVelocity( visitorBody, (r3Vec3){ 40.0f, 0.0f, 0.0f } );
+		r3World_Step( world, 0.2f, 1 );
+		r3SensorEvents events = r3World_GetSensorEvents( world );
+		if ( !initialOverlapReported )
+		{
+			ENSURE( events.beginCount == 1 && events.endCount == 0 );
+			ENSURE( R3_ID_EQUALS( events.beginEvents[0].sensorShapeId, sensor ) );
+			ENSURE( R3_ID_EQUALS( events.beginEvents[0].visitorShapeId, visitor ) );
+			r3World_Step( world, 0.1f, 1 );
+			events = r3World_GetSensorEvents( world );
+		}
+		ENSURE( events.beginCount == 0 && events.endCount == 1 );
+		ENSURE( R3_ID_EQUALS( events.endEvents[0].sensorShapeId, sensor ) );
+		ENSURE( R3_ID_EQUALS( events.endEvents[0].visitorShapeId, visitor ) );
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
 int RelativisticQueryTest( void )
 {
 	RUN_SUBTEST( ContractedSphereQueryTest );
@@ -489,6 +540,7 @@ int RelativisticQueryTest( void )
 	RUN_SUBTEST( ContractedSensorEventTest );
 	RUN_SUBTEST( ContractedSensorSweepTest );
 	RUN_SUBTEST( MovingSensorRelativeSweepTest );
+	RUN_SUBTEST( SensorSweepFilteringAndLifecycleTest );
 	RUN_SUBTEST( ContractedHullQueryTest );
 	RUN_SUBTEST( ContractedCapsuleAndCompoundQueryTest );
 	RUN_SUBTEST( GammaCeilingShapeCastTest );

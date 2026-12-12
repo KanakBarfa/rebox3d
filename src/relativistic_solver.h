@@ -21,6 +21,7 @@ typedef struct r3ImpactDrift
 	r3Vec4d beforeKick;
 	double inverseGamma;
 	double restMomentum;
+	double radius;
 	bool hadSphereImpact;
 	bool analyticSphere;
 	bool staticBlocked;
@@ -29,9 +30,12 @@ typedef struct r3ImpactDrift
 // A negative result denotes a pair handled by the classical solver.
 double r3GetRelativisticImpactRestitution( r3World* world, const r3Shape* a, const r3BodySim* simA,
 										   const r3Shape* b, const r3BodySim* simB );
-bool r3SpherePairUsesPersistentContact( const r3World* world, const r3Shape* a,
-										const r3BodySim* simA, const r3Shape* b,
-										const r3BodySim* simB );
+bool r3PairUsesPersistentContact( const r3World* world, const r3Shape* a, const r3BodySim* simA,
+								  const r3Shape* b, const r3BodySim* simB );
+bool r3KinematicWallSupportsSweep( const r3World* world, const r3Shape* moving,
+								   const r3Shape* wall );
+struct r3Contact;
+bool r3ContactUsesSweptWall( r3World* world, const struct r3Contact* contact, int triangleIndex );
 void r3WakeRelativisticImpactTargets( r3World* world, float timeStep );
 void r3IntegrateRelativisticImpactDrift( r3StepContext* context );
 void r3PrepareRelativisticNormals( r3StepContext* context );
@@ -53,12 +57,22 @@ typedef struct r3StaticImpact
 	const r3Shape* shape;
 	r3Vec3 point;
 	r3Vec3 normal;
-	float fraction;
+	double time;
 	int triangleIndex;
 	int childIndex;
 } r3StaticImpact;
 
+typedef struct r3StaticFlight
+{
+	r3Quat rotation;
+	r3Vec3d start;
+	r3Vec3d velocity;
+	double horizon;
+	const struct r3Contraction* beforeKick;
+	bool prediction;
+} r3StaticFlight;
+
 r3StaticImpact r3SweepImpactAgainstStatics( r3World* world, r3BodySim* sim, int shapeId,
-											r3Quat rotation, r3Vec3d start, r3Vec3d end );
+											r3StaticFlight flight );
 void r3SyncRelativisticSolverVelocity( const r3World* world, const r3Body* body, r3BodySim* sim,
 									   r3BodyState* state );

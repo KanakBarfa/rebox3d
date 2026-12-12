@@ -842,6 +842,8 @@ static int MixedStaticSphereSweepTest( void )
 		wallDef.position.x = wallPositions[i];
 		r3BodyId wall = r3CreateBody( world, &wallDef );
 		r3ShapeDef shapeDef = r3DefaultShapeDef();
+		// Rolling resistance keeps this fixture on the clip-and-handoff path.
+		shapeDef.baseMaterial.rollingResistance = 0.1f;
 		shapeDef.enablePreSolveEvents = true;
 		r3Sphere sphere = { .radius = radius };
 		r3CreateSphereShape( wall, &shapeDef, &sphere );
@@ -1473,6 +1475,573 @@ static int KinematicWallEnergyTest( void )
 	return 0;
 }
 
+static int SweptImpactIntoTouchingPairTest( void )
+{
+	r3WorldDef def = ImpactWorldDef();
+	r3WorldId world = r3CreateWorld( &def );
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	shapeDef.density = 1.0f;
+	shapeDef.baseMaterial.friction = 0.0f;
+	shapeDef.baseMaterial.restitution = 1.0f;
+	shapeDef.enableHitEvents = true;
+	r3BoxHull cube = r3MakeBoxHull( 0.0625f, 0.0625f, 0.0625f );
+	const float offsets[] = { -0.25f, 0.0f, 0.125f };
+	r3BodyId bodies[3];
+	for ( int i = 0; i < 3; ++i )
+	{
+		r3BodyDef bodyDef = r3DefaultBodyDef();
+		bodyDef.type = r3_dynamicBody;
+		bodyDef.position.x = offsets[i];
+		bodyDef.linearVelocity.x = i == 0 ? 3.0f : 0.0f;
+		bodies[i] = r3CreateBody( world, &bodyDef );
+		r3CreateHullShape( bodies[i], &shapeDef, &cube.base );
+	}
+
+	double energy = 0.0;
+	for ( int i = 0; i < 3; ++i )
+	{
+		energy += r3Body_GetTotalEnergy( bodies[i] );
+	}
+	r3World_Step( world, 0.125f, 1 );
+	ENSURE( r3World_GetContactEvents( world ).hitCount == 2 );
+	ENSURE_SMALL( r3Body_GetLinearVelocity( bodies[0] ).x, 1e-6 );
+	ENSURE_SMALL( r3Body_GetLinearVelocity( bodies[1] ).x, 1e-6 );
+	ENSURE_SMALL( r3Body_GetLinearVelocity( bodies[2] ).x - 3.0, 1e-6 );
+	ENSURE( r3Body_GetPosition( bodies[2] ).x - r3Body_GetPosition( bodies[1] ).x > 0.125f );
+	double outgoingEnergy = 0.0;
+	for ( int i = 0; i < 3; ++i )
+	{
+		outgoingEnergy += r3Body_GetTotalEnergy( bodies[i] );
+	}
+	ENSURE_SMALL( outgoingEnergy - energy, 1e-10 );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int CloseInelasticConvexImpactTest( void )
+{
+	const float gaps[] = { 0.00025f, 0.001f };
+	double firstHeat = 0.0;
+	for ( int i = 0; i < 2; ++i )
+	{
+		r3WorldDef def = ImpactWorldDef();
+		def.enableEnergyAccounting = true;
+		r3WorldId world = r3CreateWorld( &def );
+		r3ShapeDef shapeDef = r3DefaultShapeDef();
+		shapeDef.density = 1.0f;
+		shapeDef.baseMaterial.friction = 0.0f;
+		shapeDef.baseMaterial.restitution = 0.4f;
+		shapeDef.enableHitEvents = true;
+		r3BodyDef bodyDef = r3DefaultBodyDef();
+		bodyDef.type = r3_dynamicBody;
+		bodyDef.linearVelocity.x = 80.0f;
+		r3BodyId incoming = r3CreateBody( world, &bodyDef );
+		bodyDef.linearVelocity.x = 0.0f;
+		bodyDef.position.x = 0.8f + gaps[i];
+		r3BodyId target = r3CreateBody( world, &bodyDef );
+		r3BoxHull cube = r3MakeBoxHull( 0.5f, 0.5f, 0.5f );
+		r3CreateHullShape( incoming, &shapeDef, &cube.base );
+		r3CreateHullShape( target, &shapeDef, &cube.base );
+		double energy = r3Body_GetTotalEnergy( incoming ) + r3Body_GetTotalEnergy( target );
+		double momentum = r3Body_GetMomentum( incoming ).x;
+		r3World_Step( world, 0.01f, 1 );
+		double heat = r3Body_GetInternalEnergy( incoming ) + r3Body_GetInternalEnergy( target );
+		ENSURE( heat > 0.0 && r3World_GetContactEvents( world ).hitCount == 1 );
+		ENSURE_SMALL( r3Body_GetTotalEnergy( incoming ) + r3Body_GetTotalEnergy( target ) - energy,
+					  1e-9 );
+		ENSURE_SMALL( r3Body_GetMomentum( incoming ).x + r3Body_GetMomentum( target ).x - momentum,
+					  2e-5 );
+		ENSURE_SMALL( r3Body_GetSpeed( incoming ) - 100.0 / 3.0, 2e-6 );
+		ENSURE_SMALL( r3Body_GetSpeed( target ) - 700.0 / 11.0, 2e-6 );
+		if ( i == 0 )
+		{
+			firstHeat = heat;
+		}
+		else
+		{
+			ENSURE_SMALL( heat - firstHeat, 1e-9 );
+		}
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
+static int StaticWallImpactBoundaryTest( void )
+{
+	const float starts[] = { -10.499f, -10.5f, -10.501f, -0.51f, -10.5f, -10.499f };
+	for ( int i = 0; i < ARRAY_COUNT( starts ); ++i )
+	{
+		r3WorldDef def = ImpactWorldDef();
+		def.contractShapes = false;
+		def.enableEnergyAccounting = true;
+		r3WorldId world = r3CreateWorld( &def );
+		r3ShapeDef shapeDef = r3DefaultShapeDef();
+		shapeDef.density = 1.0f;
+		shapeDef.baseMaterial.friction = 0.0f;
+		shapeDef.baseMaterial.restitution = 0.4f;
+		shapeDef.enableHitEvents = true;
+		if ( i == 5 )
+		{
+			shapeDef.filter = (r3Filter){ .groupIndex = 1 };
+		}
+		r3BodyDef bodyDef = r3DefaultBodyDef();
+		bodyDef.position.x = 0.5f;
+		r3BodyId wall = r3CreateBody( world, &bodyDef );
+		r3BoxHull box = r3MakeBoxHull( 0.5f, 2.0f, 2.0f );
+		shapeDef.baseMaterial.friction = 0.6f;
+		r3CreateHullShape( wall, &shapeDef, &box.base );
+		shapeDef.baseMaterial.friction = 0.0f;
+		bodyDef.type = r3_dynamicBody;
+		bodyDef.position.x = starts[i];
+		bodyDef.linearVelocity.x = 80.0f;
+		int count = i == 4 ? 2 : 1;
+		r3BodyId balls[2];
+		double energy[2];
+		r3Sphere sphere = { .radius = 0.5f };
+		for ( int j = 0; j < count; ++j )
+		{
+			bodyDef.position.y = j == 0 ? -1.0f : 1.0f;
+			balls[j] = r3CreateBody( world, &bodyDef );
+			r3CreateSphereShape( balls[j], &shapeDef, &sphere );
+			energy[j] = r3Body_GetTotalEnergy( balls[j] );
+		}
+		int impactStep = i == 2 ? 1 : 0;
+		for ( int step = 0; step <= impactStep; ++step )
+		{
+			r3World_Step( world, 0.125f, 1 );
+			ENSURE( r3World_GetContactEvents( world ).hitCount ==
+					( step == impactStep ? count : 0 ) );
+		}
+		for ( int j = 0; j < count; ++j )
+		{
+			ENSURE_SMALL( r3Body_GetSpeed( balls[j] ) - 32.0, 2e-6 );
+			ENSURE_SMALL( r3Body_GetTotalEnergy( balls[j] ) - energy[j], 1e-9 );
+			ENSURE( r3Body_GetInternalEnergy( balls[j] ) > 0.0 );
+		}
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
+static int SleepingKinematicImpactTest( void )
+{
+	for ( int bullet = 0; bullet < 2; ++bullet )
+	{
+		r3WorldDef def = ImpactWorldDef();
+		def.enableSleep = true;
+		r3WorldId world = r3CreateWorld( &def );
+		r3ShapeDef shapeDef = r3DefaultShapeDef();
+		shapeDef.density = 1.0f;
+		shapeDef.baseMaterial.friction = 0.0f;
+		shapeDef.baseMaterial.restitution = 1.0f;
+		shapeDef.enableHitEvents = true;
+		r3BodyDef wallDef = r3DefaultBodyDef();
+		wallDef.type = r3_kinematicBody;
+		wallDef.linearVelocity.x = 20.0f;
+		r3BodyId wall = r3CreateBody( world, &wallDef );
+		r3BoxHull box = r3MakeBoxHull( 0.5f, 2.0f, 2.0f );
+		// The default mix with the spheres' zero friction is frictionless.
+		shapeDef.baseMaterial.friction = 0.6f;
+		r3CreateHullShape( wall, &shapeDef, &box.base );
+		shapeDef.baseMaterial.friction = 0.0f;
+		r3BodyDef ballDef = r3DefaultBodyDef();
+		ballDef.type = r3_dynamicBody;
+		ballDef.isBullet = bullet != 0;
+		r3BodyId balls[2];
+		r3Sphere sphere = { .radius = 0.5f };
+		for ( int i = 0; i < 2; ++i )
+		{
+			ballDef.position = (r3Pos){ 4.0 + 2.0 * i, 2.0 * i - 1.0, 0.0 };
+			balls[i] = r3CreateBody( world, &ballDef );
+			r3CreateSphereShape( balls[i], &shapeDef, &sphere );
+			r3Body_SetAwake( balls[i], false );
+			ENSURE( !r3Body_IsAwake( balls[i] ) );
+		}
+		r3World_Step( world, 0.4f, 1 );
+		ENSURE( r3World_GetContactEvents( world ).hitCount == 2 );
+		double speed = 40.0 / 1.04;
+		for ( int i = 0; i < 2; ++i )
+		{
+			double x = 4.0 + 2.0 * i;
+			double time = ( x - 0.5 - 0.5 * sqrt( 0.96 ) ) / 20.0;
+			ENSURE( r3Body_IsAwake( balls[i] ) );
+			ENSURE_SMALL( r3Body_GetSpeed( balls[i] ) - speed, 2e-6 );
+			ENSURE_SMALL( r3Body_GetPosition( balls[i] ).x - ( x + ( 0.4 - time ) * speed ), 2e-5 );
+		}
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
+static int KickInducedConvexImpactTest( void )
+{
+	r3WorldDef def = ImpactWorldDef();
+	r3WorldId world = r3CreateWorld( &def );
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	bodyDef.type = r3_dynamicBody;
+	bodyDef.linearVelocity.x = 80.0f;
+	r3BodyId incoming = r3CreateBody( world, &bodyDef );
+	bodyDef.position.x = 0.95f;
+	bodyDef.linearVelocity.x = 0.0f;
+	r3BodyId target = r3CreateBody( world, &bodyDef );
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	shapeDef.density = 1.0f;
+	shapeDef.baseMaterial.friction = 0.0f;
+	shapeDef.baseMaterial.restitution = 1.0f;
+	shapeDef.enableHitEvents = true;
+	r3BoxHull cube = r3MakeBoxHull( 0.5f, 0.5f, 0.5f );
+	r3CreateHullShape( incoming, &shapeDef, &cube.base );
+	r3CreateHullShape( target, &shapeDef, &cube.base );
+
+	double energy = r3Body_GetTotalEnergy( incoming ) + r3Body_GetTotalEnergy( target );
+	double h = 0.125;
+	double momentum = 30.0 / sqrt( 0.91 );
+	float force = (float)( ( momentum - 80.0 / sqrt( 0.36 ) ) / h );
+	r3Body_ApplyForceToCenter( incoming, (r3Vec3){ force, 0.0f, 0.0f }, true );
+	r3World_Step( world, (float)h, 1 );
+
+	ENSURE( r3World_GetContactEvents( world ).hitCount == 1 );
+	ENSURE_SMALL( r3Body_GetSpeed( incoming ), 2e-5 );
+	ENSURE_SMALL( r3Body_GetSpeed( target ) - 30.0, 2e-5 );
+	ENSURE_SMALL( r3Body_GetTotalEnergy( incoming ) + r3Body_GetTotalEnergy( target ) - energy -
+					  r3World_GetEnergyBudget( world ).externalWork,
+				  1e-9 );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int CheckSleepingImpactCascade( bool intermediateAwake )
+{
+	r3WorldDef def = ImpactWorldDef();
+	def.enableSleep = true;
+	r3WorldId world = r3CreateWorld( &def );
+	const r3Pos positions[] = {
+		{ -3.0, 0.0, 0.0 }, { 0.0, 0.6, 0.0 }, { 1.8, 2.0, 0.0 }, { 250.0, 0.0, 0.0 } };
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	shapeDef.density = 1.0f;
+	shapeDef.baseMaterial.friction = 0.0f;
+	shapeDef.baseMaterial.restitution = 1.0f;
+	shapeDef.enableHitEvents = true;
+	r3Sphere sphere = { .radius = 0.5f };
+	r3BodyId bodies[4];
+	double energy = 0.0;
+	for ( int i = 0; i < 4; ++i )
+	{
+		r3BodyDef bodyDef = r3DefaultBodyDef();
+		bodyDef.type = r3_dynamicBody;
+		bodyDef.position = positions[i];
+		bodyDef.isAwake = i == 0 || ( i == 1 && intermediateAwake );
+		bodyDef.linearVelocity.x = i == 0 ? 40.0f : 0.0f;
+		bodies[i] = r3CreateBody( world, &bodyDef );
+		r3CreateSphereShape( bodies[i], &shapeDef, &sphere );
+		energy += r3Body_GetTotalEnergy( bodies[i] );
+	}
+	double momentum = r3Body_GetMomentum( bodies[0] ).x;
+	r3World_Step( world, 0.2f, 1 );
+
+	ENSURE( r3World_GetContactEvents( world ).hitCount == 2 );
+	ENSURE( r3Body_IsAwake( bodies[1] ) && r3Body_IsAwake( bodies[2] ) &&
+			!r3Body_IsAwake( bodies[3] ) );
+	ENSURE( r3Body_GetSpeed( bodies[2] ) > 30.0 );
+	double outgoingEnergy = 0.0, px = 0.0, py = 0.0;
+	for ( int i = 0; i < 4; ++i )
+	{
+		outgoingEnergy += r3Body_GetTotalEnergy( bodies[i] );
+		r3Vec3 p = r3Body_GetMomentum( bodies[i] );
+		px += p.x;
+		py += p.y;
+	}
+	ENSURE_SMALL( outgoingEnergy - energy, 1e-9 );
+	ENSURE_SMALL( px - momentum, 2e-6 );
+	ENSURE_SMALL( py, 2e-6 );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int SleepingImpactCascadeTest( void )
+{
+	ENSURE( CheckSleepingImpactCascade( false ) == 0 );
+	ENSURE( CheckSleepingImpactCascade( true ) == 0 );
+	return 0;
+}
+
+static int KinematicMeshContactHandoffTest( void )
+{
+	r3WorldDef def = ImpactWorldDef();
+	r3WorldId world = r3CreateWorld( &def );
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	bodyDef.type = r3_kinematicBody;
+	bodyDef.linearVelocity.y = 20.0f;
+	r3BodyId wall = r3CreateBody( world, &bodyDef );
+	r3Vec3 vertices[] = { { -3, 0, -3 }, { -3, 0, 3 }, { 3, 0, -3 }, { 3, 0, 3 } };
+	int32_t indices[] = { 0, 1, 2, 3, 2, 1 };
+	r3MeshDef meshDef = {
+		.vertices = vertices,
+		.stride = sizeof( r3Vec3 ),
+		.indices = indices,
+		.vertexCount = 4,
+		.triangleCount = 2,
+	};
+	r3MeshData* mesh = r3CreateMesh( &meshDef, NULL, 0 );
+	ENSURE( mesh != NULL );
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	shapeDef.density = 1.0f;
+	shapeDef.enableHitEvents = true;
+	shapeDef.baseMaterial.friction = 0.0f;
+	shapeDef.baseMaterial.restitution = 1.0f;
+	r3CreateMeshShape( wall, &shapeDef, mesh, r3Vec3_one );
+	bodyDef = r3DefaultBodyDef();
+	bodyDef.type = r3_dynamicBody;
+	bodyDef.position.y = 0.506f;
+	r3BodyId ball = r3CreateBody( world, &bodyDef );
+	r3Sphere sphere = { .radius = 0.5f };
+	r3CreateSphereShape( ball, &shapeDef, &sphere );
+	r3World_Step( world, 0.125f, 1 );
+
+	ENSURE( r3World_GetContactEvents( world ).hitCount == 1 );
+	ENSURE_SMALL( r3Body_GetSpeed( ball ) - 40.0, 2e-6 );
+	ENSURE( r3Body_GetPosition( ball ).y > r3Body_GetPosition( wall ).y + sphere.radius );
+	r3DestroyWorld( world );
+	r3DestroyMesh( mesh );
+	return 0;
+}
+
+static int CheckWallKickImpact( int wallType )
+{
+	for ( int useSphere = 0; useSphere < 2; ++useSphere )
+	{
+		r3WorldDef def = ImpactWorldDef();
+		r3WorldId world = r3CreateWorld( &def );
+		r3ShapeDef shapeDef = r3DefaultShapeDef();
+		shapeDef.density = 1.0f;
+		shapeDef.baseMaterial.friction = 0.0f;
+		shapeDef.baseMaterial.restitution = 1.0f;
+		shapeDef.enableHitEvents = true;
+		r3BodyDef bodyDef = r3DefaultBodyDef();
+		bodyDef.position.x = 0.95f;
+		double wallSpeed = wallType == 2 ? -5.0 : 0.0;
+		if ( wallType == 2 )
+		{
+			bodyDef.type = r3_kinematicBody;
+			bodyDef.linearVelocity.x = (float)wallSpeed;
+		}
+		r3BodyId wall = r3CreateBody( world, &bodyDef );
+		r3BoxHull cube = r3MakeBoxHull( 0.5f, 0.5f, 0.5f );
+		r3MeshData* mesh = NULL;
+		if ( wallType == 1 )
+		{
+			r3Vec3 vertices[] = {
+				{ -0.5f, -2, -2 }, { -0.5f, -2, 2 }, { -0.5f, 2, -2 }, { -0.5f, 2, 2 } };
+			int32_t indices[] = { 0, 1, 2, 3, 2, 1 };
+			r3MeshDef meshDef = {
+				.vertices = vertices,
+				.stride = sizeof( r3Vec3 ),
+				.indices = indices,
+				.vertexCount = 4,
+				.triangleCount = 2,
+			};
+			mesh = r3CreateMesh( &meshDef, NULL, 0 );
+			ENSURE( mesh != NULL );
+			r3CreateMeshShape( wall, &shapeDef, mesh, r3Vec3_one );
+		}
+		else
+		{
+			r3CreateHullShape( wall, &shapeDef, &cube.base );
+		}
+		bodyDef.type = r3_dynamicBody;
+		bodyDef.position.x = 0.0f;
+		bodyDef.linearVelocity.x = 80.0f;
+		r3BodyId visitor = r3CreateBody( world, &bodyDef );
+		if ( useSphere )
+		{
+			r3Sphere sphere = { .radius = 0.5f };
+			r3CreateSphereShape( visitor, &shapeDef, &sphere );
+		}
+		else
+		{
+			r3CreateHullShape( visitor, &shapeDef, &cube.base );
+		}
+
+		double energy = r3Body_GetTotalEnergy( visitor );
+		double h = 0.125;
+		double mass = r3Body_GetRestMass( visitor );
+		float force = (float)( mass * ( 30.0 / sqrt( 0.91 ) - 80.0 / sqrt( 0.36 ) ) / h );
+		r3Body_ApplyForceToCenter( visitor, (r3Vec3){ force, 0.0f, 0.0f }, true );
+		r3World_Step( world, (float)h, 1 );
+
+		ENSURE( r3World_GetContactEvents( world ).hitCount == 1 );
+		double wallFrameSpeed = ( 30.0 - wallSpeed ) / ( 1.0 - 30.0 * wallSpeed / ( c * c ) );
+		double reflected =
+			( wallSpeed - wallFrameSpeed ) / ( 1.0 - wallFrameSpeed * wallSpeed / ( c * c ) );
+		ENSURE_SMALL( r3Body_GetLinearVelocity( visitor ).x - reflected, 2e-5 );
+		ENSURE_SMALL( r3Body_GetPosition( visitor ).x - h * reflected, 2e-5 );
+		ENSURE_SMALL( r3Body_GetTotalEnergy( visitor ) - energy -
+						  r3World_GetEnergyBudget( world ).externalWork,
+					  2e-9 );
+		r3DestroyWorld( world );
+		if ( mesh != NULL )
+		{
+			r3DestroyMesh( mesh );
+		}
+	}
+	return 0;
+}
+
+static int WallKickImpactTest( void )
+{
+	ENSURE( CheckWallKickImpact( 0 ) == 0 );
+	ENSURE( CheckWallKickImpact( 1 ) == 0 );
+	ENSURE( CheckWallKickImpact( 2 ) == 0 );
+	return 0;
+}
+
+static int StaticWallRedirectsToSleepingTargetTest( void )
+{
+	r3WorldDef def = ImpactWorldDef();
+	def.enableSleep = true;
+	r3WorldId world = r3CreateWorld( &def );
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	bodyDef.position.x = 0.5f;
+	r3BodyId wall = r3CreateBody( world, &bodyDef );
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	shapeDef.density = 1.0f;
+	shapeDef.baseMaterial.friction = 0.0f;
+	shapeDef.baseMaterial.restitution = 1.0f;
+	shapeDef.enableHitEvents = true;
+	r3BoxHull box = r3MakeBoxHull( 0.5f, 2.0f, 2.0f );
+	r3CreateHullShape( wall, &shapeDef, &box.base );
+
+	bodyDef.type = r3_dynamicBody;
+	bodyDef.position.x = -2.0f;
+	bodyDef.linearVelocity.x = 40.0f;
+	r3BodyId incoming = r3CreateBody( world, &bodyDef );
+	r3Sphere sphere = { .radius = 0.5f };
+	r3CreateSphereShape( incoming, &shapeDef, &sphere );
+	bodyDef.position.x = -4.0f;
+	bodyDef.linearVelocity.x = 0.0f;
+	bodyDef.isAwake = false;
+	r3BodyId target = r3CreateBody( world, &bodyDef );
+	r3CreateSphereShape( target, &shapeDef, &sphere );
+
+	r3World_Step( world, 0.2f, 1 );
+	ENSURE( r3World_GetContactEvents( world ).hitCount == 2 && r3Body_IsAwake( target ) );
+	ENSURE_SMALL( r3Body_GetSpeed( incoming ), 1e-8 );
+	ENSURE_SMALL( r3Body_GetLinearVelocity( target ).x + 40.0f, 2e-5 );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int DistinctImpactTimesAtHighSpeedTest( void )
+{
+	r3Pos reference[3];
+	for ( int fast = 0; fast < 2; ++fast )
+	{
+		float scale = fast ? 100000.0f : 1.0f;
+		r3WorldDef def = ImpactWorldDef();
+		def.speedOfLight *= scale;
+		def.maximumLinearSpeed = 80.0f * scale;
+		r3WorldId world = r3CreateWorld( &def );
+		double spacing = 0.5 + 0.5 * sqrt( 0.91 );
+		const double positions[] = { -spacing - 0.2, 0.0, spacing + 0.38 };
+		r3ShapeDef shapeDef = r3DefaultShapeDef();
+		shapeDef.density = 1.0f;
+		shapeDef.baseMaterial.friction = 0.0f;
+		shapeDef.baseMaterial.restitution = 1.0f;
+		shapeDef.enableHitEvents = true;
+		r3BoxHull cube = r3MakeBoxHull( 0.5f, 0.5f, 0.5f );
+		r3BodyId bodies[3];
+		for ( int i = 0; i < 3; ++i )
+		{
+			r3BodyDef bodyDef = r3DefaultBodyDef();
+			bodyDef.type = r3_dynamicBody;
+			bodyDef.position.x = positions[i];
+			bodyDef.linearVelocity.x = ( 1 - i ) * 30.0f * scale;
+			bodies[i] = r3CreateBody( world, &bodyDef );
+			r3CreateHullShape( bodies[i], &shapeDef, &cube.base );
+		}
+		r3World_Step( world, 0.03f / scale, 1 );
+		r3ContactEvents events = r3World_GetContactEvents( world );
+		ENSURE( events.hitCount == 3 );
+		ENSURE_SMALL( events.hitEvents[1].approachSpeed / scale - 60.0, 1e-5 );
+		for ( int i = 0; i < 3; ++i )
+		{
+			r3Pos position = r3Body_GetPosition( bodies[i] );
+			if ( fast )
+			{
+				ENSURE_SMALL( position.x - reference[i].x, 2e-6 );
+			}
+			else
+			{
+				reference[i] = position;
+			}
+		}
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
+static int SimultaneousSleepingTargetsTest( void )
+{
+	double referenceSpeed = 0.0;
+	for ( int sleeping = 0; sleeping < 2; ++sleeping )
+	{
+		r3WorldDef def = ImpactWorldDef();
+		def.enableSleep = true;
+		r3WorldId world = r3CreateWorld( &def );
+		r3ShapeDef shapeDef = r3DefaultShapeDef();
+		shapeDef.density = 1.0f;
+		shapeDef.baseMaterial.friction = 0.0f;
+		shapeDef.baseMaterial.restitution = 1.0f;
+		shapeDef.enableHitEvents = true;
+
+		r3BodyDef bodyDef = r3DefaultBodyDef();
+		bodyDef.type = r3_dynamicBody;
+		bodyDef.linearVelocity.x = 20.0f;
+		r3BodyId incoming = r3CreateBody( world, &bodyDef );
+		r3BoxHull box = r3MakeBoxHull( 0.25f, 2.0f, 2.0f );
+		r3CreateHullShape( incoming, &shapeDef, &box.base );
+		r3BodyId receivers[2];
+		r3Sphere sphere = { .radius = 0.25f };
+		bodyDef.linearVelocity = r3Vec3_zero;
+		bodyDef.isAwake = sleeping == 0;
+		for ( int i = 0; i < 2; ++i )
+		{
+			bodyDef.position = (r3Pos){ 2.0, 2.0 * i - 1.0, 0.0 };
+			receivers[i] = r3CreateBody( world, &bodyDef );
+			r3CreateSphereShape( receivers[i], &shapeDef, &sphere );
+			ENSURE( r3Body_IsAwake( receivers[i] ) == !sleeping );
+		}
+
+		r3MassData massData = r3Body_GetMassData( incoming );
+		massData.mass = r3Body_GetMass( receivers[0] );
+		r3Body_SetMassData( incoming, massData );
+		double energy = r3Body_GetTotalEnergy( incoming ) + r3Body_GetTotalEnergy( receivers[0] ) +
+						r3Body_GetTotalEnergy( receivers[1] );
+		double momentum = r3Body_GetMomentum( incoming ).x;
+		r3World_Step( world, 0.4f, 1 );
+		ENSURE( r3World_GetContactEvents( world ).hitCount == 2 );
+		ENSURE( r3Body_IsAwake( receivers[0] ) && r3Body_IsAwake( receivers[1] ) );
+		ENSURE_SMALL( r3Body_GetSpeed( receivers[0] ) - r3Body_GetSpeed( receivers[1] ), 2e-6 );
+		if ( sleeping )
+		{
+			ENSURE_SMALL( r3Body_GetSpeed( receivers[0] ) - referenceSpeed, 2e-6 );
+		}
+		else
+		{
+			referenceSpeed = r3Body_GetSpeed( receivers[0] );
+		}
+		ENSURE_SMALL( r3Body_GetTotalEnergy( incoming ) + r3Body_GetTotalEnergy( receivers[0] ) +
+						  r3Body_GetTotalEnergy( receivers[1] ) - energy,
+					  1e-9 );
+		ENSURE_SMALL( (double)r3Body_GetMomentum( incoming ).x +
+						  r3Body_GetMomentum( receivers[0] ).x +
+						  r3Body_GetMomentum( receivers[1] ).x - momentum,
+					  2e-6 );
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
 int RelativisticImpactTest( void )
 {
 	RUN_SUBTEST( ScalarBoostedObliqueTest );
@@ -1483,6 +2052,9 @@ int RelativisticImpactTest( void )
 	RUN_SUBTEST( RelativisticRestingStackTest );
 	RUN_SUBTEST( InitialConvexPenetrationTest );
 	RUN_SUBTEST( SimultaneousConvexRestitutionTest );
+	RUN_SUBTEST( DistinctImpactTimesAtHighSpeedTest );
+	RUN_SUBTEST( SweptImpactIntoTouchingPairTest );
+	RUN_SUBTEST( CloseInelasticConvexImpactTest );
 	RUN_SUBTEST( ObliqueWorldImpactTest );
 	RUN_SUBTEST( GrazingAndFilteredImpactTest );
 	RUN_SUBTEST( TouchingImpactTest );
@@ -1497,8 +2069,16 @@ int RelativisticImpactTest( void )
 	RUN_SUBTEST( HeatedMassLifecycleTest );
 	RUN_SUBTEST( ExternalEnergyBudgetTest );
 	RUN_SUBTEST( KickInducedSphereImpactTest );
+	RUN_SUBTEST( KickInducedConvexImpactTest );
+	RUN_SUBTEST( WallKickImpactTest );
 	RUN_SUBTEST( MixedStaticSphereSweepTest );
 	RUN_SUBTEST( KinematicWallEnergyTest );
+	RUN_SUBTEST( StaticWallImpactBoundaryTest );
+	RUN_SUBTEST( SleepingKinematicImpactTest );
+	RUN_SUBTEST( SleepingImpactCascadeTest );
+	RUN_SUBTEST( SimultaneousSleepingTargetsTest );
+	RUN_SUBTEST( StaticWallRedirectsToSleepingTargetTest );
+	RUN_SUBTEST( KinematicMeshContactHandoffTest );
 	RUN_SUBTEST( BakedCompoundImpactTest );
 	RUN_SUBTEST( BoostedObliqueInelasticWorldTest );
 	RUN_SUBTEST( SequentialInelasticSphereImpactTest );

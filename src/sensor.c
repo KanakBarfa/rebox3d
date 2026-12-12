@@ -264,6 +264,24 @@ typedef struct r3MovingSensorQuery
 	r3Vec3d translation;
 } r3MovingSensorQuery;
 
+static int r3CompareVisitors( const void* a, const void* b )
+{
+	const r3Visitor* sa = a;
+	const r3Visitor* sb = b;
+	return ( sa->shapeId > sb->shapeId ) - ( sa->shapeId < sb->shapeId );
+}
+
+bool r3SensorPreviouslyOverlapped( const r3Sensor* sensor, r3Visitor visitor )
+{
+	if ( sensor->overlaps2.count == 0 )
+	{
+		return false;
+	}
+	const r3Visitor* previous = bsearch( &visitor, sensor->overlaps2.data, sensor->overlaps2.count,
+										 sizeof( r3Visitor ), r3CompareVisitors );
+	return previous != NULL && previous->generation == visitor.generation;
+}
+
 static bool r3SweepSensorVisitor( int proxyId, uint64_t shapeId, void* data )
 {
 	R3_UNUSED( proxyId );
@@ -292,15 +310,23 @@ static bool r3SweepSensorVisitor( int proxyId, uint64_t shapeId, void* data )
 	r3LabConvexCast sweep;
 	if ( r3IsConvex( sensorShape->type ) )
 	{
-		sweep = r3SweepLabConvexPair( &query->convex, &visitor, offset, translation, 1.0 );
+		sweep = r3OverlapLabConvexPair( &query->convex, &visitor, offset )
+					? (r3LabConvexCast){ .hit = true }
+					: r3SweepLabConvexPair( &query->convex, &visitor, offset, translation, 1.0 );
 	}
 	else
 	{
 		sweep = r3SweepLabSurface( sensorShape, sensorPose->rotation, &visitor, offset, translation,
-								   visitorShape->localCentroid, 1.0, true )
+								   visitorShape->localCentroid, 1.0, true, NULL )
 					.cast;
 	}
-	if ( !sweep.hit || sweep.time == 0.0 )
+	if ( !sweep.hit )
+	{
+		return true;
+	}
+	r3Visitor hit = { visitorShape->id, visitorShape->generation };
+	// An overlap reported on the previous step can end on this step.
+	if ( sweep.time == 0.0 && r3SensorPreviouslyOverlapped( query->sensor, hit ) )
 	{
 		return true;
 	}
@@ -316,8 +342,7 @@ static bool r3SweepSensorVisitor( int proxyId, uint64_t shapeId, void* data )
 		}
 	}
 
-	r3Array_Push( query->sensor->hits,
-				  ( (r3Visitor){ visitorShape->id, visitorShape->generation } ) );
+	r3Array_Push( query->sensor->hits, hit );
 	return true;
 }
 
@@ -369,23 +394,11 @@ void r3SweepMovingSensors( r3World* world, const r3SensorPose* poses )
 			query.convex = r3MakeSensorSweepConvex( shape, sim, pose );
 			bounds = r3SensorSweepBounds( &query.convex, pose->center, sim->center );
 		}
-		r3DynamicTree_Query( &visitors, bounds, shape->filter.maskBits, false, r3SweepSensorVisitor,
-							 &query );
+		bool groupOverride = shape->filter.groupIndex > 0;
+		uint64_t mask = groupOverride ? 0 : shape->filter.maskBits;
+		r3DynamicTree_Query( &visitors, bounds, mask, groupOverride, r3SweepSensorVisitor, &query );
 	}
 	r3DynamicTree_Destroy( &visitors );
-}
-
-static int r3CompareVisitors( const void* a, const void* b )
-{
-	const r3Visitor* sa = (const r3Visitor*)a;
-	const r3Visitor* sb = (const r3Visitor*)b;
-
-	if ( sa->shapeId < sb->shapeId )
-	{
-		return -1;
-	}
-
-	return 1;
 }
 
 static void r3SensorTask( int startIndex, int endIndex, int workerIndex, void* context )
@@ -451,10 +464,14 @@ static void r3SensorTask( int startIndex, int endIndex, int workerIndex, void* c
 				R3_OVERLAP_SLOP );
 		}
 
-		// Query all trees
-		r3DynamicTree_Query( trees + 0, queryBounds, sensorShape->filter.maskBits, false, r3SensorQueryCallback, &queryContext );
-		r3DynamicTree_Query( trees + 1, queryBounds, sensorShape->filter.maskBits, false, r3SensorQueryCallback, &queryContext );
-		r3DynamicTree_Query( trees + 2, queryBounds, sensorShape->filter.maskBits, false, r3SensorQueryCallback, &queryContext );
+		// A positive group can match any category. The callback filters candidates.
+		bool groupOverride = sensorShape->filter.groupIndex > 0;
+		uint64_t mask = groupOverride ? 0 : sensorShape->filter.maskBits;
+		for ( int tree = 0; tree < r3_bodyTypeCount; ++tree )
+		{
+			r3DynamicTree_Query( trees + tree, queryBounds, mask, groupOverride,
+								 r3SensorQueryCallback, &queryContext );
+		}
 
 		// Sort the overlaps to enable finding begin and end events.
 		qsort( sensor->overlaps2.data, sensor->overlaps2.count, sizeof( r3Visitor ), r3CompareVisitors );

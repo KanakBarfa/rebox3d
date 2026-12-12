@@ -70,12 +70,19 @@ r3AABB r3ComputeLabConvexAABB( const r3LabConvex* convex, r3Pos center );
 r3LabConvex r3LabConvexInShapeFrame( r3LabConvex convex );
 void r3CollideLabTriangle( r3LocalManifold* manifold, const r3Vec3 vertices[3],
 						   const r3LabConvex* convex, r3Vec3 localCentroid, float maxSeparation );
+r3LabConvexCast r3SweepLabConvexPairAfterKick( const r3LabConvex* a, const r3LabConvex* b,
+											   r3Vec3d offset, r3Vec3d velocity, double horizon,
+											   const r3Contraction* previousA,
+											   const r3Contraction* previousB );
+bool r3LabConvexPairSeparated( const r3LabConvex* a, const r3LabConvex* b,
+							   r3Vec3d centerDifference );
 bool r3OverlapLabConvexPair( const r3LabConvex* a, const r3LabConvex* b, r3Vec3d centerDifference );
 bool r3OverlapLabConvexWithSurface( const r3Shape* surface, r3WorldTransform transform,
 									const r3LabConvex* convex, r3Pos center );
 r3LabSurfaceCast r3SweepLabSurface( const r3Shape* surface, r3Quat rotation,
 									const r3LabConvex* convex, r3Vec3d start, r3Vec3d translation,
-									r3Vec3 localCentroid, double horizon, bool sensor );
+									r3Vec3 localCentroid, double horizon, bool sensor,
+									const r3Contraction* beforeKick );
 bool r3ComputeContractedManifold( r3LocalManifold* manifold, r3World* world, const r3Shape* shapeA,
 								  r3WorldTransform poseA, const r3Shape* shapeB,
 								  r3WorldTransform poseB, r3Arena* arena );
