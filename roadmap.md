@@ -164,7 +164,9 @@ The quasi-rigid solver can transfer load across a connected island on one lab-ti
 
 The **A · 1D prototype** covers a prescribed piston, free-end reflection, local contact and separation of identical rods, and a smooth subluminal pulse before shock formation. `CausalRodTest` compares events and conservation across boosted slices. The pulse inversion stays inside the past light cone and uses no stencil or remap. [Prototype and test scope](docs/simulation.md#one-dimensional-causal-rod-prototype)
 
-A causal solver must verify the numerical domain of dependence as well as the material equations. Check that stepping, boundary updates, and any remapping keep dependencies inside the light cone. Use the 1D results to choose the design and scope of the 3D work. Extending the guarantee to 3D means representing local inertia and strain within bodies, exchanging momentum at local contacts, and transmitting joint loads through material or local interfaces.
+The **A · 3D elastic bar** establishes a discrete causality test in the material rest frame with a localized off-axis load. `CausalBarTest` checks axial and diagonal dependencies at their staggered update times, the far face's response across three meshes, longitudinal and shear dispersion, and the work and momentum balance. [3D prototype and test scope](docs/simulation.md#three-dimensional-causal-bar-prototype)
+
+The next causal milestone is local contact between deformable bodies. It needs a material law and stress-energy formulation valid under boosts, plus contact tractions that exchange momentum and energy at a shared local event. Validate contact under refinement and across inertial frames. Any later boundary motion, remapping, or joint interface must preserve the numerical domain of dependence.
 
 ## Stage 7 · SR release and default transition
 

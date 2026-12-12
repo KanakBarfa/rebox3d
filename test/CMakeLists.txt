@@ -2,6 +2,8 @@
 
 set(RBOX3D_TEST_FILES
     main.c
+    causal_bar.c
+    causal_bar.h
     causal_rod.c
     causal_rod.h
 	test_allocator.c
@@ -9,6 +11,7 @@ set(RBOX3D_TEST_FILES
 	test_body.c
 	test_body_query.c
 	test_broad_phase.c
+    test_causal_bar.c
     test_causal_rod.c
     test_collision.c
     test_compat.c

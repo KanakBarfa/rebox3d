@@ -583,6 +583,45 @@ This characteristic prototype uses no spatial stencil or remap. A separate
 distance-joint chain test reproduces same-step momentum transmission in
 the quasi-rigid solver. [Relativistic elasticity of rigid rods and strings](https://arxiv.org/html/1406.0634)
 
+### Three-dimensional causal bar prototype
+
+`CausalBarTest` uses a standalone linear elastic lattice in the initially
+relaxed bar's rest frame. The grid coordinates stay fixed and each node
+carries a three-component displacement and a lumped mass. Axial bonds and
+face diagonals resist changes in length to first order. Missing bonds at
+the surface give a free boundary. A prescribed impulse at one end-face
+node drives both longitudinal and transverse motion.
+
+The leapfrog kick reads every bond from the same integer-time displacement
+slice and updates the velocity half a step later. The drift uses only the
+new velocity at that node. For lattice spacing `h`, the longest bond spans
+`sqrt(2) h`. Initialization requires that distance to fit within a light
+cone over half a timestep. It also checks the explicit stability bound
+`dt² (36 k/m) < 4` for bond stiffness `k` and nodal mass `m`. Since each
+dependency links future-directed causal events, a path of updates also
+stays in the light cone. The fixture uses `dt = 3 h/c` and checks every
+sample outside the strike's light cone and the tighter stencil reach.
+The timestep bounds are specific to this lattice and update scheme.
+
+For a bar three units long with `c = 1`, light takes three time units to
+reach the opposite face. On meshes with `h = 1/4, 1/8, 1/16`, the first
+nonzero axial velocity there occurs at `9.375, 9.188, 9.094`. The summed
+axial momentum there first exceeds 1% of the delivered axial impulse at
+`16.125, 15.938, 16.406`. The first nonzero times measure stencil reach.
+The 1% times describe this discrete loading and measurement. A separate
+bulk test reproduces the analytical longitudinal and two shear
+polarizations of the lattice and checks second-order convergence toward
+the small-amplitude continuum modes.
+
+Each bond supplies equal-and-opposite forces. The momentum balance
+tracks the applied impulse, and the energy balance measures the impulse
+against the average of the velocities on either side of the kick. The
+conserved discrete energy uses the kinetic term at the velocity time and
+the product of the two bracketing bond extensions in the elastic term.
+The prototype covers small strain in one fixed rest frame. Moving-body
+contact, finite deformation, a covariant material stress-energy law,
+and integration with the world solver are future milestones.
+
 ### Cross-frame validation
 
 Run the test executable with `RelativisticFramesTest`. Fixtures build
