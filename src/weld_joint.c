@@ -4,9 +4,10 @@
 #include "body.h"
 #include "joint.h"
 #include "physics_world.h"
+#include "recording.h"
+#include "relativistic_constraint.h"
 #include "solver.h"
 #include "solver_set.h"
-#include "recording.h"
 
 // needed for dll export
 #include "rebox3d/rebox3d.h"
@@ -147,8 +148,42 @@ void r3PrepareWeldJoint( r3JointSim* base, r3StepContext* context )
 	}
 }
 
+static void r3WarmStartRelativisticWeld( r3JointSim* base, r3StepContext* context )
+{
+	r3WeldJoint* weld = &base->weldJoint;
+	r3MomentumJoint joint = r3MakeMomentumJoint( base, context );
+	const r3World* world = context->world;
+	weld->angularImpulse =
+		r3WarmStartMomentumJointVector( &joint, world, weld->angularImpulse, true, FLT_MAX );
+	weld->linearImpulse =
+		r3WarmStartMomentumJointVector( &joint, world, weld->linearImpulse, false, FLT_MAX );
+}
+
+static void r3SolveRelativisticWeld( r3JointSim* base, r3StepContext* context, bool useBias )
+{
+	r3WeldJoint* weld = &base->weldJoint;
+	r3MomentumJoint joint = r3MakeMomentumJoint( base, context );
+	const r3World* world = context->world;
+	const r3Softness rigid = { .massScale = 1.0f };
+	r3Softness angular = useBias || weld->angularHertz > 0.0f ? weld->angularSpring : rigid;
+	r3Softness linear = useBias || weld->linearHertz > 0.0f ? weld->linearSpring : rigid;
+	r3Vec3d angularTarget =
+		r3Scale3d( -angular.biasRate, r3ToVec3d( r3MomentumJointRotationError( &joint ) ) );
+	r3Vec3d linearTarget = r3Scale3d( -linear.biasRate, joint.separation );
+	weld->angularImpulse = r3SolveMomentumJointVector( &joint, world, weld->angularImpulse,
+													   angularTarget, angular, true, FLT_MAX );
+	weld->linearImpulse = r3SolveMomentumJointVector( &joint, world, weld->linearImpulse,
+													  linearTarget, linear, false, FLT_MAX );
+}
+
 void r3WarmStartWeldJoint( r3JointSim* base, r3StepContext* context )
 {
+	if ( r3UsesMomentumJoint( context->world, base ) )
+	{
+		r3WarmStartRelativisticWeld( base, context );
+		return;
+	}
+
 	R3_ASSERT( base->type == r3_weldJoint );
 
 	float mA = base->invMassA;
@@ -193,6 +228,12 @@ void r3WarmStartWeldJoint( r3JointSim* base, r3StepContext* context )
 
 void r3SolveWeldJoint( r3JointSim* base, r3StepContext* context, bool useBias )
 {
+	if ( r3UsesMomentumJoint( context->world, base ) )
+	{
+		r3SolveRelativisticWeld( base, context, useBias );
+		return;
+	}
+
 	float mA = base->invMassA;
 	float mB = base->invMassB;
 	r3Matrix3 iA = base->invIA;

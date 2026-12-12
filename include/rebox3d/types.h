@@ -640,7 +640,7 @@ typedef struct r3EnergyBudget
 	double dampingLoss;
 	/// Lab-frame energy removed by speed caps after integration or relativistic contacts.
 	double speedCapLoss;
-	/// Sum of heat added by supported swept impacts, each contribution in its own rest frame.
+	/// Sum of rest-frame heat from supported swept impacts and sliding on static supports.
 	double heatAdded;
 } r3EnergyBudget;
 

@@ -210,7 +210,7 @@ typedef struct r3StepContext
 
 	struct r3ImpactDrift* impactDrifts;
 	// The single awake body can skip CCD workspace allocation.
-	r3Vec4d singleBodyBeforeKick;
+	r3RestFrameSample singleBodyFrame;
 	struct r3SleepingImpacts* sleepingImpacts;
 	struct r3RelativisticNormalConstraint* relativisticNormals;
 	int relativisticNormalCount;

@@ -1580,8 +1580,8 @@ static r3Vec3 r3GetRestSpinPointVelocity( const r3World* world, const r3Body* bo
 {
 	double c = world->speedOfLight;
 	double gamma = r3GammaFromMomentum( sim->momentum, r3BodyMomentumMass( body, sim, c ), c );
-	r3Vec3d speed = r3Cross3d( r3ToVec3d( state->angularVelocity ), restArm );
-	speed = r3ApplyContraction( contraction, r3Scale3d( 1.0 / gamma, speed ) );
+	r3Vec3d speed =
+		r3LabSpinVelocity( contraction, 1.0 / gamma, r3ToVec3d( state->angularVelocity ), restArm );
 	return r3Add( state->linearVelocity, r3Vec3From3d( speed ) );
 }
 
@@ -1627,9 +1627,7 @@ r3Vec3 r3Body_GetWorldPointVelocity( r3BodyId bodyId, r3Pos worldPoint )
 	{
 		r3Contraction contraction = r3GetBodyContraction( world, body, bodySim );
 		r3Vec3d labArm = r3ToVec3d( r );
-		r3Contraction inverse = contraction;
-		inverse.inverseGamma = 1.0 / contraction.inverseGamma;
-		r3Vec3d restArm = r3ApplyContraction( inverse, labArm );
+		r3Vec3d restArm = r3RemoveContraction( contraction, labArm );
 		return r3GetRestSpinPointVelocity( world, body, bodySim, state, contraction, restArm );
 	}
 	r3Vec3 v = r3Add( state->linearVelocity, r3Cross( state->angularVelocity, r ) );

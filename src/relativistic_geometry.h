@@ -23,6 +23,18 @@ r3Contraction r3GetBodyContraction( const r3World* world, const r3Body* body,
 									const r3BodySim* sim );
 r3Vec3d r3ApplyContraction( r3Contraction contraction, r3Vec3d vector );
 
+static inline r3Vec3d r3RemoveContraction( r3Contraction contraction, r3Vec3d labArm )
+{
+	contraction.inverseGamma = 1.0 / contraction.inverseGamma;
+	return r3ApplyContraction( contraction, labArm );
+}
+
+static inline r3Vec3d r3LabSpinVelocity( r3Contraction contraction, double inverseGamma,
+										 r3Vec3d spin, r3Vec3d restArm )
+{
+	return r3ApplyContraction( contraction, r3Scale3d( inverseGamma, r3Cross3d( spin, restArm ) ) );
+}
+
 // Cast against the current or supplied body pose. The result is in world coordinates.
 r3WorldCastOutput r3RayCastBodyShape( const r3World* world, const r3Body* body,
 									  const r3BodySim* sim, const r3Shape* shape,

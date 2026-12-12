@@ -236,28 +236,29 @@ static bool r3SphereKickCausedOverlap( const r3World* world, const r3ImpactDrift
 
 	double c = world->speedOfLight;
 	r3RelativisticSphere previousA =
-		r3MakeImpactSphere( world, a->shape, a->restMomentum / a->beforeKick.w,
-							r3VelocityFromMomentum( a->beforeKick, c ) );
+		r3MakeImpactSphere( world, a->shape, a->restFrame.restMomentum / a->restFrame.momentum.w,
+							r3VelocityFromMomentum( a->restFrame.momentum, c ) );
 	r3RelativisticSphere previousB =
-		r3MakeImpactSphere( world, b->shape, b->restMomentum / b->beforeKick.w,
-							r3VelocityFromMomentum( b->beforeKick, c ) );
+		r3MakeImpactSphere( world, b->shape, b->restFrame.restMomentum / b->restFrame.momentum.w,
+							r3VelocityFromMomentum( b->restFrame.momentum, c ) );
 	return r3ComputeRelativisticSphereContact( previousA, previousB, separation ).type ==
 		   r3_sphereSeparated;
 }
 
 static r3Contraction r3ContractionBeforeKick( const r3ImpactDrift* drift )
 {
-	r3Vec3d momentum = r3SpatialMomentum( drift->beforeKick );
+	r3Vec3d momentum = r3SpatialMomentum( drift->restFrame.momentum );
 	double length = r3Length3d( momentum );
-	return length > 0.0 ? (r3Contraction){ r3Scale3d( 1.0 / length, momentum ),
-										   drift->restMomentum / drift->beforeKick.w }
-						: (r3Contraction){ .inverseGamma = 1.0 };
+	return length > 0.0
+			   ? (r3Contraction){ r3Scale3d( 1.0 / length, momentum ),
+								  drift->restFrame.restMomentum / drift->restFrame.momentum.w }
+			   : (r3Contraction){ .inverseGamma = 1.0 };
 }
 
 static bool r3ImpactMomentumChanged( const r3BodySim* sim, const r3ImpactDrift* drift )
 {
-	r3Vec3d change =
-		r3Sub3d( r3SpatialMomentum( sim->momentum ), r3SpatialMomentum( drift->beforeKick ) );
+	r3Vec3d change = r3Sub3d( r3SpatialMomentum( sim->momentum ),
+							  r3SpatialMomentum( drift->restFrame.momentum ) );
 	return r3Dot3d( change, change ) > 0.0;
 }
 
@@ -477,7 +478,8 @@ void r3PrepareSleepingImpacts( r3StepContext* context, int awakeCount )
 		sleeper->drift = (r3ImpactDrift){
 			.shape = shape,
 			.analyticSphere = sphere,
-			.beforeKick = sim->momentum,
+			.restFrame = { sim->momentum, r3BodyMomentumMass( body, sim, world->speedOfLight ) *
+											  world->speedOfLight },
 			.positionRoundoff = r3SpherePositionRoundoff( sim->center, (r3Vec3d){ 0 } ),
 			.radius = r3Length3d( r3ToVec3d( sim->maxExtent ) ) * ( 1.0 + 4.0 * FLT_EPSILON ) +
 					  R3_LINEAR_SLOP };
@@ -1205,7 +1207,8 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
 			r3SyncRelativisticSolverVelocity( world, body, sim, state );
 			double c = world->speedOfLight;
 			double mass = r3BodyMomentumMass( body, sim, c );
-			r3TransportRestFrame( state, drift->beforeKick, sim->momentum, mass * c );
+			r3TransportRestFrame( state, drift->restFrame.momentum, drift->restFrame.restMomentum,
+								  sim->momentum, mass * c );
 		}
 		drift->analyticSphere = shape != NULL && r3IsRelativisticSphereBody( body, sim, shape );
 		drift->shape = world->enableContinuous || drift->analyticSphere ? shape : NULL;
@@ -1229,14 +1232,14 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
 			r3ImpactSleeper* sleeper = r3GetImpactSleeper( context, sleeping->active[k] );
 			r3BodySim* sim = &sleeper->sim;
 			const r3Body* body = world->bodies.data + sim->bodyId;
-			sleeper->drift.beforeKick = sim->momentum;
+			double c = world->speedOfLight;
+			double mass = r3BodyMomentumMass( body, sim, c );
+			sleeper->drift.restFrame = (r3RestFrameSample){ sim->momentum, mass * c };
 			sleeper->drift.hadSphereImpact = false;
 			r3KickRelativisticBody( world, body, sim, &sleeper->state, context->h,
 									context->energyBudgets != NULL ? &sleeper->budget : NULL );
-			double c = world->speedOfLight;
-			double mass = r3BodyMomentumMass( body, sim, c );
-			r3TransportRestFrame( &sleeper->state, sleeper->drift.beforeKick, sim->momentum,
-								  mass * c );
+			r3TransportRestFrame( &sleeper->state, sleeper->drift.restFrame.momentum,
+								  sleeper->drift.restFrame.restMomentum, sim->momentum, mass * c );
 			sleeper->state.linearVelocity =
 				r3SolverVelocityFromMomentum( sim->momentum, world->speedOfLight );
 			r3UpdateImpactMotion( world, body, sim, &sleeper->drift );

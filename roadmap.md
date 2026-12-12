@@ -12,9 +12,9 @@ ReBox3d is a 3D physics engine with a Box3D-style C API. The release goal is spe
 | Stage 3 · Elastic sphere impacts | Complete. The scalar world solver advances smooth sphere pairs to swept contact and resolves their elastic response. Head-on and oblique solutions, boosted four-momentum, and accelerated impact convergence pass. | Wider contact coverage in Stage 5. |
 | Stage 4 · Inelastic sphere impacts | Complete. The scalar sphere solver stores dissipated energy as heat, updates invariant mass and inertia, and passes four-momentum audits in the COM and boosted lab frames. | Dissipative friction and spin in Stage 6. |
 | Stage 5 · Shapes, queries, and contact coverage | Complete. Contracted convex queries and sweeps, frictionless persistent normal constraints, multipoint hull manifolds, connected elastic swept impacts, and moving sensor sweeps have regression coverage. | Spin, friction, and joints in Stage 6. |
-| Stage 6 · Spin, friction, and joints | In progress. Proper-time spin and force-driven Fermi–Walker transport pass circular-orbit and symmetric-top checks. Point velocity queries use the instantaneous equal-time boost. | Spin-aware contact impulses, frictional heating, and relativistic joints. |
-| Geometry and constraints | Solid queries and contacts use lab-time contraction. The frictionless normal solver and swept collision paths work in canonical momentum. | Spin-aware contacts, friction, and joints. |
-| Energy and replay | Body getters expose heat and translational energy. The SR step budget reports applied-force and swept moving-wall work, linear damping, speed-cap losses, and swept impact heat. The classical recording path and tests exist. | Preserve SR configuration and state through replay and checkpoints. |
+| Stage 6 · Spin, friction, and joints | In progress. Proper-time spin, spin-aware persistent contacts, static-support frictional heating, and scalar distance, weld, revolute, and motor joints have regression coverage. | Moving-frame friction, the remaining joint types, and wide-path validation. |
+| Geometry and constraints | Solid queries, contacts, and the supported joint anchors use lab-time contraction. Persistent contact, swept collision, and supported joint impulses work in canonical momentum. | Remaining Stage 6 constraint coverage. |
+| Energy and replay | Body getters expose heat and translational energy. The SR step budget reports applied-force and swept moving-wall work, linear damping, speed-cap losses, swept impact heat, and frictional heat from static supports. The classical recording path and tests exist. | Preserve SR configuration and state through replay and checkpoints. |
 
 Keep the local `box3d/` reference untouched. Record the upstream revision and build settings for comparisons. Commit each roadmap stage when its exit criteria pass. Keep the remaining criteria visible for stages still in progress.
 
@@ -142,7 +142,9 @@ The [simulation guide](docs/simulation.md#contracted-contacts-and-sweeps) descri
 
 The [simulation guide](docs/simulation.md#rest-frame-spin) specifies the body tetrad, spin, and equal-time geometry. The first increment implements proper-time Euler rotation and Fermi–Walker transport for force-driven motion. Analytic tests cover Thomas precession, torque-free spin, and boosted point velocity.
 
-Next, use the same spin kinematics in the scalar contact solver. Define friction in the contact frame and connect its dissipation to Stage 4. Port joints progressively using representative distance, revolute, and motor constraints before the rest of the Box3D surface.
+The persistent scalar contact solver uses the same spin kinematics and applies torque from off-center contact impulses. Sliding friction on stationary supports converts lost translational and rotational energy into heat. Distance, revolute, motor, and weld use contracted anchors and canonical scalar impulses. Tests measure anchor and frame errors under acceleration, motor speed and force, and geometric limits.
+
+Moving-frame friction and the remaining Box3D joint types are the next compatibility work. Validate the scalar paths before enabling wide solvers.
 
 **Exit criteria**
 

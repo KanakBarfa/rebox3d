@@ -6,9 +6,10 @@
 #include "joint.h"
 #include "math_internal.h"
 #include "physics_world.h"
+#include "recording.h"
+#include "relativistic_constraint.h"
 #include "solver.h"
 #include "solver_set.h"
-#include "recording.h"
 
 // needed for dll export
 #include "rebox3d/rebox3d.h"
@@ -237,8 +238,68 @@ void r3PrepareMotorJoint( r3JointSim* base, r3StepContext* context )
 	}
 }
 
+static void r3WarmStartRelativisticMotor( r3JointSim* base, r3StepContext* context )
+{
+	r3MotorJoint* motor = &base->motorJoint;
+	r3MomentumJoint joint = r3MakeMomentumJoint( base, context );
+	const r3World* world = context->world;
+	double h = context->h;
+	double angularSpringLimit = motor->angularHertz > 0.0f ? h * motor->maxSpringTorque : 0.0;
+	double linearSpringLimit = motor->linearHertz > 0.0f ? h * motor->maxSpringForce : 0.0;
+	motor->angularSpringImpulse = r3WarmStartMomentumJointVector(
+		&joint, world, motor->angularSpringImpulse, true, angularSpringLimit );
+	motor->angularVelocityImpulse = r3WarmStartMomentumJointVector(
+		&joint, world, motor->angularVelocityImpulse, true, h * motor->maxVelocityTorque );
+	motor->linearSpringImpulse = r3WarmStartMomentumJointVector(
+		&joint, world, motor->linearSpringImpulse, false, linearSpringLimit );
+	motor->linearVelocityImpulse = r3WarmStartMomentumJointVector(
+		&joint, world, motor->linearVelocityImpulse, false, h * motor->maxVelocityForce );
+}
+
+static void r3SolveRelativisticMotor( r3JointSim* base, r3StepContext* context )
+{
+	r3MotorJoint* motor = &base->motorJoint;
+	r3MomentumJoint joint = r3MakeMomentumJoint( base, context );
+	const r3World* world = context->world;
+	const r3Softness rigid = { .massScale = 1.0f };
+	double h = context->h;
+	if ( motor->maxSpringTorque > 0.0f && motor->angularHertz > 0.0f )
+	{
+		r3Vec3d target = r3Scale3d( -motor->angularSpring.biasRate,
+									r3ToVec3d( r3MomentumJointRotationError( &joint ) ) );
+		motor->angularSpringImpulse =
+			r3SolveMomentumJointVector( &joint, world, motor->angularSpringImpulse, target,
+										motor->angularSpring, true, h * motor->maxSpringTorque );
+	}
+	if ( motor->maxVelocityTorque > 0.0f )
+	{
+		motor->angularVelocityImpulse = r3SolveMomentumJointVector(
+			&joint, world, motor->angularVelocityImpulse, r3ToVec3d( motor->angularVelocity ),
+			rigid, true, h * motor->maxVelocityTorque );
+	}
+	if ( motor->maxSpringForce > 0.0f && motor->linearHertz > 0.0f )
+	{
+		r3Vec3d target = r3Scale3d( -motor->linearSpring.biasRate, joint.separation );
+		motor->linearSpringImpulse =
+			r3SolveMomentumJointVector( &joint, world, motor->linearSpringImpulse, target,
+										motor->linearSpring, false, h * motor->maxSpringForce );
+	}
+	if ( motor->maxVelocityForce > 0.0f )
+	{
+		motor->linearVelocityImpulse = r3SolveMomentumJointVector(
+			&joint, world, motor->linearVelocityImpulse, r3ToVec3d( motor->linearVelocity ), rigid,
+			false, h * motor->maxVelocityForce );
+	}
+}
+
 void r3WarmStartMotorJoint( r3JointSim* base, r3StepContext* context )
 {
+	if ( r3UsesMomentumJoint( context->world, base ) )
+	{
+		r3WarmStartRelativisticMotor( base, context );
+		return;
+	}
+
 	R3_ASSERT( base->type == r3_motorJoint );
 
 	float mA = base->invMassA;
@@ -268,6 +329,12 @@ void r3WarmStartMotorJoint( r3JointSim* base, r3StepContext* context )
 
 void r3SolveMotorJoint( r3JointSim* base, r3StepContext* context )
 {
+	if ( r3UsesMomentumJoint( context->world, base ) )
+	{
+		r3SolveRelativisticMotor( base, context );
+		return;
+	}
+
 	R3_ASSERT( base->type == r3_motorJoint );
 
 	float mA = base->invMassA;

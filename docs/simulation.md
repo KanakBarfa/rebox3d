@@ -240,8 +240,8 @@ components `(a + (γ - 1)(a · n)n, γ(β · a))`, with the time component last.
 The solver represents this tetrad using the four-momentum and quaternion.
 
 The rest axes follow a velocity-space geodesic through each substep's net
-pre-drift change in center velocity, including applied forces and persistent
-constraints. In the continuous limit this gives Fermi–Walker transport and
+change in center velocity on either side of drift, including applied forces
+and persistent constraints. In the continuous limit this gives Fermi–Walker transport and
 Thomas precession. The circular-orbit reference angle per revolution is
 `-2π(γ - 1)`. [Thomas precession derivation](https://galileoandeinstein.phys.virginia.edu/Elec_Mag/2022_Lectures/EM_68_Thomas_Precession.html)
 
@@ -249,8 +249,8 @@ Intrinsic spin evolves through Euler's equations using rest inertia and
 elapsed proper time. Direct velocity edits prescribe the new boost with
 the current orientation.
 Angular locks restrict both intrinsic spin and the transport rotation.
-Swept impacts update the clock rate at the event. Their impulse and the
-persistent normal solver's impulse still use the translational model.
+Swept impacts update the clock rate at the event and use the translational
+impulse model. The persistent scalar contact solver includes spin.
 
 Geometry is a quasi-rigid equal-lab-time slice. Let `C` be the contraction
 map at the center and `r` a local offset from the center of mass after
@@ -261,8 +261,7 @@ the lab slice, such as a local point mapped through `r3Body_GetAffineTransform`.
 With contraction disabled, `C` is the identity. These instantaneous
 estimates omit changes in the boost during acceleration.
 They approximate rotation when local surface motion is small compared with
-the speed of light. Spin energy and angular work are outside the step energy
-budget. Linear sweeps keep orientation fixed during a flight segment.
+the speed of light. Linear sweeps keep orientation fixed during a flight segment.
 
 ### Elastic and inelastic sphere impacts
 
@@ -327,9 +326,11 @@ impulse. `heatAdded` sums each body's rest-frame heat increment.
 `r3Body_GetTotalEnergy` includes the lab energy of stored heat.
 
 For isolated swept impacts covered by the model, the change in total lab
-energy equals external work minus damping and speed-cap losses. Direct state
-edits, impulses between steps, angular work, and energy transfers from
-persistent or classical constraints are outside this balance.
+energy equals external work minus damping and speed-cap losses. The budget
+also accumulates the rest-frame heat from supported sliding contacts. Their
+spin-inclusive energy audit is described below. Direct state edits, impulses
+between steps, other angular work, and work by persistent normal constraints
+and joints are outside this balance.
 
 #### Contracted contacts and sweeps
 
@@ -370,18 +371,38 @@ drift and hand the response to persistent contact processing. Swept hits
 report the world-space impact point, struck surface material, and a null
 contact ID.
 
-Frictionless persistent contacts apply unilateral momentum impulses along
-lab-space normals. The translational solver handles unlocked, joint-free
-dynamic bodies and prescribed or static supports. Position correction
-recovers from overlap independently of momentum. Hull pairs can use
+Persistent contacts apply unilateral momentum impulses along lab-space
+normals. Each solver row uses the velocity of the contact point and applies
+the corresponding torque around the center of mass. Its spin response uses
+the boost frozen at the start of that substep. The scalar solver
+handles massive, joint-free dynamic bodies with free translation, and
+prescribed or static supports. Position correction recovers from overlap
+independently of momentum. Hull pairs can use
 multipoint clipping on the affine geometry, and support-based contacts
 provide a single point when clipping is unavailable. Contraction invalidates
 rigid-pose recycling. Warm starting reuses contact features when their
 normals and anchors still agree. Persistent restitution uses lab normal
-speed targets at fixed rest mass. The heat model applies to the supported
-swept responses. The momentum rows use center velocities and translational
-impulses. Contacts with friction, conveyor velocities, locked axes, or joints
-use the classical constraint path.
+point-speed targets at fixed rest mass. Contacts with conveyor velocities,
+rolling resistance, translational locks, or attached joints use the
+classical constraint path.
+
+#### Sliding friction on static supports
+
+For a stationary support, the contact frame is the lab. At each loaded point,
+the scalar solver opposes tangential slip with an impulse limited by
+`friction * normalImpulse`. It holds the contraction and orientation fixed
+during the impulse, and limits the impulse to the amount needed to stop the
+slip component along that direction. The impulse changes both lab momentum
+and rest-frame angular momentum.
+
+When energy accounting is enabled, the solver compares the incoming and
+outgoing values of `hypot(c |p|, m c² + Kspin)`, where `m` includes stored heat
+and `Kspin` is the rest-frame rotational kinetic energy. It adds the dissipated
+energy as rest-frame heat while preserving outgoing spatial momentum and
+angular momentum. This formula is used for the friction audit.
+`r3Body_GetTotalEnergy` continues to report mass-shell energy including heat.
+Contacts with a nonstatic support use the classical friction path.
+
 
 Sensor overlaps use contracted visitor geometry. Swept tests cover relative
 translation for convex sensors and linear passage through static mesh and
@@ -390,6 +411,33 @@ and the starting pose and contraction. It approximates curved or
 bounce-and-return trajectories. Swept detections participate in the normal
 begin and end event lifecycle. Character mover sweeps and collision planes
 use contracted convex targets.
+
+### Relativistic joints
+
+Distance, weld, revolute, and motor joints use scalar momentum rows for
+massive dynamic bodies with free translation. Static and prescribed
+kinematic endpoints are supported. Anchor positions are evaluated as
+contracted offsets from each center of mass on the same lab-time slice.
+Angular constraints compare the instantaneous body rotations in their
+lab-aligned rest-frame axes. Motor velocity targets are relative lab-time
+rates. A linear impulse is restricted to the common range that keeps both
+endpoints within their translational speed limits.
+
+The distance joint's length getter uses the same contracted anchors as its
+solver. Its spring, limits, and motor use the lab time step. The revolute
+joint uses the lab-aligned z-axis of frame A for its motor and twist limits.
+Weld and motor joints constrain the relative anchor motion and orientation
+with independent linear and angular softness. Parallel, prismatic,
+spherical, wheel, mover, and pogo joints still use the classical solver,
+as do joint configurations with translational locks. Filter joints
+control collision pairing.
+
+The solver takes contraction and orientation as fixed when evaluating an
+impulse. Acceleration can change the contracted anchor separation between
+solves. In the accelerating distance and weld tests, the lab separation
+error stays below `0.002` and `0.004` world units, respectively, for the
+tested masses, boosts, forces, and substep size.
+
 
 ## Rigid Bodies
 Rigid bodies, or just *bodies*, have position and velocity. You can apply forces, torques,

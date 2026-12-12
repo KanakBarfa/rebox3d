@@ -3,24 +3,19 @@
 
 #include "body.h"
 #include "contact.h"
+#include "math_internal.h"
 #include "physics_world.h"
+#include "relativistic_constraint.h"
+#include "relativistic_geometry.h"
 #include "relativistic_solver.h"
 #include "solver.h"
-
-typedef struct r3NormalBody
-{
-	r3Body* body;
-	r3BodySim* sim;
-	r3BodyState* state;
-	double restMomentum;
-} r3NormalBody;
 
 typedef struct r3RelativisticNormalConstraint
 {
 	r3Contact* contact;
+	r3Manifold* manifold;
 	r3ManifoldPoint* point;
-	r3NormalBody a, b;
-	r3Vec3d normal;
+	r3MomentumAxis velocity;
 	double impulse;
 	double lastImpulse;
 	double totalImpulse;
@@ -30,7 +25,7 @@ typedef struct r3RelativisticNormalConstraint
 	bool skip;
 } r3RelativisticNormalConstraint;
 
-static bool r3NormalBodySupported( const r3Body* body )
+static bool r3MomentumBodySupported( const r3Body* body )
 {
 	if ( body->type == r3_staticBody )
 	{
@@ -43,17 +38,11 @@ static bool r3NormalBodySupported( const r3Body* body )
 			   ( body->flags & ( r3_lockLinearX | r3_lockLinearY | r3_lockLinearZ ) ) == 0 ) );
 }
 
-static r3NormalBody r3MakeNormalBody( r3StepContext* context, int bodyId )
+static bool r3UsesStaticFriction( const r3Contact* contact, const r3Body* a, const r3Body* b )
 {
-	r3Body* body = context->world->bodies.data + bodyId;
-	r3NormalBody result = { .body = body };
-	if ( body->type != r3_staticBody )
-	{
-		result.sim = context->sims + body->localIndex;
-		result.state = context->states + body->localIndex;
-	}
-
-	return result;
+	return contact->friction > 0.0f &&
+		   ( ( a->type == r3_staticBody && b->type == r3_dynamicBody ) ||
+			 ( a->type == r3_dynamicBody && b->type == r3_staticBody ) );
 }
 
 void r3PrepareRelativisticNormals( r3StepContext* context )
@@ -69,11 +58,15 @@ void r3PrepareRelativisticNormals( r3StepContext* context )
 	{
 		r3Contact* contact = world->contacts.data + i;
 		if ( contact->setIndex != r3_awakeSet || contact->colorIndex == R3_NULL_INDEX ||
-			 contact->manifoldCount == 0 || contact->friction != 0.0f ||
-			 contact->rollingResistance != 0.0f ||
-			 r3LengthSquared( contact->tangentVelocity ) != 0.0f ||
-			 !r3NormalBodySupported( world->bodies.data + contact->edges[0].bodyId ) ||
-			 !r3NormalBodySupported( world->bodies.data + contact->edges[1].bodyId ) )
+			 contact->manifoldCount == 0 || contact->rollingResistance != 0.0f ||
+			 r3LengthSquared( contact->tangentVelocity ) != 0.0f )
+		{
+			continue;
+		}
+		const r3Body* a = world->bodies.data + contact->edges[0].bodyId;
+		const r3Body* b = world->bodies.data + contact->edges[1].bodyId;
+		if ( !r3MomentumBodySupported( a ) || !r3MomentumBodySupported( b ) ||
+			 ( contact->friction != 0.0f && !r3UsesStaticFriction( contact, a, b ) ) )
 		{
 			continue;
 		}
@@ -108,8 +101,8 @@ void r3PrepareRelativisticNormals( r3StepContext* context )
 			continue;
 		}
 
-		r3NormalBody a = r3MakeNormalBody( context, contact->edges[0].bodyId );
-		r3NormalBody b = r3MakeNormalBody( context, contact->edges[1].bodyId );
+		r3MomentumBody a = r3MakeMomentumBody( context, contact->edges[0].bodyId );
+		r3MomentumBody b = r3MakeMomentumBody( context, contact->edges[1].bodyId );
 		for ( int j = 0; j < contact->manifoldCount; ++j )
 		{
 			r3Manifold* manifold = contact->manifolds + j;
@@ -123,10 +116,9 @@ void r3PrepareRelativisticNormals( r3StepContext* context )
 									 : 0.0;
 				*rows++ = (r3RelativisticNormalConstraint){
 					.contact = contact,
+					.manifold = manifold,
 					.point = point,
-					.a = a,
-					.b = b,
-					.normal = normal,
+					.velocity = { .a = a, .b = b, .normal = normal },
 					.impulse = impulse,
 					.sweptWall = r3ContactUsesSweptWall( world, contact, point->triangleIndex ),
 				};
@@ -136,89 +128,18 @@ void r3PrepareRelativisticNormals( r3StepContext* context )
 	R3_ASSERT( rows == context->relativisticNormals + rowCount );
 }
 
-static void r3SyncNormalBody( r3World* world, r3NormalBody* side )
-{
-	if ( side->body->type == r3_dynamicBody )
-	{
-		r3SyncRelativisticSolverVelocity( world, side->body, side->sim, side->state );
-		side->restMomentum =
-			r3BodyMomentumMass( side->body, side->sim, world->speedOfLight ) * world->speedOfLight;
-	}
-}
-
-static r3Vec4d r3NormalBodyMomentum( const r3NormalBody* side, r3Vec3d delta )
-{
-	if ( side->sim == NULL )
-	{
-		return (r3Vec4d){ 0 };
-	}
-
-	r3Vec4d old = side->sim->momentum;
-	if ( side->restMomentum == 0.0 )
-	{
-		return old;
-	}
-
-	r3Vec3d p = r3Add3d( r3SpatialMomentum( old ), delta );
-	return (r3Vec4d){ p.x, p.y, p.z, hypot( r3Length3d( p ), side->restMomentum ) };
-}
-
-static double r3NormalSpeed( r3Vec4d p, r3Vec3d normal, double c )
-{
-	return p.w > 0.0 ? c * r3Dot3d( r3SpatialMomentum( p ), normal ) / p.w : 0.0;
-}
-
-static double r3NormalDerivative( r3Vec4d p, double speed, double restMomentum, double c )
-{
-	double beta = speed / c;
-	return restMomentum > 0.0 ? ( c / p.w ) * ( 1.0 - beta ) * ( 1.0 + beta ) : 0.0;
-}
-
-static double r3RelativeNormalSpeed( const r3RelativisticNormalConstraint* row, double impulse,
-									 double c, double* derivative )
-{
-	r3Vec3d p = r3Scale3d( impulse, row->normal );
-	r3Vec4d a = r3NormalBodyMomentum( &row->a, r3Scale3d( -1.0, p ) );
-	r3Vec4d b = r3NormalBodyMomentum( &row->b, p );
-	double va = r3NormalSpeed( a, row->normal, c );
-	double vb = r3NormalSpeed( b, row->normal, c );
-	*derivative = r3NormalDerivative( a, va, row->a.restMomentum, c ) +
-				  r3NormalDerivative( b, vb, row->b.restMomentum, c );
-	return vb - va;
-}
-
-static void r3ApplyNormalImpulse( r3RelativisticNormalConstraint* row, double impulse, double c )
-{
-	if ( impulse == 0.0 )
-	{
-		return;
-	}
-
-	r3Vec3d p = r3Scale3d( impulse, row->normal );
-	if ( row->a.restMomentum > 0.0 )
-	{
-		row->a.sim->momentum = r3NormalBodyMomentum( &row->a, r3Scale3d( -1.0, p ) );
-		row->a.state->linearVelocity = r3SolverVelocityFromMomentum( row->a.sim->momentum, c );
-	}
-	if ( row->b.restMomentum > 0.0 )
-	{
-		row->b.sim->momentum = r3NormalBodyMomentum( &row->b, p );
-		row->b.state->linearVelocity = r3SolverVelocityFromMomentum( row->b.sim->momentum, c );
-	}
-}
-
 static double r3SolveNormalImpulse( const r3RelativisticNormalConstraint* row, double target,
 									double c )
 {
 	double derivative;
 	double lower = -row->impulse;
-	double lowerSpeed = r3RelativeNormalSpeed( row, lower, c, &derivative );
+	double lowerSpeed = r3MomentumAxisSpeed( &row->velocity, lower, c, &derivative );
 	if ( lowerSpeed >= target )
 	{
 		return lower;
 	}
 
-	double speed = r3RelativeNormalSpeed( row, 0.0, c, &derivative );
+	double speed = r3MomentumAxisSpeed( &row->velocity, 0.0, c, &derivative );
 	double tolerance = 1.0e-10 * ( 1.0 + fabs( target ) );
 	if ( fabs( speed - target ) <= tolerance || derivative <= 0.0 )
 	{
@@ -234,7 +155,8 @@ static double r3SolveNormalImpulse( const r3RelativisticNormalConstraint* row, d
 	{
 		lower = 0.0;
 		upper = guess;
-		for ( int i = 0; r3RelativeNormalSpeed( row, upper, c, &derivative ) < target; ++i )
+		for ( int i = 0; r3MomentumAxisSpeed( &row->velocity, upper, c, &derivative ) < target;
+			  ++i )
 		{
 			if ( i == 24 )
 			{
@@ -250,7 +172,7 @@ static double r3SolveNormalImpulse( const r3RelativisticNormalConstraint* row, d
 	double impulse = fmin( upper, fmax( lower, guess ) );
 	for ( int i = 0; i < 20; ++i )
 	{
-		double error = r3RelativeNormalSpeed( row, impulse, c, &derivative ) - target;
+		double error = r3MomentumAxisSpeed( &row->velocity, impulse, c, &derivative ) - target;
 		if ( fabs( error ) <= tolerance )
 		{
 			break;
@@ -269,11 +191,132 @@ static double r3SolveNormalImpulse( const r3RelativisticNormalConstraint* row, d
 	return impulse;
 }
 
+static void r3StoreFrictionHeat( r3StepContext* context, r3MomentumBody* side,
+								 double lostMomentumSquared, double spinEnergy )
+{
+	r3World* world = context->world;
+	if ( context->energyBudgets == NULL || lostMomentumSquared <= 0.0 )
+	{
+		return;
+	}
+
+	double c = world->speedOfLight;
+	double restEnergy = side->restMomentum * c;
+	double effectiveMomentum = side->restMomentum + spinEnergy / c;
+	double energyGrowth =
+		c * ( lostMomentumSquared /
+			  ( hypot( effectiveMomentum, sqrt( lostMomentumSquared ) ) + effectiveMomentum ) );
+
+	// Added heat scales inertia uniformly. Holding angular momentum fixed
+	// reduces spin energy by the same factor, so solve for the heat that
+	// restores the original energy after accounting for that reduction.
+	double d = energyGrowth / restEnergy;
+	double b = 1.0 - spinEnergy / restEnergy - d;
+	double discriminant = hypot( b, 2.0 * sqrt( d ) );
+	double massFraction = b >= 0.0 ? 2.0 * d / ( discriminant + b ) : 0.5 * ( discriminant - b );
+	double heat = massFraction * restEnergy;
+	double oldHeat = side->sim->internalEnergy;
+	double newHeat = oldHeat + heat;
+	double mass = side->body->mass + ( newHeat / c ) / c;
+	double scale = mass / side->body->mass;
+	if ( newHeat <= oldHeat || !isfinite( newHeat ) || mass > FLT_MAX || scale > FLT_MAX ||
+		 !r3IsValidMatrix3( r3MulSM( (float)scale, side->sim->inertia ) ) )
+	{
+		return;
+	}
+
+	r3Vec4d momentum = r3MomentumFromSpatial( r3SpatialMomentum( side->sim->momentum ), mass, c );
+	if ( !isfinite( r3TotalEnergy( momentum, c ) ) )
+	{
+		return;
+	}
+
+	side->sim->internalEnergy = newHeat;
+	side->sim->momentum = momentum;
+	side->state->linearVelocity = r3SolverVelocityFromMomentum( momentum, c );
+	side->state->angularVelocity =
+		r3MulSV( (float)( side->restMomentum / ( mass * c ) ), side->state->angularVelocity );
+	side->restMomentum = mass * c;
+	r3RefreshBodyEffectiveMass( world, side->body, side->sim );
+	context->energyBudgets[side->body->localIndex].heatAdded += newHeat - oldHeat;
+}
+
+static void r3SolveStaticFriction( r3StepContext* context, r3RelativisticNormalConstraint* row )
+{
+	double limit = row->contact->friction * row->impulse;
+	if ( row->skip || limit <= 0.0 )
+	{
+		return;
+	}
+
+	bool dynamicA = row->velocity.a.restMomentum > 0.0;
+	r3MomentumBody* side = dynamicA ? &row->velocity.a : &row->velocity.b;
+	r3Vec3 anchor = dynamicA ? row->point->anchorA : row->point->anchorB;
+	r3World* world = context->world;
+	double c = world->speedOfLight;
+	r3SyncMomentumBody( world, side );
+	r3Vec4d before = side->sim->momentum;
+	r3Vec3d spin = r3ToVec3d( side->state->angularVelocity );
+	r3Contraction contraction = r3GetBodyContraction( world, side->body, side->sim );
+	r3Vec3d restArm = r3RemoveContraction( contraction, r3ToVec3d( anchor ) );
+	r3Vec3d spinSpeed =
+		r3LabSpinVelocity( contraction, side->restMomentum / before.w, spin, restArm );
+	r3Vec3d velocity = r3Add3d( r3VelocityFromMomentum( before, c ), spinSpeed );
+	r3Vec3d slip = r3Sub3d(
+		velocity, r3Scale3d( r3Dot3d( velocity, row->velocity.normal ), row->velocity.normal ) );
+	double slipSpeed = r3Length3d( slip );
+	if ( slipSpeed <= 1.0e-9 )
+	{
+		return;
+	}
+
+	// The support's contact frame is the lab. Use the Coulomb bound at this
+	// point and stop applying impulse when the slip component reaches zero.
+	r3Vec3d direction = r3Scale3d( -1.0 / slipSpeed, slip );
+	r3AngularImpulseAxis angular = r3MakeAngularImpulseAxis( world, side, anchor, direction );
+	r3RelativisticNormalConstraint tangent = {
+		.velocity = { .b = *side, .normal = direction, .angularB = angular },
+	};
+	double impulse = fmin( limit, r3SolveNormalImpulse( &tangent, 0.0, c ) );
+	if ( impulse <= 0.0 )
+	{
+		return;
+	}
+
+	r3Vec4d after = r3ConstraintMomentum( side, r3Scale3d( impulse, direction ) );
+	r3Vec3 omega = side->state->angularVelocity;
+	r3Vec3 nextSpin = r3Add( omega, r3Vec3From3d( r3Scale3d( impulse, angular.spinDelta ) ) );
+	r3Quat pose = r3MulQuat( side->state->deltaRotation, side->sim->transform.q );
+	r3Vec3 localSpin = r3InvRotateVector( pose, omega );
+	r3Vec3 localChange = r3InvRotateVector( pose, r3Sub( nextSpin, omega ) );
+	double massScale = ( side->restMomentum / c ) / side->body->mass;
+	r3Matrix3 inertia = side->sim->inertia;
+	double beforeSpinEnergy = 0.5 * massScale * r3Dot( localSpin, r3MulMV( inertia, localSpin ) );
+	double spinEnergyChange =
+		massScale *
+		r3Dot( localChange, r3MulMV( inertia, r3MulAdd( localSpin, 0.5f, localChange ) ) );
+	double afterSpinEnergy = fmax( 0.0, beforeSpinEnergy + spinEnergyChange );
+	r3Vec3d p = r3SpatialMomentum( before );
+	r3Vec3d q = r3SpatialMomentum( after );
+	double energyChange = r3Dot3d( r3Sub3d( q, p ), r3Add3d( q, p ) ) +
+						  ( spinEnergyChange / c ) * ( 2.0 * side->restMomentum +
+													   ( beforeSpinEnergy + afterSpinEnergy ) / c );
+	if ( !isfinite( energyChange ) || energyChange >= 0.0 )
+	{
+		return;
+	}
+
+	r3ApplyBodyAxisImpulse( side, &angular, direction, impulse, c );
+	r3StoreFrictionHeat( context, side, -energyChange, afterSpinEnergy );
+	r3Vec3 tangentImpulse = r3Vec3From3d( r3Scale3d( dynamicA ? -impulse : impulse, direction ) );
+	row->manifold->frictionImpulse = r3Add( row->manifold->frictionImpulse, tangentImpulse );
+}
+
 static double r3NormalSeparation( const r3RelativisticNormalConstraint* row )
 {
-	r3Vec3 a = row->a.state != NULL ? row->a.state->deltaPosition : r3Vec3_zero;
-	r3Vec3 b = row->b.state != NULL ? row->b.state->deltaPosition : r3Vec3_zero;
-	return row->point->separation + r3Dot3d( r3ToVec3d( r3Sub( b, a ) ), row->normal );
+	r3Vec3 a = row->velocity.a.state != NULL ? row->velocity.a.state->deltaPosition : r3Vec3_zero;
+	r3Vec3 b = row->velocity.b.state != NULL ? row->velocity.b.state->deltaPosition : r3Vec3_zero;
+	return row->point->separation + r3Dot3d( r3ToVec3d( r3Sub( b, a ) ), row->velocity.normal );
 }
 
 static void r3RecoverNormalPenetration( r3RelativisticNormalConstraint* row, double limit )
@@ -286,22 +329,23 @@ static void r3RecoverNormalPenetration( r3RelativisticNormalConstraint* row, dou
 
 	// Split positional correction from physical impulses. Use the lab
 	// energies as inertial weights without changing either body's momentum.
-	double ia = row->a.restMomentum > 0.0 ? 1.0 / row->a.sim->momentum.w : 0.0;
-	double ib = row->b.restMomentum > 0.0 ? 1.0 / row->b.sim->momentum.w : 0.0;
-	r3Vec3d correction = r3Scale3d( fmin( 0.25 * depth, limit ) / ( ia + ib ), row->normal );
+	double ia = row->velocity.a.restMomentum > 0.0 ? 1.0 / row->velocity.a.sim->momentum.w : 0.0;
+	double ib = row->velocity.b.restMomentum > 0.0 ? 1.0 / row->velocity.b.sim->momentum.w : 0.0;
+	r3Vec3d correction =
+		r3Scale3d( fmin( 0.25 * depth, limit ) / ( ia + ib ), row->velocity.normal );
 	if ( ia > 0.0 )
 	{
-		row->a.state->deltaPosition =
-			r3Sub( row->a.state->deltaPosition, r3Vec3From3d( r3Scale3d( ia, correction ) ) );
+		row->velocity.a.state->deltaPosition = r3Sub( row->velocity.a.state->deltaPosition,
+													  r3Vec3From3d( r3Scale3d( ia, correction ) ) );
 	}
 	if ( ib > 0.0 )
 	{
-		row->b.state->deltaPosition =
-			r3Add( row->b.state->deltaPosition, r3Vec3From3d( r3Scale3d( ib, correction ) ) );
+		row->velocity.b.state->deltaPosition = r3Add( row->velocity.b.state->deltaPosition,
+													  r3Vec3From3d( r3Scale3d( ib, correction ) ) );
 	}
 }
 
-static void r3CapNormalBody( r3StepContext* context, const r3NormalBody* side )
+static void r3CapNormalBody( r3StepContext* context, const r3MomentumBody* side )
 {
 	if ( side->restMomentum == 0.0 )
 	{
@@ -335,10 +379,14 @@ void r3SolveRelativisticNormals( r3StepContext* context, bool firstSubstep )
 	for ( int i = 0; i < count; ++i )
 	{
 		r3RelativisticNormalConstraint* row = rows + i;
-		r3SyncNormalBody( world, &row->a );
-		r3SyncNormalBody( world, &row->b );
+		r3SyncMomentumBody( world, &row->velocity.a );
+		r3SyncMomentumBody( world, &row->velocity.b );
+		row->velocity.angularA = r3MakeAngularImpulseAxis(
+			world, &row->velocity.a, row->point->anchorA, row->velocity.normal );
+		row->velocity.angularB = r3MakeAngularImpulseAxis(
+			world, &row->velocity.b, row->point->anchorB, row->velocity.normal );
 		double derivative;
-		double speed = r3RelativeNormalSpeed( row, 0.0, c, &derivative );
+		double speed = r3MomentumAxisSpeed( &row->velocity, 0.0, c, &derivative );
 		double separation = r3NormalSeparation( row );
 		// Leave entry into a swept wall to CCD. Its wall-frame response
 		// accounts for heat and external work.
@@ -365,7 +413,7 @@ void r3SolveRelativisticNormals( r3StepContext* context, bool firstSubstep )
 
 	for ( int i = 0; i < count; ++i )
 	{
-		r3ApplyNormalImpulse( rows + i, rows[i].impulse, c );
+		r3ApplyMomentumAxisImpulse( &rows[i].velocity, rows[i].impulse, c );
 	}
 
 	// Solve the whole awake contact set in deterministic contact/point order.
@@ -384,11 +432,20 @@ void r3SolveRelativisticNormals( r3StepContext* context, bool firstSubstep )
 			double impulse = r3SolveNormalImpulse( row, row->target, c );
 			changed = changed || impulse != 0.0;
 			row->impulse += impulse;
-			r3ApplyNormalImpulse( row, impulse, c );
+			r3ApplyMomentumAxisImpulse( &row->velocity, impulse, c );
 		}
 		if ( !changed )
 		{
 			break;
+		}
+	}
+
+	for ( int i = 0; i < count; ++i )
+	{
+		r3RelativisticNormalConstraint* row = rows + i;
+		if ( row->contact->friction > 0.0f )
+		{
+			r3SolveStaticFriction( context, row );
 		}
 	}
 
@@ -398,8 +455,18 @@ void r3SolveRelativisticNormals( r3StepContext* context, bool firstSubstep )
 		r3RelativisticNormalConstraint* row = rows + i;
 		row->totalImpulse += row->impulse;
 		row->lastImpulse = row->impulse;
-		r3CapNormalBody( context, &row->a );
-		r3CapNormalBody( context, &row->b );
+		if ( row->velocity.a.restMomentum > 0.0 )
+		{
+			row->velocity.a.restMomentum =
+				r3BodyMomentumMass( row->velocity.a.body, row->velocity.a.sim, c ) * c;
+		}
+		if ( row->velocity.b.restMomentum > 0.0 )
+		{
+			row->velocity.b.restMomentum =
+				r3BodyMomentumMass( row->velocity.b.body, row->velocity.b.sim, c ) * c;
+		}
+		r3CapNormalBody( context, &row->velocity.a );
+		r3CapNormalBody( context, &row->velocity.b );
 		r3RecoverNormalPenetration( row, correctionLimit );
 		if ( !world->enableWarmStarting )
 		{
@@ -441,7 +508,7 @@ void r3FinishRelativisticNormals( r3StepContext* context )
 
 typedef struct r3GroupMomentum
 {
-	r3NormalBody body;
+	r3MomentumBody body;
 	r3Vec4d incoming;
 	r3Vec3d delta;
 } r3GroupMomentum;
@@ -479,9 +546,9 @@ bool r3SolveElasticImpactGroup( r3StepContext* context, const r3ImpactNormal* no
 	{
 		int index = indices[i];
 		r3BodySim* sim = r3ImpactSim( context, index );
-		r3NormalBody body = { .body = world->bodies.data + sim->bodyId,
-							  .sim = sim,
-							  .state = r3ImpactState( context, index ) };
+		r3MomentumBody body = { .body = world->bodies.data + sim->bodyId,
+								.sim = sim,
+								.state = r3ImpactState( context, index ) };
 		body.restMomentum = r3BodyMomentumMass( body.body, body.sim, c ) * c;
 		bodies[i] = (r3GroupMomentum){ .body = body, .incoming = body.sim->momentum };
 	}
@@ -490,9 +557,12 @@ bool r3SolveElasticImpactGroup( r3StepContext* context, const r3ImpactNormal* no
 	{
 		const r3ImpactNormal* normal = normals + i;
 		rows[i] = (r3RelativisticNormalConstraint){
-			.a = bodies[normal->indexA].body,
-			.b = bodies[normal->indexB].body,
-			.normal = normal->normal,
+			.velocity =
+				{
+					.a = bodies[normal->indexA].body,
+					.b = bodies[normal->indexB].body,
+					.normal = normal->normal,
+				},
 		};
 	}
 
@@ -507,7 +577,7 @@ bool r3SolveElasticImpactGroup( r3StepContext* context, const r3ImpactNormal* no
 			double impulse = r3SolveNormalImpulse( rows + i, 0.0, c );
 			changed = changed || impulse != 0.0;
 			rows[i].impulse += impulse;
-			r3ApplyNormalImpulse( rows + i, impulse, c );
+			r3ApplyMomentumAxisImpulse( &rows[i].velocity, impulse, c );
 		}
 		if ( !changed )
 		{
@@ -556,8 +626,8 @@ bool r3SolveElasticImpactGroup( r3StepContext* context, const r3ImpactNormal* no
 		for ( int i = 0; success && i < normalCount; ++i )
 		{
 			const r3ImpactNormal* normal = normals + i;
-			double va = r3NormalSpeed( outgoing[normal->indexA], normal->normal, c );
-			double vb = r3NormalSpeed( outgoing[normal->indexB], normal->normal, c );
+			double va = r3MomentumAxisProjection( outgoing[normal->indexA], normal->normal, c );
+			double vb = r3MomentumAxisProjection( outgoing[normal->indexB], normal->normal, c );
 			success = vb - va >= -1.0e-9 * c;
 		}
 	}

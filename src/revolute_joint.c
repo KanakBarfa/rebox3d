@@ -5,9 +5,10 @@
 #include "joint.h"
 #include "math_internal.h"
 #include "physics_world.h"
+#include "recording.h"
+#include "relativistic_constraint.h"
 #include "solver.h"
 #include "solver_set.h"
-#include "recording.h"
 
 // needed for dll export
 #include "rebox3d/rebox3d.h"
@@ -331,8 +332,111 @@ void r3PrepareRevoluteJoint( r3JointSim* base, r3StepContext* context )
 	}
 }
 
+static r3Quat r3RelativisticHingeAxes( r3RevoluteJoint* hinge, const r3MomentumJoint* joint )
+{
+	r3Quat relative = r3InvMulQuat( joint->frameA, joint->frameB );
+	if ( relative.s < 0.0f )
+	{
+		relative = r3NegateQuat( relative );
+	}
+
+	hinge->rotationAxisZ = r3RotateVector( joint->frameA, r3Vec3_axisZ );
+	hinge->perpAxisX = r3MulSV(
+		0.5f, r3RotateVector( joint->frameA, r3Add( r3MulSV( relative.s, r3Vec3_axisX ),
+													r3Cross( relative.v, r3Vec3_axisX ) ) ) );
+	hinge->perpAxisY = r3MulSV(
+		0.5f, r3RotateVector( joint->frameA, r3Add( r3MulSV( relative.s, r3Vec3_axisY ),
+													r3Cross( relative.v, r3Vec3_axisY ) ) ) );
+	return relative;
+}
+
+static void r3WarmStartRelativisticRevolute( r3JointSim* base, r3StepContext* context )
+{
+	r3RevoluteJoint* hinge = &base->revoluteJoint;
+	r3MomentumJoint joint = r3MakeMomentumJoint( base, context );
+	r3RelativisticHingeAxes( hinge, &joint );
+	const r3World* world = context->world;
+	hinge->linearImpulse =
+		r3WarmStartMomentumJointVector( &joint, world, hinge->linearImpulse, false, FLT_MAX );
+
+	float motorLimit = hinge->enableMotor ? hinge->maxMotorTorque * context->h : 0.0f;
+	hinge->motorImpulse = r3ClampFloat( hinge->motorImpulse, -motorLimit, motorLimit );
+	if ( !hinge->enableSpring )
+	{
+		hinge->springImpulse = 0.0f;
+	}
+	if ( !hinge->enableLimit )
+	{
+		hinge->lowerImpulse = 0.0f;
+		hinge->upperImpulse = 0.0f;
+	}
+
+	r3Vec3 impulse = r3MulSV( hinge->perpImpulse.x, hinge->perpAxisX );
+	impulse = r3MulAdd( impulse, hinge->perpImpulse.y, hinge->perpAxisY );
+	float axial =
+		hinge->springImpulse + hinge->motorImpulse + hinge->lowerImpulse - hinge->upperImpulse;
+	impulse = r3MulAdd( impulse, axial, hinge->rotationAxisZ );
+	r3WarmStartMomentumJointVector( &joint, world, impulse, true, FLT_MAX );
+}
+
+static void r3SolveRelativisticRevolute( r3JointSim* base, r3StepContext* context, bool useBias )
+{
+	r3RevoluteJoint* hinge = &base->revoluteJoint;
+	r3MomentumJoint joint = r3MakeMomentumJoint( base, context );
+	r3Quat relative = r3RelativisticHingeAxes( hinge, &joint );
+	const r3World* world = context->world;
+	const r3Softness rigid = { .massScale = 1.0f };
+	r3Softness position = useBias ? base->constraintSoftness : rigid;
+
+	r3Vec3d linearTarget = r3Scale3d( -position.biasRate, joint.separation );
+	hinge->linearImpulse = r3SolveMomentumJointVector( &joint, world, hinge->linearImpulse,
+													   linearTarget, position, false, FLT_MAX );
+
+	r3SetMomentumJointAngularAxis( &joint, r3ToVec3d( hinge->perpAxisX ) );
+	hinge->perpImpulse.x = (float)r3SolveMomentumJointAxis( world, &joint.row, hinge->perpImpulse.x,
+															-position.biasRate * relative.v.x,
+															position, -FLT_MAX, FLT_MAX );
+	r3SetMomentumJointAngularAxis( &joint, r3ToVec3d( hinge->perpAxisY ) );
+	hinge->perpImpulse.y = (float)r3SolveMomentumJointAxis( world, &joint.row, hinge->perpImpulse.y,
+															-position.biasRate * relative.v.y,
+															position, -FLT_MAX, FLT_MAX );
+
+	r3SetMomentumJointAngularAxis( &joint, r3ToVec3d( hinge->rotationAxisZ ) );
+	double angle = r3GetTwistAngle( relative );
+	if ( hinge->enableSpring )
+	{
+		double target = -hinge->springSoftness.biasRate * ( angle - hinge->targetAngle );
+		hinge->springImpulse =
+			(float)r3SolveMomentumJointAxis( world, &joint.row, hinge->springImpulse, target,
+											 hinge->springSoftness, -FLT_MAX, FLT_MAX );
+	}
+	if ( hinge->enableMotor )
+	{
+		double limit = (double)hinge->maxMotorTorque * context->h;
+		hinge->motorImpulse = (float)r3SolveMomentumJointAxis(
+			world, &joint.row, hinge->motorImpulse, hinge->motorSpeed, rigid, -limit, limit );
+	}
+	if ( hinge->enableLimit )
+	{
+		double lowerGap = angle - hinge->lowerAngle;
+		double upperGap = hinge->upperAngle - angle;
+		double lowerTarget = -lowerGap * ( lowerGap > 0.0 ? context->inv_h : position.biasRate );
+		double upperTarget = upperGap * ( upperGap > 0.0 ? context->inv_h : position.biasRate );
+		hinge->lowerImpulse = (float)r3SolveMomentumJointAxis(
+			world, &joint.row, hinge->lowerImpulse, lowerTarget, rigid, 0.0, FLT_MAX );
+		hinge->upperImpulse = (float)-r3SolveMomentumJointAxis(
+			world, &joint.row, -hinge->upperImpulse, upperTarget, rigid, -FLT_MAX, 0.0 );
+	}
+}
+
 void r3WarmStartRevoluteJoint( r3JointSim* base, r3StepContext* context )
 {
+	if ( r3UsesMomentumJoint( context->world, base ) )
+	{
+		r3WarmStartRelativisticRevolute( base, context );
+		return;
+	}
+
 	R3_ASSERT( base->type == r3_revoluteJoint );
 
 	float mA = base->invMassA;
@@ -382,6 +486,12 @@ void r3WarmStartRevoluteJoint( r3JointSim* base, r3StepContext* context )
 
 void r3SolveRevoluteJoint( r3JointSim* base, r3StepContext* context, bool useBias )
 {
+	if ( r3UsesMomentumJoint( context->world, base ) )
+	{
+		r3SolveRelativisticRevolute( base, context, useBias );
+		return;
+	}
+
 	float mA = base->invMassA;
 	float mB = base->invMassB;
 	r3Matrix3 iA = base->invIA;

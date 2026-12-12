@@ -777,10 +777,238 @@ static int TestNonDynamicJointDisable( void )
 	return 0;
 }
 
+static r3BodyId CreateRelativisticJointBody( r3WorldId worldId, float position, float speed )
+{
+	r3BodyDef def = r3DefaultBodyDef();
+	def.type = r3_dynamicBody;
+	def.position.x = position;
+	def.linearVelocity.x = speed;
+	r3BodyId bodyId = r3CreateBody( worldId, &def );
+	r3MassData mass = { .mass = 1.0f, .inertia = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } } };
+	r3Body_SetMassData( bodyId, mass );
+	return bodyId;
+}
+
+static int TestRelativisticAcceleratingDistance( void )
+{
+	for ( int warm = 0; warm < 2; ++warm )
+	{
+		r3WorldDef def = r3DefaultWorldDef();
+		def.relativityMode = r3_relativitySpecial;
+		def.speedOfLight = 10.0;
+		def.gravity = r3Vec3_zero;
+		def.enableSleep = false;
+		def.workerCount = warm == 0 ? 1 : 4;
+		r3WorldId world = r3CreateWorld( &def );
+		r3World_EnableWarmStarting( world, warm != 0 );
+
+		r3BodyId a = CreateRelativisticJointBody( world, 0.0f, 6.0f );
+		r3BodyId b = CreateRelativisticJointBody( world, 2.0f, 6.0f );
+		r3DistanceJointDef jointDef = r3DefaultDistanceJointDef();
+		jointDef.base.bodyIdA = a;
+		jointDef.base.bodyIdB = b;
+		jointDef.base.localFrameB.p.x = 1.0f;
+		jointDef.length = 2.8f;
+		r3JointId joint = r3CreateDistanceJoint( world, &jointDef );
+		ENSURE_SMALL( r3DistanceJoint_GetCurrentLength( joint ) - 2.8, 1e-6 );
+
+		float dt = 1.0f / 128.0f;
+		for ( int i = 0; i < 64; ++i )
+		{
+			r3Body_ApplyForceToCenter( b, (r3Vec3){ 4.0f, 0.0f, 0.0f }, true );
+			r3World_Step( world, dt, 4 );
+			double momentum = r3Body_GetMomentum( a ).x + r3Body_GetMomentum( b ).x;
+			ENSURE_SMALL( momentum - ( 15.0 + 4.0 * dt * ( i + 1 ) ), 3e-6 );
+			ENSURE_SMALL( r3DistanceJoint_GetCurrentLength( joint ) - 2.8, 0.002 );
+		}
+		ENSURE( r3Body_GetPosition( b ).x - r3Body_GetPosition( a ).x > 2.02 );
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
+static int TestRelativisticDistanceMotorAndLimits( void )
+{
+	r3WorldDef def = r3DefaultWorldDef();
+	def.relativityMode = r3_relativitySpecial;
+	def.speedOfLight = 10.0;
+	def.maxGamma = 1.25;
+	def.gravity = r3Vec3_zero;
+	def.enableSleep = false;
+	r3WorldId world = r3CreateWorld( &def );
+
+	r3BodyDef groundDef = r3DefaultBodyDef();
+	r3BodyId a = r3CreateBody( world, &groundDef );
+	r3BodyId b = CreateRelativisticJointBody( world, 1.0f, 0.0f );
+	r3DistanceJointDef jointDef = r3DefaultDistanceJointDef();
+	jointDef.base.bodyIdA = a;
+	jointDef.base.bodyIdB = b;
+	jointDef.length = 1.0f;
+	jointDef.enableSpring = true;
+	jointDef.enableMotor = true;
+	jointDef.motorSpeed = 20.0f;
+	jointDef.maxMotorForce = 400.0f;
+	r3JointId joint = r3CreateDistanceJoint( world, &jointDef );
+
+	r3World_Step( world, 0.0625f, 1 );
+	ENSURE_SMALL( r3Body_GetSpeed( b ) - 6.0, 1e-9 );
+	ENSURE( r3DistanceJoint_GetMotorForce( joint ) <= jointDef.maxMotorForce );
+	r3DistanceJoint_SetLengthRange( joint, 0.75f, 1.5f );
+	r3DistanceJoint_EnableLimit( joint, true );
+	for ( int i = 0; i < 4; ++i )
+	{
+		r3World_Step( world, 0.0625f, 4 );
+		ENSURE( r3DistanceJoint_GetCurrentLength( joint ) <= 1.5001f );
+		ENSURE( r3Body_GetGamma( b ) <= def.maxGamma + 1e-12 );
+	}
+
+	r3DistanceJoint_SetMotorSpeed( joint, -20.0f );
+	for ( int i = 0; i < 8; ++i )
+	{
+		r3World_Step( world, 0.0625f, 4 );
+		ENSURE( r3DistanceJoint_GetCurrentLength( joint ) >= 0.7499f );
+	}
+	ENSURE_SMALL( r3DistanceJoint_GetCurrentLength( joint ) - 0.75, 0.001 );
+
+	r3DistanceJoint_EnableMotor( joint, false );
+	r3DistanceJoint_SetSpringHertz( joint, 2.0f );
+	r3DistanceJoint_SetSpringDampingRatio( joint, 1.0f );
+	for ( int i = 0; i < 32; ++i )
+	{
+		r3World_Step( world, 0.0625f, 4 );
+	}
+	ENSURE_SMALL( r3DistanceJoint_GetCurrentLength( joint ) - 1.0, 0.002 );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int TestRelativisticAcceleratingWeld( void )
+{
+	r3WorldDef def = r3DefaultWorldDef();
+	def.relativityMode = r3_relativitySpecial;
+	def.speedOfLight = 10.0;
+	def.gravity = r3Vec3_zero;
+	def.enableSleep = false;
+	r3WorldId world = r3CreateWorld( &def );
+
+	r3BodyId a = CreateRelativisticJointBody( world, 0.0f, 6.0f );
+	r3BodyId b = CreateRelativisticJointBody( world, 1.6f, 6.0f );
+	r3WeldJointDef weld = r3DefaultWeldJointDef();
+	weld.base.bodyIdA = a;
+	weld.base.bodyIdB = b;
+	weld.base.localFrameA.p.x = 1.0f;
+	weld.base.localFrameB.p.x = -1.0f;
+	r3JointId joint = r3CreateWeldJoint( world, &weld );
+
+	float dt = 1.0f / 128.0f;
+	for ( int i = 0; i < 64; ++i )
+	{
+		r3Body_ApplyForceToCenter( b, (r3Vec3){ 4.0f, 2.0f, 0.0f }, true );
+		r3World_Step( world, dt, 4 );
+		r3Pos pA =
+			r3TransformAffinePoint( r3Body_GetAffineTransform( a ), weld.base.localFrameA.p );
+		r3Pos pB =
+			r3TransformAffinePoint( r3Body_GetAffineTransform( b ), weld.base.localFrameB.p );
+		ENSURE( r3Length( r3SubPos( pB, pA ) ) < 0.004f );
+		r3Quat qA = r3Body_GetRotation( a );
+		r3Quat qB = r3Body_GetRotation( b );
+		ENSURE( r3Length( r3MulQuat( r3Conjugate( qA ), qB ).v ) < 0.002f );
+		r3Vec3 momentum = r3Add( r3Body_GetMomentum( a ), r3Body_GetMomentum( b ) );
+		ENSURE_SMALL( momentum.x - ( 15.0 + 4.0 * dt * ( i + 1 ) ), 3e-6 );
+		ENSURE_SMALL( momentum.y - 2.0 * dt * ( i + 1 ), 3e-6 );
+	}
+	ENSURE( r3Length( r3Joint_GetConstraintTorque( joint ) ) > 0.1f );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int TestRelativisticMotorFrame( void )
+{
+	r3WorldDef def = r3DefaultWorldDef();
+	def.relativityMode = r3_relativitySpecial;
+	def.speedOfLight = 10.0;
+	def.maxGamma = 1.25;
+	def.gravity = r3Vec3_zero;
+	r3WorldId world = r3CreateWorld( &def );
+	r3BodyDef groundDef = r3DefaultBodyDef();
+	r3BodyId a = r3CreateBody( world, &groundDef );
+	r3BodyId b = CreateRelativisticJointBody( world, 0.0f, 0.0f );
+
+	r3MotorJointDef motor = r3DefaultMotorJointDef();
+	motor.base.bodyIdA = a;
+	motor.base.bodyIdB = b;
+	motor.linearVelocity = (r3Vec3){ 3.6f, 4.8f, 0.0f };
+	motor.maxVelocityForce = 80.0f;
+	motor.angularVelocity.z = 1.0f;
+	motor.maxVelocityTorque = 30.0f;
+	r3JointId joint = r3CreateMotorJoint( world, &motor );
+	float dt = 1.0f / 64.0f;
+	for ( int i = 0; i < 32; ++i )
+	{
+		r3World_Step( world, dt, 4 );
+		ENSURE( r3Body_GetGamma( b ) <= def.maxGamma + 1e-12 );
+		ENSURE( r3Length( r3Joint_GetConstraintForce( joint ) ) <= motor.maxVelocityForce + 1e-4f );
+		ENSURE( r3Length( r3Joint_GetConstraintTorque( joint ) ) <=
+				motor.maxVelocityTorque + 1e-4f );
+	}
+	ENSURE( r3Length( r3Sub( r3Body_GetLinearVelocity( b ), motor.linearVelocity ) ) < 1e-4f );
+	ENSURE_SMALL( r3Body_GetAngularVelocity( b ).z / r3Body_GetGamma( b ) - 1.0, 1e-5 );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int TestRelativisticRevoluteLimits( void )
+{
+	r3WorldDef def = r3DefaultWorldDef();
+	def.relativityMode = r3_relativitySpecial;
+	def.speedOfLight = 10.0;
+	def.gravity = r3Vec3_zero;
+	r3WorldId world = r3CreateWorld( &def );
+	r3BodyDef baseDef = r3DefaultBodyDef();
+	baseDef.type = r3_kinematicBody;
+	baseDef.linearVelocity.x = 6.0f;
+	r3BodyId a = r3CreateBody( world, &baseDef );
+	r3BodyId b = CreateRelativisticJointBody( world, 0.0f, 6.0f );
+
+	r3RevoluteJointDef hinge = r3DefaultRevoluteJointDef();
+	hinge.base.bodyIdA = a;
+	hinge.base.bodyIdB = b;
+	hinge.enableMotor = true;
+	hinge.maxMotorTorque = 80.0f;
+	hinge.motorSpeed = 2.0f;
+	hinge.enableLimit = true;
+	hinge.lowerAngle = -0.15f;
+	hinge.upperAngle = 0.2f;
+	r3JointId joint = r3CreateRevoluteJoint( world, &hinge );
+
+	float dt = 1.0f / 128.0f;
+	for ( int i = 0; i < 32; ++i )
+	{
+		r3World_Step( world, dt, 4 );
+		ENSURE( r3RevoluteJoint_GetAngle( joint ) <= hinge.upperAngle + 0.001f );
+	}
+	ENSURE_SMALL( r3RevoluteJoint_GetAngle( joint ) - hinge.upperAngle, 0.001 );
+	r3RevoluteJoint_SetMotorSpeed( joint, -2.0f );
+	for ( int i = 0; i < 48; ++i )
+	{
+		r3World_Step( world, dt, 4 );
+		ENSURE( r3RevoluteJoint_GetAngle( joint ) >= hinge.lowerAngle - 0.001f );
+	}
+	ENSURE_SMALL( r3RevoluteJoint_GetAngle( joint ) - hinge.lowerAngle, 0.001 );
+	ENSURE( r3Length( r3SubPos( r3Body_GetPosition( b ), r3Body_GetPosition( a ) ) ) < 1e-4f );
+	r3DestroyWorld( world );
+	return 0;
+}
+
 int JointTest( void )
 {
 	RUN_SUBTEST( TestParallelJoint );
 	RUN_SUBTEST( TestDistanceJoint );
+	RUN_SUBTEST( TestRelativisticAcceleratingDistance );
+	RUN_SUBTEST( TestRelativisticDistanceMotorAndLimits );
+	RUN_SUBTEST( TestRelativisticAcceleratingWeld );
+	RUN_SUBTEST( TestRelativisticMotorFrame );
+	RUN_SUBTEST( TestRelativisticRevoluteLimits );
 	RUN_SUBTEST( TestFilterJoint );
 	RUN_SUBTEST( TestMotorJoint );
 	RUN_SUBTEST( TestMoverJoint );

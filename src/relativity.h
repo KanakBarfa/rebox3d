@@ -20,6 +20,12 @@ typedef struct r3Vec4d
 	double x, y, z, w;
 } r3Vec4d;
 
+typedef struct r3RestFrameSample
+{
+	r3Vec4d momentum;
+	double restMomentum;
+} r3RestFrameSample;
+
 static inline r3Vec3d r3ToVec3d( r3Vec3 v )
 {
 	return (r3Vec3d){ (double)v.x, (double)v.y, (double)v.z };

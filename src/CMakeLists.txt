@@ -68,6 +68,8 @@ set(RBOX3D_SOURCE_FILES
 	recording_ops.inl
 	recording.c
 	recording.h
+	relativistic_constraint.c
+	relativistic_constraint.h
 	relativistic_geometry.c
 	relativistic_geometry.h
 	relativistic_normal.c

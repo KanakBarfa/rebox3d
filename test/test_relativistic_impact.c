@@ -1420,6 +1420,128 @@ static int BakedCompoundImpactTest( void )
 	return 0;
 }
 
+static int OffCenterNormalSpinTest( void )
+{
+	r3WorldDef def = ImpactWorldDef();
+	def.enableContinuous = false;
+	r3WorldId world = r3CreateWorld( &def );
+
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	bodyDef.position.y = -0.5;
+	r3BodyId floor = r3CreateBody( world, &bodyDef );
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	shapeDef.baseMaterial.friction = 0.0f;
+	r3BoxHull box = r3MakeBoxHull( 5.0f, 0.5f, 5.0f );
+	r3CreateHullShape( floor, &shapeDef, &box.base );
+
+	bodyDef.type = r3_dynamicBody;
+	bodyDef.position.y = 0.5;
+	bodyDef.linearVelocity.y = -4.0f;
+	r3BodyId ball = r3CreateBody( world, &bodyDef );
+	r3Sphere sphere = { .center = { 0.5f, 0.0f, 0.0f }, .radius = 0.5f };
+	r3CreateSphereShape( ball, &shapeDef, &sphere );
+	r3MassData mass = { .mass = 1.0f, .inertia = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } } };
+	r3Body_SetMassData( ball, mass );
+	double momentum = r3Body_GetMomentum( ball ).y;
+	double inverseGamma = 1.0 / r3Body_GetGamma( ball );
+	r3World_Step( world, 0.001f, 1 );
+
+	double impulse = r3Body_GetMomentum( ball ).y - momentum;
+	r3Vec3 spin = r3Body_GetAngularVelocity( ball );
+	ENSURE( impulse > 2.0 && spin.z > 1.0 );
+	ENSURE_SMALL( spin.z - 0.5 * inverseGamma * impulse, 2e-4 );
+	ENSURE_SMALL( spin.x, 5e-5 );
+	ENSURE_SMALL( spin.y, 1e-5 );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static double TotalEnergyWithSpin( r3BodyId body )
+{
+	r3Vec3 spin =
+		r3InvRotateVector( r3Body_GetRotation( body ), r3Body_GetAngularVelocity( body ) );
+	r3Matrix3 inertia = r3Body_GetRestRotationalInertia( body );
+	double spinEnergy = 0.5 * r3Dot( spin, r3MulMV( inertia, spin ) );
+	double restEnergy = r3Body_GetRestMass( body ) * c * c;
+	double total = r3Body_GetTotalEnergy( body );
+	double growth = spinEnergy * ( 2.0 * restEnergy + spinEnergy );
+	return total + growth / ( hypot( total, sqrt( growth ) ) + total );
+}
+
+static int StaticFrictionHeatTest( void )
+{
+	const float friction[] = { 0.0f, 0.65f, 0.65f, 0.65f };
+	double energy[ARRAY_COUNT( friction )];
+	double heat[ARRAY_COUNT( friction )];
+	double referenceSpinMomentum = 0.0;
+	for ( int trial = 0; trial < ARRAY_COUNT( friction ); ++trial )
+	{
+		r3WorldDef def = ImpactWorldDef();
+		def.gravityModel = r3_gravityModelUniformForce;
+		def.gravity.y = -10.0f;
+		def.enableContinuous = false;
+		def.enableEnergyAccounting = trial != 2;
+		r3WorldId world = r3CreateWorld( &def );
+		r3BodyDef bodyDef = r3DefaultBodyDef();
+		bodyDef.position.y = -0.5f;
+		r3BodyId floor = r3CreateBody( world, &bodyDef );
+		r3ShapeDef shapeDef = r3DefaultShapeDef();
+		shapeDef.baseMaterial.friction = friction[trial];
+		shapeDef.density = 1.0f;
+		r3BoxHull box = r3MakeBoxHull( 20.0f, 0.5f, 4.0f );
+		r3CreateHullShape( floor, &shapeDef, &box.base );
+
+		bodyDef.type = r3_dynamicBody;
+		bodyDef.position.y = 0.5f;
+		bool nearRolling = trial == 3;
+		bodyDef.linearVelocity.x = nearRolling ? 0.03f : 60.0f;
+		r3BodyId ball = r3CreateBody( world, &bodyDef );
+		r3Sphere sphere = { .radius = 0.5f };
+		r3CreateSphereShape( ball, &shapeDef, &sphere );
+		double beforeMomentum = r3Body_GetMomentum( ball ).x;
+		double beforeMass = r3Body_GetRestMass( ball );
+		double inverseGamma = 1.0 / r3Body_GetGamma( ball );
+
+		float dt = 1.0f / 64.0f;
+		r3World_Step( world, dt, 1 );
+		energy[trial] = TotalEnergyWithSpin( ball );
+		heat[trial] = r3Body_GetInternalEnergy( ball );
+		ENSURE_SMALL( r3World_GetEnergyBudget( world ).heatAdded - heat[trial], 1e-12 );
+		ENSURE_SMALL( r3Body_GetLinearVelocity( ball ).y, 1e-5 );
+		r3Matrix3 inertia = r3Body_GetRestRotationalInertia( ball );
+		double spinMomentum = inertia.cz.z * r3Body_GetAngularVelocity( ball ).z;
+		if ( nearRolling )
+		{
+			r3Vec3 pointVelocity =
+				r3Body_GetLocalPointVelocity( ball, (r3Vec3){ 0.0f, -sphere.radius, 0.0f } );
+			ENSURE_SMALL( pointVelocity.x, 5e-5 );
+			ENSURE_SMALL( r3Body_GetLinearVelocity( ball ).x - 0.03 / 1.4, 5e-5 );
+		}
+		else if ( friction[trial] > 0.0f )
+		{
+			double impulse = beforeMomentum - r3Body_GetMomentum( ball ).x;
+			double expected = friction[trial] * beforeMass * def.gravity.y * -dt;
+			ENSURE_SMALL( impulse - expected, 5e-6 );
+			ENSURE_SMALL( spinMomentum - referenceSpinMomentum +
+							  inverseGamma * sphere.radius * impulse,
+						  1e-5 );
+			r3ContactData contact;
+			ENSURE( r3Body_GetContactData( ball, &contact, 1 ) == 1 );
+			ENSURE_SMALL( fabs( contact.manifolds[0].frictionImpulse.x ) - impulse, 5e-6 );
+		}
+		else
+		{
+			referenceSpinMomentum = spinMomentum;
+		}
+		r3DestroyWorld( world );
+	}
+
+	ENSURE( heat[0] == 0.0 && heat[1] > 0.0 && heat[2] == 0.0 && heat[3] > 0.0 );
+	ENSURE_SMALL( energy[0] - energy[1], 5e-6 );
+	ENSURE( energy[2] < energy[0] );
+	return 0;
+}
+
 static int KinematicWallEnergyTest( void )
 {
 	for ( int mode = 0; mode < 2; ++mode )
@@ -2156,6 +2278,8 @@ int RelativisticImpactTest( void )
 	RUN_SUBTEST( KickInducedConvexImpactTest );
 	RUN_SUBTEST( WallKickImpactTest );
 	RUN_SUBTEST( MixedStaticSphereSweepTest );
+	RUN_SUBTEST( OffCenterNormalSpinTest );
+	RUN_SUBTEST( StaticFrictionHeatTest );
 	RUN_SUBTEST( KinematicWallEnergyTest );
 	RUN_SUBTEST( StaticWallImpactBoundaryTest );
 	RUN_SUBTEST( SleepingKinematicImpactTest );

@@ -6,6 +6,7 @@
 #include "joint.h"
 #include "physics_world.h"
 #include "recording.h"
+#include "relativistic_constraint.h"
 #include "solver.h"
 #include "solver_set.h"
 
@@ -77,6 +78,27 @@ float r3DistanceJoint_GetMaxLength( r3JointId jointId )
 	return joint->maxLength;
 }
 
+static r3Vec3 r3GetDistanceDisplacement( r3World* world, const r3JointSim* base )
+{
+	if ( r3UsesMomentumJoint( world, base ) )
+	{
+		r3Body* a = world->bodies.data + base->bodyIdA;
+		r3Body* b = world->bodies.data + base->bodyIdB;
+		const r3BodySim* simA = r3GetBodySim( world, a );
+		const r3BodySim* simB = r3GetBodySim( world, b );
+		r3Vec3 rA = r3MomentumAnchor( world, a, simA, NULL, base->localFrameA.p );
+		r3Vec3 rB = r3MomentumAnchor( world, b, simB, NULL, base->localFrameB.p );
+		return r3Add( r3SubPos( simB->center, simA->center ), r3Sub( rB, rA ) );
+	}
+
+	r3WorldTransform transformA = r3GetBodyTransform( world, base->bodyIdA );
+	r3WorldTransform transformB = r3GetBodyTransform( world, base->bodyIdB );
+
+	r3Pos pA = r3TransformWorldPoint( transformA, base->localFrameA.p );
+	r3Pos pB = r3TransformWorldPoint( transformB, base->localFrameB.p );
+	return r3SubPos( pB, pA );
+}
+
 float r3DistanceJoint_GetCurrentLength( r3JointId jointId )
 {
 	r3JointSim* base = r3GetJointSimCheckType( jointId, r3_distanceJoint );
@@ -87,14 +109,7 @@ float r3DistanceJoint_GetCurrentLength( r3JointId jointId )
 		return 0.0f;
 	}
 
-	r3WorldTransform transformA = r3GetBodyTransform( world, base->bodyIdA );
-	r3WorldTransform transformB = r3GetBodyTransform( world, base->bodyIdB );
-
-	r3Pos pA = r3TransformWorldPoint( transformA, base->localFrameA.p );
-	r3Pos pB = r3TransformWorldPoint( transformB, base->localFrameB.p );
-	r3Vec3 d = r3SubPos( pB, pA );
-	float length = r3Length( d );
-	return length;
+	return r3Length( r3GetDistanceDisplacement( world, base ) );
 }
 
 void r3DistanceJoint_EnableSpring( r3JointId jointId, bool enableSpring )
@@ -216,13 +231,7 @@ r3Vec3 r3GetDistanceJointForce( r3World* world, r3JointSim* base )
 {
 	r3DistanceJoint* joint = &base->distanceJoint;
 
-	r3WorldTransform transformA = r3GetBodyTransform( world, base->bodyIdA );
-	r3WorldTransform transformB = r3GetBodyTransform( world, base->bodyIdB );
-
-	r3Pos pA = r3TransformWorldPoint( transformA, base->localFrameA.p );
-	r3Pos pB = r3TransformWorldPoint( transformB, base->localFrameB.p );
-	r3Vec3 d = r3SubPos( pB, pA );
-	r3Vec3 axis = r3Normalize( d );
+	r3Vec3 axis = r3Normalize( r3GetDistanceDisplacement( world, base ) );
 	float force = ( joint->impulse + joint->lowerImpulse - joint->upperImpulse + joint->motorImpulse ) * world->inv_h;
 	return r3MulSV( force, axis );
 }
@@ -307,9 +316,129 @@ void r3PrepareDistanceJoint( r3JointSim* base, r3StepContext* context )
 	}
 }
 
+static double r3MakeRelativisticDistanceAxis( const r3JointSim* base, r3StepContext* context,
+											  r3MomentumAxis* row )
+{
+	r3MomentumJoint joint = r3MakeMomentumJoint( base, context );
+	double length = r3Length3d( joint.separation );
+	if ( length > 0.0 )
+	{
+		r3SetMomentumJointLinearAxis( &joint, context->world,
+									  r3Scale3d( 1.0 / length, joint.separation ) );
+	}
+	*row = joint.row;
+	return length;
+}
+
+static bool r3DistanceUsesSpring( const r3DistanceJoint* joint )
+{
+	return joint->enableSpring && ( !joint->enableLimit || joint->minLength < joint->maxLength );
+}
+
+static void r3WarmStartRelativisticDistance( r3JointSim* base, r3StepContext* context )
+{
+	r3DistanceJoint* joint = &base->distanceJoint;
+	bool soft = r3DistanceUsesSpring( joint );
+	if ( soft && joint->hertz == 0.0f )
+	{
+		joint->impulse = 0.0f;
+	}
+	if ( !soft || !joint->enableLimit )
+	{
+		joint->lowerImpulse = 0.0f;
+		joint->upperImpulse = 0.0f;
+	}
+	if ( !soft || !joint->enableMotor )
+	{
+		joint->motorImpulse = 0.0f;
+	}
+
+	double cached =
+		joint->impulse + joint->lowerImpulse - joint->upperImpulse + joint->motorImpulse;
+	if ( cached == 0.0 )
+	{
+		return;
+	}
+
+	r3MomentumAxis row = { 0 };
+	double length = r3MakeRelativisticDistanceAxis( base, context, &row );
+	double impulse =
+		length > 0.0 ? r3WarmStartMomentumJointAxis( context->world, &row, cached ) : 0.0;
+	float scale = (float)( impulse / cached );
+	joint->impulse *= scale;
+	joint->lowerImpulse *= scale;
+	joint->upperImpulse *= scale;
+	joint->motorImpulse *= scale;
+}
+
+static void r3SolveRelativisticDistanceRow( const r3World* world, const r3MomentumAxis* row,
+											float* accumulated, double sense, double target,
+											r3Softness softness, double minImpulse,
+											double maxImpulse )
+{
+	double next = r3SolveMomentumJointAxis( world, row, sense * *accumulated, target, softness,
+											minImpulse, maxImpulse );
+	*accumulated = (float)( sense * next );
+}
+
+static void r3SolveRelativisticDistance( r3JointSim* base, r3StepContext* context, bool useBias )
+{
+	r3DistanceJoint* joint = &base->distanceJoint;
+	r3MomentumAxis row = { 0 };
+	double length = r3MakeRelativisticDistanceAxis( base, context, &row );
+	if ( length == 0.0 )
+	{
+		return;
+	}
+
+	const r3Softness rigid = { .massScale = 1.0f };
+	const r3Softness position = useBias ? base->constraintSoftness : rigid;
+	const r3World* world = context->world;
+	if ( !r3DistanceUsesSpring( joint ) )
+	{
+		double target = -position.biasRate * ( length - joint->length );
+		r3SolveRelativisticDistanceRow( world, &row, &joint->impulse, 1.0, target, position,
+										-FLT_MAX, FLT_MAX );
+		return;
+	}
+
+	if ( joint->hertz > 0.0f )
+	{
+		double target = -joint->distanceSoftness.biasRate * ( length - joint->length );
+		r3SolveRelativisticDistanceRow( world, &row, &joint->impulse, 1.0, target,
+										joint->distanceSoftness,
+										(double)joint->lowerSpringForce * context->h,
+										(double)joint->upperSpringForce * context->h );
+	}
+
+	if ( joint->enableMotor )
+	{
+		double limit = (double)joint->maxMotorForce * context->h;
+		r3SolveRelativisticDistanceRow( world, &row, &joint->motorImpulse, 1.0, joint->motorSpeed,
+										rigid, -limit, limit );
+	}
+
+	if ( joint->enableLimit )
+	{
+		double lowerGap = length - joint->minLength;
+		double upperGap = joint->maxLength - length;
+		double lowerTarget = -lowerGap * ( lowerGap > 0.0 ? context->inv_h : position.biasRate );
+		double upperTarget = upperGap * ( upperGap > 0.0 ? context->inv_h : position.biasRate );
+		r3SolveRelativisticDistanceRow( world, &row, &joint->lowerImpulse, 1.0, lowerTarget, rigid,
+										0.0, FLT_MAX );
+		r3SolveRelativisticDistanceRow( world, &row, &joint->upperImpulse, -1.0, upperTarget, rigid,
+										-FLT_MAX, 0.0 );
+	}
+}
+
 void r3WarmStartDistanceJoint( r3JointSim* base, r3StepContext* context )
 {
 	R3_ASSERT( base->type == r3_distanceJoint );
+	if ( r3UsesMomentumJoint( context->world, base ) )
+	{
+		r3WarmStartRelativisticDistance( base, context );
+		return;
+	}
 
 	float mA = base->invMassA;
 	float mB = base->invMassB;
@@ -349,6 +478,11 @@ void r3WarmStartDistanceJoint( r3JointSim* base, r3StepContext* context )
 void r3SolveDistanceJoint( r3JointSim* base, r3StepContext* context, bool useBias )
 {
 	R3_ASSERT( base->type == r3_distanceJoint );
+	if ( r3UsesMomentumJoint( context->world, base ) )
+	{
+		r3SolveRelativisticDistance( base, context, useBias );
+		return;
+	}
 
 	float mA = base->invMassA;
 	float mB = base->invMassB;

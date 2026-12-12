@@ -18,7 +18,7 @@ typedef struct r3ImpactDrift
 	r3RelativisticSphereMotion motion;
 	r3Vec3d displacement;
 	r3Vec3d positionRoundoff;
-	r3Vec4d beforeKick;
+	r3RestFrameSample restFrame;
 	double inverseGamma;
 	double elapsedProperTime;
 	double restMomentum;
@@ -82,4 +82,5 @@ void r3KickRelativisticBody( const r3World* world, const r3Body* body, r3BodySim
 							 r3BodyState* state, float h, struct r3EnergyBudget* budget );
 void r3SyncRelativisticSolverVelocity( const r3World* world, const r3Body* body, r3BodySim* sim,
 									   r3BodyState* state );
-void r3TransportRestFrame( r3BodyState* state, r3Vec4d before, r3Vec4d after, double mc );
+void r3TransportRestFrame( r3BodyState* state, r3Vec4d before, double beforeMassC, r3Vec4d after,
+						   double afterMassC );

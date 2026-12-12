@@ -152,7 +152,8 @@ static r3Vec3 r3LockSpinAxes( uint32_t flags, r3Vec3 spin )
 // A geodesic between the momentum samples gives Fermi–Walker transport.
 // Its rotation in the canonical boost axes is the holonomy of the
 // velocity-space triangle from rest to the old and new four-velocities.
-void r3TransportRestFrame( r3BodyState* state, r3Vec4d before, r3Vec4d after, double mc )
+void r3TransportRestFrame( r3BodyState* state, r3Vec4d before, double beforeMassC, r3Vec4d after,
+						   double afterMassC )
 {
 	if ( ( state->flags & r3_fixedRotation ) == r3_fixedRotation ||
 		 ( before.x == after.x && before.y == after.y && before.z == after.z ) )
@@ -161,8 +162,8 @@ void r3TransportRestFrame( r3BodyState* state, r3Vec4d before, r3Vec4d after, do
 	}
 
 	// Half-rapidity vectors in the unit ball.
-	double scaleA = 1.0 / ( before.w + mc );
-	double scaleB = 1.0 / ( after.w + mc );
+	double scaleA = 1.0 / ( before.w + beforeMassC );
+	double scaleB = 1.0 / ( after.w + afterMassC );
 	r3Vec3d oldMomentum = r3SpatialMomentum( before );
 	r3Vec3d newMomentum = r3SpatialMomentum( after );
 	r3Vec3d a = r3Scale3d( scaleA, oldMomentum );
@@ -177,7 +178,7 @@ void r3TransportRestFrame( r3BodyState* state, r3Vec4d before, r3Vec4d after, do
 
 	// 1 - dot(a,b), evaluated without cancellation at high gamma.
 	r3Vec3d d = r3Sub3d( b, a );
-	double scalar = mc * scaleA + mc * scaleB + 0.5 * r3Dot3d( d, d );
+	double scalar = beforeMassC * scaleA + afterMassC * scaleB + 0.5 * r3Dot3d( d, d );
 	double axisLength = hypot( hypot( axis.x, axis.y ), axis.z );
 	double invNorm = 1.0 / hypot( scalar, axisLength );
 	r3Quat transport = { r3Vec3From3d( r3Scale3d( invNorm, axis ) ), (float)( scalar * invNorm ) };
@@ -261,6 +262,27 @@ void r3KickRelativisticBody( const r3World* world, const r3Body* body, r3BodySim
 	}
 }
 
+static r3RestFrameSample* r3GetSolverRestFrame( r3StepContext* context, int index )
+{
+	return context->impactDrifts != NULL ? &context->impactDrifts[index].restFrame
+										 : &context->singleBodyFrame;
+}
+
+// Relaxation changes momentum after drift. Transport that change before
+// beginning the next kick, or before publishing the final body pose.
+static void r3TransportAfterRelaxation( r3StepContext* context, int index, const r3Body* body,
+										r3BodySim* sim, r3BodyState* state )
+{
+	double c = context->world->speedOfLight;
+	double massC = r3BodyMomentumMass( body, sim, c ) * c;
+	r3RestFrameSample* frame = r3GetSolverRestFrame( context, index );
+	if ( frame->restMomentum > 0.0 )
+	{
+		r3TransportRestFrame( state, frame->momentum, frame->restMomentum, sim->momentum, massC );
+	}
+	*frame = (r3RestFrameSample){ sim->momentum, massC };
+}
+
 static void r3IntegrateVelocitiesTask( r3SolverBlock block, r3StepContext* context )
 {
 	r3TracyCZoneNC( integrate_velocity, "IntVel", r3_colorDeepPink, true );
@@ -302,14 +324,7 @@ static void r3IntegrateVelocitiesTask( r3SolverBlock block, r3StepContext* conte
 
 			if ( body->type == r3_dynamicBody && body->mass > 0.0f )
 			{
-				if ( context->impactDrifts != NULL )
-				{
-					context->impactDrifts[i].beforeKick = sim->momentum;
-				}
-				else
-				{
-					context->singleBodyBeforeKick = sim->momentum;
-				}
+				r3TransportAfterRelaxation( context, i, body, sim, state );
 				r3KickRelativisticBody( world, body, sim, state, h,
 										context->energyBudgets != NULL ? context->energyBudgets + i
 																	   : NULL );
@@ -405,7 +420,8 @@ static void r3IntegratePositionsTask( r3SolverBlock block, r3StepContext* contex
 				double mass = r3BodyMomentumMass( body, sim, c );
 				if ( context->impactDrifts == NULL && useRestSpin && body->mass > 0.0f )
 				{
-					r3TransportRestFrame( state, context->singleBodyBeforeKick, sim->momentum,
+					r3TransportRestFrame( state, context->singleBodyFrame.momentum,
+										  context->singleBodyFrame.restMomentum, sim->momentum,
 										  mass * c );
 					w = state->angularVelocity;
 				}
@@ -429,6 +445,12 @@ static void r3IntegratePositionsTask( r3SolverBlock block, r3StepContext* contex
 				{
 					spinTime = elapsed;
 				}
+			}
+			if ( useRestSpin && body->mass > 0.0f )
+			{
+				double c = world->speedOfLight;
+				*r3GetSolverRestFrame( context, i ) =
+					(r3RestFrameSample){ sim->momentum, r3BodyMomentumMass( body, sim, c ) * c };
 			}
 		}
 		else
@@ -1154,7 +1176,12 @@ static void r3FinalizeBodiesTask( int startIndex, int endIndex, int workerIndex,
 
 		if ( world->relativityMode == r3_relativitySpecial )
 		{
-			r3SyncRelativisticSolverVelocity( world, bodies + sim->bodyId, sim, state );
+			const r3Body* body = bodies + sim->bodyId;
+			r3SyncRelativisticSolverVelocity( world, body, sim, state );
+			if ( body->type == r3_dynamicBody && body->mass > 0.0f )
+			{
+				r3TransportAfterRelaxation( stepContext, simIndex, body, sim, state );
+			}
 		}
 
 		r3Vec3 v = state->linearVelocity;

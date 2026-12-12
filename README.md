@@ -42,7 +42,7 @@ Special relativity is opt-in and under active development.
 - Connected elastic swept impacts and reflection from smooth static and kinematic surfaces
 - Contracted sensor overlaps and sweeps, including relative motion, and character mover queries
 
-Stage 6 is underway with proper-time spin and Thomas precession. Spin-aware contact impulses, friction, and joints are in progress.
+Stage 6 adds proper-time spin, spin-aware persistent contacts, heat from sliding on static supports, and scalar distance, revolute, motor, and weld joints. See the [simulation guide](docs/simulation.md#rest-frame-spin) for supported configurations.
 
 ### System
 
