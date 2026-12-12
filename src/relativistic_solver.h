@@ -41,7 +41,7 @@ void r3PrepareSleepingImpacts( r3StepContext* context, int awakeCount );
 void r3FinishSleepingImpacts( r3StepContext* context );
 r3BodySim* r3ImpactSim( r3StepContext* context, int index );
 r3BodyState* r3ImpactState( r3StepContext* context, int index );
-void r3IntegrateRelativisticImpactDrift( r3StepContext* context );
+void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepIndex );
 void r3PrepareRelativisticNormals( r3StepContext* context );
 void r3SolveRelativisticNormals( r3StepContext* context, bool firstSubstep );
 void r3FinishRelativisticNormals( r3StepContext* context );

@@ -158,6 +158,16 @@ typedef enum r3RelativityMode
 	r3_relativitySpecial = 1,
 } r3RelativityMode;
 
+/// Solver policy for unsupported interactions in special relativity mode.
+typedef enum r3RelativityFallbackPolicy
+{
+	/// Run the inherited solver path and report its use.
+	r3_relativityFallbackCompatibility = 0,
+
+	/// Skip the unsupported solver response and report it. The rest of the world step advances.
+	r3_relativityFallbackStrict = 1,
+} r3RelativityFallbackPolicy;
+
 /// Gravity model used by a world.
 /// @ingroup world
 typedef enum r3GravityModel
@@ -186,6 +196,9 @@ typedef struct r3WorldDef
 	/// Relativity model. Default is r3_relativityOff for compatibility while the relativistic
 	/// stages are under construction.
 	r3RelativityMode relativityMode;
+
+	/// Policy for unsupported solver interactions. Defaults to compatibility.
+	r3RelativityFallbackPolicy relativityFallbackPolicy;
 
 	/// Gravity model. Default resolves from the relativity mode.
 	r3GravityModel gravityModel;
@@ -643,6 +656,44 @@ typedef struct r3EnergyBudget
 	/// Sum of rest-frame heat from supported swept impacts and persistent sliding contacts.
 	double heatAdded;
 } r3EnergyBudget;
+
+/// Reasons an interaction could use the inherited solver in special relativity mode.
+typedef enum r3RelativityFallbackReason
+{
+	r3_fallbackContactJointedBody,
+	r3_fallbackContactLinearLock,
+	r3_fallbackContactMasslessBody,
+	r3_fallbackContactRollingResistance,
+	r3_fallbackContactTangentVelocity,
+	r3_fallbackContactUnsupportedPair,
+	r3_fallbackJointLinearLock,
+	r3_fallbackJointMasslessBody,
+	r3_fallbackJointUnsupportedType,
+	r3_fallbackContinuousPoseClamp,
+	r3_relativityFallbackReasonCount,
+} r3RelativityFallbackReason;
+
+/// A per-reason count and representative interaction from the most recent step.
+/// A contact or joint with multiple reasons contributes once to each applicable reason.
+/// Continuous pose clamps are counted once per moving body.
+typedef struct r3RelativityFallbackEntry
+{
+	int classicalCount;
+	int skippedCount;
+
+	/// Shape pair for contact and continuous collision reasons. Null for joint reasons.
+	r3ShapeId shapeIdA;
+	r3ShapeId shapeIdB;
+
+	/// Joint for joint reasons. Null for contact and continuous collision reasons.
+	r3JointId jointId;
+} r3RelativityFallbackEntry;
+
+/// Step diagnostics indexed by r3RelativityFallbackReason. IDs can become invalid.
+typedef struct r3RelativityFallbackReport
+{
+	r3RelativityFallbackEntry entries[r3_relativityFallbackReasonCount];
+} r3RelativityFallbackReport;
 
 /// Profiling data. Times are in milliseconds.
 /// @ingroup world
@@ -1350,6 +1401,11 @@ typedef struct r3ContactHitEvent
 
 	/// User material on shape B
 	uint64_t userMaterialIdB;
+
+	/// A swept impact has a measured time in seconds from the start of the world step.
+	/// Persistent and speculative hit events leave hasImpactTime false.
+	double impactTime;
+	bool hasImpactTime;
 
 } r3ContactHitEvent;
 

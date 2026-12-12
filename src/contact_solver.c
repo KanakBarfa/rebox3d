@@ -76,7 +76,8 @@ void r3PrepareContacts_Mesh( r3SolverBlock block, r3StepContext* context )
 			int contactId = specs[localIndex].contactId;
 			r3Contact* contact = r3Array_Get( world->contacts, contactId );
 			R3_ASSERT( contact->contactId == contactId );
-			if ( ( contact->flags & r3_simRelativisticNormal ) != 0 )
+			if ( !r3UsesClassicalContact( contact, world->relativityMode,
+										  world->relativityFallbackPolicy ) )
 			{
 				*contactConstraint = (r3ContactConstraint){
 					.contact = contact, .indexA = R3_NULL_INDEX, .indexB = R3_NULL_INDEX };
@@ -864,7 +865,8 @@ void r3StoreImpulses_Mesh( r3SolverBlock block, r3StepContext* context, int work
 			// Having this contact pointer simplifies impulse storage
 			r3Contact* contact = contactConstraint->contact;
 			R3_ASSERT( contact != NULL );
-			if ( ( contact->flags & r3_simRelativisticNormal ) != 0 )
+			if ( !r3UsesClassicalContact( contact, world->relativityMode,
+										  world->relativityFallbackPolicy ) )
 			{
 				continue;
 			}

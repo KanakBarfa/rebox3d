@@ -242,19 +242,53 @@ double r3SolveMomentumAxis( const r3MomentumAxis* row, double c, double target, 
 	return impulse;
 }
 
-bool r3UsesMomentumJoint( const r3World* world, const r3JointSim* base )
+uint32_t r3MomentumJointFallbackReasons( const r3World* world, const r3JointSim* base )
 {
-	if ( world->relativityMode != r3_relativitySpecial )
+	switch ( base->type )
 	{
-		return false;
+		case r3_filterJoint:
+			return 0;
+		case r3_parallelJoint:
+		case r3_distanceJoint:
+		case r3_motorJoint:
+		case r3_prismaticJoint:
+		case r3_revoluteJoint:
+		case r3_sphericalJoint:
+		case r3_weldJoint:
+		case r3_wheelJoint:
+		case r3_moverJoint:
+		case r3_pogoJoint:
+			break;
+		default:
+			return 1u << r3_fallbackJointUnsupportedType;
 	}
 
 	const r3Body* a = world->bodies.data + base->bodyIdA;
 	const r3Body* b = world->bodies.data + base->bodyIdB;
-	uint32_t linearLocks = r3_lockLinearX | r3_lockLinearY | r3_lockLinearZ;
-	return ( ( a->flags | b->flags ) & linearLocks ) == 0 &&
-		   ( a->type != r3_dynamicBody || a->mass > 0.0f ) &&
-		   ( b->type != r3_dynamicBody || b->mass > 0.0f );
+	uint32_t reasons = 0;
+	if ( ( ( a->flags | b->flags ) & ( r3_lockLinearX | r3_lockLinearY | r3_lockLinearZ ) ) != 0 )
+	{
+		reasons |= 1u << r3_fallbackJointLinearLock;
+	}
+	if ( ( a->type == r3_dynamicBody && a->mass <= 0.0f ) ||
+		 ( b->type == r3_dynamicBody && b->mass <= 0.0f ) )
+	{
+		reasons |= 1u << r3_fallbackJointMasslessBody;
+	}
+	return reasons;
+}
+
+bool r3UsesClassicalJointResponse( const r3World* world, const r3JointSim* base )
+{
+	return r3AllowsClassicalResponse( world->relativityMode, world->relativityFallbackPolicy ) &&
+		   ( world->relativityMode == r3_relativityOff ||
+			 base->solverPath == r3_jointSolverClassical );
+}
+
+bool r3UsesMomentumJoint( const r3World* world, const r3JointSim* base )
+{
+	return world->relativityMode == r3_relativitySpecial &&
+		   r3MomentumJointFallbackReasons( world, base ) == 0;
 }
 
 static r3Quat r3MomentumPose( const r3BodySim* sim, const r3BodyState* state )

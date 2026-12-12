@@ -9,6 +9,7 @@
 #include "island.h"
 #include "physics_world.h"
 #include "recording.h"
+#include "relativistic_constraint.h"
 #include "shape.h"
 #include "solver.h"
 #include "solver_set.h"
@@ -1099,6 +1100,13 @@ bool r3Joint_IsAwake( r3JointId jointId )
 void r3GetJointReaction( r3World* world, r3JointSim* sim, float invTimeStep, float* force,
 						 float* torque )
 {
+	if ( !r3JointSolverAuthorized( sim, world->relativityMode ) )
+	{
+		*force = 0.0f;
+		*torque = 0.0f;
+		return;
+	}
+
 	float linearImpulse = 0.0f;
 	float angularImpulse = 0.0f;
 
@@ -1232,6 +1240,13 @@ static r3Vec3 r3GetJointConstraintForce( r3World* world, r3Joint* joint )
 {
 	r3JointSim* base = r3GetJointSim( world, joint );
 
+	if ( world->relativityMode == r3_relativitySpecial &&
+		 world->relativityFallbackPolicy == r3_relativityFallbackStrict &&
+		 !r3UsesMomentumJoint( world, base ) )
+	{
+		return r3Vec3_zero;
+	}
+
 	switch ( joint->type )
 	{
 		case r3_parallelJoint:
@@ -1276,6 +1291,13 @@ static r3Vec3 r3GetJointConstraintForce( r3World* world, r3Joint* joint )
 static r3Vec3 r3GetJointConstraintTorque( r3World* world, r3Joint* joint )
 {
 	r3JointSim* base = r3GetJointSim( world, joint );
+
+	if ( world->relativityMode == r3_relativitySpecial &&
+		 world->relativityFallbackPolicy == r3_relativityFallbackStrict &&
+		 !r3UsesMomentumJoint( world, base ) )
+	{
+		return r3Vec3_zero;
+	}
 
 	switch ( joint->type )
 	{
@@ -1605,6 +1627,11 @@ void r3Joint_SetSpringRotationTarget( r3JointId jointId, r3Quat relativeBodyRota
 
 void r3PrepareJoint( r3JointSim* joint, r3StepContext* context )
 {
+	if ( !r3JointSolverAuthorized( joint, context->world->relativityMode ) )
+	{
+		return;
+	}
+
 	// Clamp joint hertz based on the time step to reduce jitter.
 	float hertz = r3MinFloat( joint->constraintHertz, 0.25f * context->inv_h );
 	joint->constraintSoftness = r3MakeSoft( hertz, joint->constraintDampingRatio, context->h );
@@ -1657,10 +1684,17 @@ void r3PrepareJoint( r3JointSim* joint, r3StepContext* context )
 		default:
 			R3_ASSERT( false );
 	}
+
+	joint->resetImpulses = false;
 }
 
 void r3WarmStartJoint( r3JointSim* joint, r3StepContext* context )
 {
+	if ( !r3JointSolverAuthorized( joint, context->world->relativityMode ) )
+	{
+		return;
+	}
+
 	switch ( joint->type )
 	{
 		case r3_parallelJoint:
@@ -1713,6 +1747,11 @@ void r3WarmStartJoint( r3JointSim* joint, r3StepContext* context )
 
 void r3SolveJoint( r3JointSim* joint, r3StepContext* context, bool useBias )
 {
+	if ( !r3JointSolverAuthorized( joint, context->world->relativityMode ) )
+	{
+		return;
+	}
+
 	R3_UNUSED( useBias );
 
 	switch ( joint->type )

@@ -378,7 +378,7 @@ void r3PreparePrismaticJoint( r3JointSim* base, r3StepContext* context )
 
 	joint->springSoftness = r3MakeSoft( joint->hertz, joint->dampingRatio, context->h );
 
-	if ( context->enableWarmStarting == false )
+	if ( !context->enableWarmStarting || base->resetImpulses )
 	{
 		joint->perpImpulse = (r3Vec2){ 0.0f, 0.0f };
 		joint->angularImpulse = (r3Vec3){ 0.0f, 0.0f, 0.0f };
@@ -477,9 +477,13 @@ static void r3SolveRelativisticPrismatic( r3JointSim* base, r3StepContext* conte
 
 void r3WarmStartPrismaticJoint( r3JointSim* base, r3StepContext* context )
 {
-	if ( r3UsesMomentumJoint( context->world, base ) )
+	if ( base->solverPath == r3_jointSolverMomentum )
 	{
 		r3WarmStartRelativisticPrismatic( base, context );
+		return;
+	}
+	if ( !r3UsesClassicalJointResponse( context->world, base ) )
+	{
 		return;
 	}
 
@@ -545,9 +549,13 @@ void r3WarmStartPrismaticJoint( r3JointSim* base, r3StepContext* context )
 
 void r3SolvePrismaticJoint( r3JointSim* base, r3StepContext* context, bool useBias )
 {
-	if ( r3UsesMomentumJoint( context->world, base ) )
+	if ( base->solverPath == r3_jointSolverMomentum )
 	{
 		r3SolveRelativisticPrismatic( base, context, useBias );
+		return;
+	}
+	if ( !r3UsesClassicalJointResponse( context->world, base ) )
+	{
 		return;
 	}
 

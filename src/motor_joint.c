@@ -229,7 +229,7 @@ void r3PrepareMotorJoint( r3JointSim* base, r3StepContext* context )
 
 	joint->angularMass = r3InvertMatrix( invInertiaSum );
 
-	if ( context->enableWarmStarting == false )
+	if ( !context->enableWarmStarting || base->resetImpulses )
 	{
 		joint->linearVelocityImpulse = r3Vec3_zero;
 		joint->angularVelocityImpulse = r3Vec3_zero;
@@ -294,9 +294,13 @@ static void r3SolveRelativisticMotor( r3JointSim* base, r3StepContext* context )
 
 void r3WarmStartMotorJoint( r3JointSim* base, r3StepContext* context )
 {
-	if ( r3UsesMomentumJoint( context->world, base ) )
+	if ( base->solverPath == r3_jointSolverMomentum )
 	{
 		r3WarmStartRelativisticMotor( base, context );
+		return;
+	}
+	if ( !r3UsesClassicalJointResponse( context->world, base ) )
+	{
 		return;
 	}
 
@@ -329,9 +333,13 @@ void r3WarmStartMotorJoint( r3JointSim* base, r3StepContext* context )
 
 void r3SolveMotorJoint( r3JointSim* base, r3StepContext* context )
 {
-	if ( r3UsesMomentumJoint( context->world, base ) )
+	if ( base->solverPath == r3_jointSolverMomentum )
 	{
 		r3SolveRelativisticMotor( base, context );
+		return;
+	}
+	if ( !r3UsesClassicalJointResponse( context->world, base ) )
+	{
 		return;
 	}
 

@@ -337,11 +337,21 @@ typedef struct r3WheelJoint
 	bool enableSteeringMotor;
 } r3WheelJoint;
 
+typedef enum r3JointSolverPath
+{
+	r3_jointSolverUnclassified = 0,
+	r3_jointSolverMomentum,
+	r3_jointSolverClassical,
+	r3_jointSolverSkipped,
+} r3JointSolverPath;
+
 /// The base joint class. Joints are used to constraint two bodies together in
 /// various fashions. Some joints also feature limits and motors.
 typedef struct r3JointSim
 {
 	int jointId;
+	uint8_t solverPath;
+	bool resetImpulses;
 
 	int bodyIdA;
 	int bodyIdB;
@@ -385,6 +395,12 @@ void r3DestroyJointInternal( r3World* world, r3Joint* joint, bool wakeBodies );
 r3Joint* r3GetJointFullId( r3World* world, r3JointId jointId );
 r3JointSim* r3GetJointSim( r3World* world, r3Joint* joint );
 r3JointSim* r3GetJointSimCheckType( r3JointId jointId, r3JointType type );
+
+static inline bool r3JointSolverAuthorized( const r3JointSim* joint, r3RelativityMode mode )
+{
+	return mode == r3_relativityOff || joint->solverPath == r3_jointSolverMomentum ||
+		   joint->solverPath == r3_jointSolverClassical;
+}
 
 void r3PrepareJoint( r3JointSim* joint, r3StepContext* context );
 void r3WarmStartJoint( r3JointSim* joint, r3StepContext* context );

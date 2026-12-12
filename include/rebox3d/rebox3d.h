@@ -237,6 +237,9 @@ R3_API void r3World_SetRelativityMode( r3WorldId worldId, r3RelativityMode mode 
 /// Get the relativity mode.
 R3_API r3RelativityMode r3World_GetRelativityMode( r3WorldId worldId );
 
+/// Get the unsupported solver interactions observed in the most recent world step.
+R3_API r3RelativityFallbackReport r3World_GetRelativityFallbackReport( r3WorldId worldId );
+
 /// Set the gravity model.
 R3_API void r3World_SetGravityModel( r3WorldId worldId, r3GravityModel model );
 

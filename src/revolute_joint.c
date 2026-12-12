@@ -321,7 +321,7 @@ void r3PrepareRevoluteJoint( r3JointSim* base, r3StepContext* context )
 
 	joint->springSoftness = r3MakeSoft( joint->hertz, joint->dampingRatio, context->h );
 
-	if ( context->enableWarmStarting == false )
+	if ( !context->enableWarmStarting || base->resetImpulses )
 	{
 		joint->linearImpulse = r3Vec3_zero;
 		joint->perpImpulse = (r3Vec2){ 0.0f, 0.0f };
@@ -419,9 +419,13 @@ static void r3SolveRelativisticRevolute( r3JointSim* base, r3StepContext* contex
 
 void r3WarmStartRevoluteJoint( r3JointSim* base, r3StepContext* context )
 {
-	if ( r3UsesMomentumJoint( context->world, base ) )
+	if ( base->solverPath == r3_jointSolverMomentum )
 	{
 		r3WarmStartRelativisticRevolute( base, context );
+		return;
+	}
+	if ( !r3UsesClassicalJointResponse( context->world, base ) )
+	{
 		return;
 	}
 
@@ -474,9 +478,13 @@ void r3WarmStartRevoluteJoint( r3JointSim* base, r3StepContext* context )
 
 void r3SolveRevoluteJoint( r3JointSim* base, r3StepContext* context, bool useBias )
 {
-	if ( r3UsesMomentumJoint( context->world, base ) )
+	if ( base->solverPath == r3_jointSolverMomentum )
 	{
 		r3SolveRelativisticRevolute( base, context, useBias );
+		return;
+	}
+	if ( !r3UsesClassicalJointResponse( context->world, base ) )
+	{
 		return;
 	}
 

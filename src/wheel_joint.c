@@ -694,7 +694,7 @@ void r3PrepareWheelJoint( r3JointSim* base, r3StepContext* context )
 		joint->steeringMass = k > 0.0f ? 1.0f / k : 0.0f;
 	}
 
-	if ( context->enableWarmStarting == false )
+	if ( !context->enableWarmStarting || base->resetImpulses )
 	{
 		joint->linearImpulse = (r3Vec2){ 0.0f, 0.0f };
 		joint->angularImpulse = (r3Vec2){ 0.0f, 0.0f };
@@ -710,9 +710,13 @@ void r3PrepareWheelJoint( r3JointSim* base, r3StepContext* context )
 
 void r3WarmStartWheelJoint( r3JointSim* base, r3StepContext* context )
 {
-	if ( r3UsesMomentumJoint( context->world, base ) )
+	if ( base->solverPath == r3_jointSolverMomentum )
 	{
 		r3WarmStartRelativisticWheel( base, context );
+		return;
+	}
+	if ( !r3UsesClassicalJointResponse( context->world, base ) )
+	{
 		return;
 	}
 
@@ -809,9 +813,13 @@ void r3WarmStartWheelJoint( r3JointSim* base, r3StepContext* context )
 
 void r3SolveWheelJoint( r3JointSim* base, r3StepContext* context, bool useBias )
 {
-	if ( r3UsesMomentumJoint( context->world, base ) )
+	if ( base->solverPath == r3_jointSolverMomentum )
 	{
 		r3SolveRelativisticWheel( base, context, useBias );
+		return;
+	}
+	if ( !r3UsesClassicalJointResponse( context->world, base ) )
+	{
 		return;
 	}
 

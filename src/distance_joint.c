@@ -307,7 +307,7 @@ void r3PrepareDistanceJoint( r3JointSim* base, r3StepContext* context )
 
 	joint->distanceSoftness = r3MakeSoft( joint->hertz, joint->dampingRatio, context->h );
 
-	if ( context->enableWarmStarting == false )
+	if ( !context->enableWarmStarting || base->resetImpulses )
 	{
 		joint->impulse = 0.0f;
 		joint->lowerImpulse = 0.0f;
@@ -434,9 +434,13 @@ static void r3SolveRelativisticDistance( r3JointSim* base, r3StepContext* contex
 void r3WarmStartDistanceJoint( r3JointSim* base, r3StepContext* context )
 {
 	R3_ASSERT( base->type == r3_distanceJoint );
-	if ( r3UsesMomentumJoint( context->world, base ) )
+	if ( base->solverPath == r3_jointSolverMomentum )
 	{
 		r3WarmStartRelativisticDistance( base, context );
+		return;
+	}
+	if ( !r3UsesClassicalJointResponse( context->world, base ) )
+	{
 		return;
 	}
 
@@ -478,9 +482,13 @@ void r3WarmStartDistanceJoint( r3JointSim* base, r3StepContext* context )
 void r3SolveDistanceJoint( r3JointSim* base, r3StepContext* context, bool useBias )
 {
 	R3_ASSERT( base->type == r3_distanceJoint );
-	if ( r3UsesMomentumJoint( context->world, base ) )
+	if ( base->solverPath == r3_jointSolverMomentum )
 	{
 		r3SolveRelativisticDistance( base, context, useBias );
+		return;
+	}
+	if ( !r3UsesClassicalJointResponse( context->world, base ) )
+	{
 		return;
 	}
 

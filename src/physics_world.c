@@ -349,6 +349,9 @@ r3WorldId r3CreateWorld( const r3WorldDef* def )
 	world->taskCount = 0;
 	world->gravity = def->gravity;
 	world->relativityMode = def->relativityMode;
+	world->relativityFallbackPolicy = def->relativityFallbackPolicy;
+	R3_ASSERT( def->relativityFallbackPolicy == r3_relativityFallbackCompatibility ||
+			   def->relativityFallbackPolicy == r3_relativityFallbackStrict );
 	world->speedOfLight = def->speedOfLight;
 	world->maxGamma = def->maxGamma;
 	world->contractShapes = def->contractShapes;
@@ -1121,6 +1124,7 @@ void r3World_Step( r3WorldId worldId, float timeStep, int subStepCount )
 	{
 		world->taskContexts.data[i].pointCount = 0;
 		world->taskContexts.data[i].lineCount = 0;
+		world->taskContexts.data[i].continuousFallback = (r3RelativityFallbackEntry){ 0 };
 	}
 
 	// Prepare to capture events
@@ -1133,6 +1137,7 @@ void r3World_Step( r3WorldId worldId, float timeStep, int subStepCount )
 
 	world->profile = (r3Profile){ 0 };
 	world->energyBudget = (r3EnergyBudget){ 0 };
+	world->relativityFallbackReport = (r3RelativityFallbackReport){ 0 };
 
 	world->activeTaskCount = 0;
 	world->taskCount = 0;
@@ -2447,6 +2452,36 @@ bool r3World_GetEnergyAccounting( r3WorldId worldId )
 {
 	r3World* world = r3GetWorldFromId( worldId );
 	return world->enableEnergyAccounting;
+}
+
+bool r3FallbackPairPrecedes( r3ShapeId a, r3ShapeId b, const r3RelativityFallbackEntry* entry )
+{
+	return entry->shapeIdA.index1 == 0 || a.index1 < entry->shapeIdA.index1 ||
+		   ( a.index1 == entry->shapeIdA.index1 && b.index1 < entry->shapeIdB.index1 );
+}
+
+void r3ReportShapeFallback( r3RelativityFallbackEntry* entry, uint16_t worldId, const r3Shape* a,
+							const r3Shape* b, bool skip )
+{
+	if ( a->id > b->id )
+	{
+		R3_SWAP( a, b );
+	}
+	r3ShapeId idA = { a->id + 1, worldId, a->generation };
+	r3ShapeId idB = { b->id + 1, worldId, b->generation };
+	if ( r3FallbackPairPrecedes( idA, idB, entry ) )
+	{
+		entry->shapeIdA = idA;
+		entry->shapeIdB = idB;
+	}
+	entry->skippedCount += skip;
+	entry->classicalCount += !skip;
+}
+
+r3RelativityFallbackReport r3World_GetRelativityFallbackReport( r3WorldId worldId )
+{
+	r3World* world = r3GetUnlockedWorldFromId( worldId );
+	return world != NULL ? world->relativityFallbackReport : (r3RelativityFallbackReport){ 0 };
 }
 
 r3EnergyBudget r3World_GetEnergyBudget( r3WorldId worldId )

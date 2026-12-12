@@ -585,7 +585,9 @@ R3_FORCE_INLINE bool r3PrepareConstraintW( r3ContactConstraintWide* c, r3Contact
 	for ( int lane = 0; lane < R3_SIMD_WIDTH; ++lane )
 	{
 		r3Contact* contact = contacts[lane];
-		if ( contact != NULL && ( contact->flags & r3_simRelativisticNormal ) != 0 )
+		if ( contact != NULL &&
+			 !r3UsesClassicalContact( contact, context->world->relativityMode,
+									  context->world->relativityFallbackPolicy ) )
 		{
 			contact = NULL;
 		}

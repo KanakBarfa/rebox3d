@@ -141,7 +141,7 @@ void r3PrepareWeldJoint( r3JointSim* base, r3StepContext* context )
 		joint->angularSpring = r3MakeSoft( joint->angularHertz, joint->angularDampingRatio, context->h );
 	}
 
-	if ( context->enableWarmStarting == false )
+	if ( !context->enableWarmStarting || base->resetImpulses )
 	{
 		joint->linearImpulse = r3Vec3_zero;
 		joint->angularImpulse = r3Vec3_zero;
@@ -178,9 +178,13 @@ static void r3SolveRelativisticWeld( r3JointSim* base, r3StepContext* context, b
 
 void r3WarmStartWeldJoint( r3JointSim* base, r3StepContext* context )
 {
-	if ( r3UsesMomentumJoint( context->world, base ) )
+	if ( base->solverPath == r3_jointSolverMomentum )
 	{
 		r3WarmStartRelativisticWeld( base, context );
+		return;
+	}
+	if ( !r3UsesClassicalJointResponse( context->world, base ) )
+	{
 		return;
 	}
 
@@ -228,9 +232,13 @@ void r3WarmStartWeldJoint( r3JointSim* base, r3StepContext* context )
 
 void r3SolveWeldJoint( r3JointSim* base, r3StepContext* context, bool useBias )
 {
-	if ( r3UsesMomentumJoint( context->world, base ) )
+	if ( base->solverPath == r3_jointSolverMomentum )
 	{
 		r3SolveRelativisticWeld( base, context, useBias );
+		return;
+	}
+	if ( !r3UsesClassicalJointResponse( context->world, base ) )
+	{
 		return;
 	}
 

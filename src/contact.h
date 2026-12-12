@@ -73,6 +73,8 @@ enum r3ContactFlags
 
 	// This step's normal constraint runs on canonical lab momentum.
 	r3_simRelativisticNormal = 0x02000000,
+	// In SR, classical preparation requires explicit compatibility authorization.
+	r3_simClassicalResponse = 0x04000000,
 };
 
 // A contact edge is used to connect bodies and contacts together
@@ -163,6 +165,13 @@ typedef struct r3Contact
 	// Used to check for invalid r3ContactId
 	uint32_t generation;
 } r3Contact;
+
+static inline bool r3UsesClassicalContact( const r3Contact* contact, r3RelativityMode mode,
+										   r3RelativityFallbackPolicy policy )
+{
+	return mode == r3_relativityOff || ( policy == r3_relativityFallbackCompatibility &&
+										 ( contact->flags & r3_simClassicalResponse ) != 0 );
+}
 
 typedef struct r3ContactSpec
 {

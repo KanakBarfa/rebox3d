@@ -95,7 +95,7 @@ void r3PrepareMoverJoint( r3JointSim* base, r3StepContext* context )
 	float k = mA + mB;
 	joint->linearMass = k > 0.0f ? 1.0f / k : 0.0f;
 
-	if ( context->enableWarmStarting == false )
+	if ( !context->enableWarmStarting || base->resetImpulses )
 	{
 		joint->impulse = (r3Vec2){ 0 };
 	}
@@ -126,9 +126,13 @@ static void r3SolveRelativisticMover( r3JointSim* base, r3StepContext* context, 
 
 void r3WarmStartMoverJoint( r3JointSim* base, r3StepContext* context )
 {
-	if ( r3UsesMomentumJoint( context->world, base ) )
+	if ( base->solverPath == r3_jointSolverMomentum )
 	{
 		r3SolveRelativisticMover( base, context, true );
+		return;
+	}
+	if ( !r3UsesClassicalJointResponse( context->world, base ) )
+	{
 		return;
 	}
 
@@ -161,9 +165,13 @@ void r3WarmStartMoverJoint( r3JointSim* base, r3StepContext* context )
 
 void r3SolveMoverJoint( r3JointSim* base, r3StepContext* context )
 {
-	if ( r3UsesMomentumJoint( context->world, base ) )
+	if ( base->solverPath == r3_jointSolverMomentum )
 	{
 		r3SolveRelativisticMover( base, context, false );
+		return;
+	}
+	if ( !r3UsesClassicalJointResponse( context->world, base ) )
+	{
 		return;
 	}
 

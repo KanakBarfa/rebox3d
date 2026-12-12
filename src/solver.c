@@ -17,6 +17,7 @@
 #include "parallel_for.h"
 #include "physics_world.h"
 #include "platform.h"
+#include "relativistic_constraint.h"
 #include "relativistic_geometry.h"
 #include "relativistic_solver.h"
 #include "sensor.h"
@@ -563,7 +564,8 @@ static void r3SolveJointsTask( r3SolverBlock block, r3StepContext* context, bool
 		r3JointSim* joint = joints + i;
 		r3SolveJoint( joint, context, useBias );
 
-		if ( useBias && ( joint->forceThreshold < FLT_MAX || joint->torqueThreshold < FLT_MAX ) &&
+		if ( r3JointSolverAuthorized( joint, context->world->relativityMode ) && useBias &&
+			 ( joint->forceThreshold < FLT_MAX || joint->torqueThreshold < FLT_MAX ) &&
 			 r3GetBit( jointStateBitSet, joint->jointId ) == false )
 		{
 			float force, torque;
@@ -593,6 +595,9 @@ typedef struct r3ContinuousContext
 	// World base for re-centering sweeps. Keeps TOI in float precision far from the origin.
 	r3Pos base;
 	float fraction;
+	float solidFraction;
+	const r3Shape* solidMovingShape;
+	bool allowSolidResponse;
 	bool ignoreSensors;
 	bool useRelativisticDrift;
 	r3StaticFlight staticFlight;
@@ -802,7 +807,7 @@ static bool r3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 				  ? impactTime <= continuousContext->staticImpact.time &&
 						( continuousContext->staticImpact.shape == NULL ||
 						  impactTime < continuousContext->staticImpact.time )
-				  : 0.0f < output.fraction && output.fraction < continuousContext->fraction )
+				  : 0.0f < output.fraction && output.fraction < continuousContext->solidFraction )
 	{
 		bool didHit = true;
 
@@ -817,7 +822,12 @@ static bool r3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 
 		if ( didHit )
 		{
-			continuousContext->fraction = output.fraction;
+			continuousContext->solidFraction = output.fraction;
+			continuousContext->solidMovingShape = fastShape;
+			if ( continuousContext->allowSolidResponse )
+			{
+				continuousContext->fraction = output.fraction;
+			}
 			continuousContext->staticImpact = (r3StaticImpact){
 				shape, output.point, output.normal, impactTime, triangleIndex, childIndex };
 			continuousContext->distanceIterations = r3MaxInt( continuousContext->distanceIterations, output.distanceIterations );
@@ -943,6 +953,9 @@ static void r3SolveContinuous( r3StepContext* stepContext, int bodySimIndex,
 	context.base = base;
 	context.fastBodySim = fastBodySim;
 	context.fraction = 1.0f;
+	context.solidFraction = 1.0f;
+	context.allowSolidResponse =
+		r3AllowsClassicalResponse( world->relativityMode, world->relativityFallbackPolicy );
 	context.useRelativisticDrift =
 		stepContext->impactDrifts != NULL && stepContext->impactDrifts[bodySimIndex].shape != NULL;
 
@@ -1014,9 +1027,16 @@ static void r3SolveContinuous( r3StepContext* stepContext, int bodySimIndex,
 		}
 	}
 
+	if ( world->relativityMode == r3_relativitySpecial && context.solidMovingShape != NULL )
+	{
+		r3ReportShapeFallback( &taskContext->continuousFallback, world->worldId,
+							   context.solidMovingShape, context.staticImpact.shape,
+							   !context.allowSolidResponse );
+	}
+
 	const float speculativeScalar = R3_SPECULATIVE_DISTANCE;
 
-	if ( context.fraction < 1.0f )
+	if ( context.allowSolidResponse && context.fraction < 1.0f )
 	{
 		// Handle time of impact event. The sweep is relative to the base, so re-add the base
 		// to return the advanced pose to world space.
@@ -1771,7 +1791,7 @@ static void r3SolverTask( void* taskContext )
 			// Integrate positions
 			if ( context->impactDrifts != NULL )
 			{
-				r3IntegrateRelativisticImpactDrift( context );
+				r3IntegrateRelativisticImpactDrift( context, subStepIndex );
 			}
 			R3_ASSERT( stages[iterationStageIndex].type == r3_stageIntegratePositions );
 			syncBits = ( bodySyncIndex << 16 ) | iterationStageIndex;
@@ -1923,6 +1943,38 @@ static void r3BulletBodyTask( int startIndex, int endIndex, int workerIndex, voi
 	r3TracyCZoneEnd( bullet_body_task );
 }
 
+static void r3PrepareJointFallbacks( r3World* world )
+{
+	bool allow =
+		r3AllowsClassicalResponse( world->relativityMode, world->relativityFallbackPolicy );
+	for ( int color = 0; color < R3_GRAPH_COLOR_COUNT; ++color )
+	{
+		r3Array( r3JointSim )* joints = &world->constraintGraph.colors[color].jointSims;
+		for ( int i = 0; i < joints->count; ++i )
+		{
+			r3JointSim* joint = joints->data + i;
+			uint32_t reasons = r3MomentumJointFallbackReasons( world, joint );
+			joint->solverPath = reasons == 0
+									? r3_jointSolverMomentum
+									: ( allow ? r3_jointSolverClassical : r3_jointSolverSkipped );
+			joint->resetImpulses |= joint->solverPath == r3_jointSolverSkipped;
+			for ( ; reasons != 0; reasons &= reasons - 1 )
+			{
+				r3RelativityFallbackEntry* entry =
+					world->relativityFallbackReport.entries + r3CTZ32( reasons );
+				const r3Joint* base = world->joints.data + joint->jointId;
+				if ( entry->jointId.index1 == 0 || base->jointId + 1 < entry->jointId.index1 )
+				{
+					entry->jointId =
+						(r3JointId){ base->jointId + 1, world->worldId, base->generation };
+				}
+				entry->skippedCount += !allow;
+				entry->classicalCount += allow;
+			}
+		}
+	}
+}
+
 // Solve with graph coloring
 void r3Solve( r3World* world, r3StepContext* stepContext )
 {
@@ -1990,6 +2042,10 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 		stepContext->sims = awakeSet->bodySims.data;
 		stepContext->states = awakeSet->bodyStates.data;
 		r3PrepareRelativisticNormals( stepContext );
+		if ( world->relativityMode == r3_relativitySpecial )
+		{
+			r3PrepareJointFallbacks( world );
+		}
 
 		// count contacts, joints, and colors
 		int activeColorCount = 0;
@@ -2775,6 +2831,25 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 	r3StackFree( &world->stack, stepContext->bulletBodies );
 	stepContext->bulletBodies = NULL;
 	r3AtomicStoreInt( &stepContext->bulletBodyCount, 0 );
+
+	if ( world->relativityMode == r3_relativitySpecial )
+	{
+		r3RelativityFallbackEntry* entry =
+			world->relativityFallbackReport.entries + r3_fallbackContinuousPoseClamp;
+		for ( int i = 0; i < world->workerCount; ++i )
+		{
+			const r3RelativityFallbackEntry* local =
+				&world->taskContexts.data[i].continuousFallback;
+			entry->classicalCount += local->classicalCount;
+			entry->skippedCount += local->skippedCount;
+			if ( local->shapeIdA.index1 != 0 &&
+				 r3FallbackPairPrecedes( local->shapeIdA, local->shapeIdB, entry ) )
+			{
+				entry->shapeIdA = local->shapeIdA;
+				entry->shapeIdB = local->shapeIdB;
+			}
+		}
+	}
 
 	// Report sensor hits. This may include bullets sensor hits.
 	{

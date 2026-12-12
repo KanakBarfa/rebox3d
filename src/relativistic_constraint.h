@@ -60,6 +60,8 @@ typedef struct r3MomentumJoint
 	r3Quat frameA, frameB;
 } r3MomentumJoint;
 
+uint32_t r3MomentumJointFallbackReasons( const r3World* world, const r3JointSim* base );
+bool r3UsesClassicalJointResponse( const r3World* world, const r3JointSim* base );
 bool r3UsesMomentumJoint( const r3World* world, const r3JointSim* base );
 r3Vec3 r3MomentumAnchor( const r3World* world, const r3Body* body, const r3BodySim* sim,
 						 const r3BodyState* state, r3Vec3 localAnchor );

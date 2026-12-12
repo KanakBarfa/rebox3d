@@ -385,7 +385,7 @@ void r3PrepareSphericalJoint( r3JointSim* base, r3StepContext* context )
 
 	joint->springSoftness = r3MakeSoft( joint->hertz, joint->dampingRatio, context->h );
 
-	if ( context->enableWarmStarting == false )
+	if ( !context->enableWarmStarting || base->resetImpulses )
 	{
 		joint->linearImpulse = r3Vec3_zero;
 		joint->motorImpulse = r3Vec3_zero;
@@ -539,9 +539,13 @@ static void r3SolveRelativisticSpherical( r3JointSim* base, r3StepContext* conte
 
 void r3WarmStartSphericalJoint( r3JointSim* base, r3StepContext* context )
 {
-	if ( r3UsesMomentumJoint( context->world, base ) )
+	if ( base->solverPath == r3_jointSolverMomentum )
 	{
 		r3WarmStartRelativisticSpherical( base, context );
+		return;
+	}
+	if ( !r3UsesClassicalJointResponse( context->world, base ) )
+	{
 		return;
 	}
 
@@ -593,9 +597,13 @@ void r3WarmStartSphericalJoint( r3JointSim* base, r3StepContext* context )
 
 void r3SolveSphericalJoint( r3JointSim* base, r3StepContext* context, bool useBias )
 {
-	if ( r3UsesMomentumJoint( context->world, base ) )
+	if ( base->solverPath == r3_jointSolverMomentum )
 	{
 		r3SolveRelativisticSpherical( base, context, useBias );
+		return;
+	}
+	if ( !r3UsesClassicalJointResponse( context->world, base ) )
+	{
 		return;
 	}
 

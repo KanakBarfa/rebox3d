@@ -3,12 +3,16 @@
 
 #include "body.h"
 #include "contact.h"
+#include "ctz.h"
 #include "math_internal.h"
 #include "physics_world.h"
 #include "relativistic_constraint.h"
 #include "relativistic_geometry.h"
 #include "relativistic_solver.h"
+#include "shape.h"
 #include "solver.h"
+
+_Static_assert( r3_relativityFallbackReasonCount <= 32, "fallback reason mask is too small" );
 
 typedef struct r3RelativisticNormalConstraint
 {
@@ -25,17 +29,48 @@ typedef struct r3RelativisticNormalConstraint
 	bool skip;
 } r3RelativisticNormalConstraint;
 
-static bool r3MomentumBodySupported( const r3Body* body )
+static uint32_t r3MomentumContactFallbackReasons( const r3World* world, const r3Contact* contact )
 {
-	if ( body->type == r3_staticBody )
+	uint32_t reasons = 0;
+	if ( contact->rollingResistance != 0.0f )
 	{
-		return true;
+		reasons |= 1u << r3_fallbackContactRollingResistance;
+	}
+	if ( r3LengthSquared( contact->tangentVelocity ) != 0.0f )
+	{
+		reasons |= 1u << r3_fallbackContactTangentVelocity;
 	}
 
-	return body->setIndex == r3_awakeSet && body->jointCount == 0 &&
-		   ( body->type == r3_kinematicBody ||
-			 ( body->mass > 0.0f &&
-			   ( body->flags & ( r3_lockLinearX | r3_lockLinearY | r3_lockLinearZ ) ) == 0 ) );
+	bool dynamic = false;
+	for ( int i = 0; i < 2; ++i )
+	{
+		const r3Body* body = world->bodies.data + contact->edges[i].bodyId;
+		if ( body->type == r3_staticBody )
+		{
+			continue;
+		}
+		if ( body->setIndex != r3_awakeSet )
+		{
+			reasons |= 1u << r3_fallbackContactUnsupportedPair;
+		}
+		if ( body->jointCount > 0 )
+		{
+			reasons |= 1u << r3_fallbackContactJointedBody;
+		}
+		if ( body->type == r3_dynamicBody )
+		{
+			dynamic = true;
+			if ( body->mass <= 0.0f )
+			{
+				reasons |= 1u << r3_fallbackContactMasslessBody;
+			}
+			if ( ( body->flags & ( r3_lockLinearX | r3_lockLinearY | r3_lockLinearZ ) ) != 0 )
+			{
+				reasons |= 1u << r3_fallbackContactLinearLock;
+			}
+		}
+	}
+	return dynamic ? reasons : reasons | ( 1u << r3_fallbackContactUnsupportedPair );
 }
 
 void r3PrepareRelativisticNormals( r3StepContext* context )
@@ -50,16 +85,8 @@ void r3PrepareRelativisticNormals( r3StepContext* context )
 	for ( int i = 0; i < world->contacts.count; ++i )
 	{
 		r3Contact* contact = world->contacts.data + i;
-		if ( contact->setIndex != r3_awakeSet || contact->colorIndex == R3_NULL_INDEX ||
-			 contact->manifoldCount == 0 || contact->rollingResistance != 0.0f ||
-			 r3LengthSquared( contact->tangentVelocity ) != 0.0f )
-		{
-			continue;
-		}
-		r3Body* a = world->bodies.data + contact->edges[0].bodyId;
-		r3Body* b = world->bodies.data + contact->edges[1].bodyId;
-		if ( !r3MomentumBodySupported( a ) || !r3MomentumBodySupported( b ) ||
-			 ( a->type != r3_dynamicBody && b->type != r3_dynamicBody ) )
+		contact->flags &= ~r3_simClassicalResponse;
+		if ( contact->setIndex != r3_awakeSet || contact->colorIndex == R3_NULL_INDEX )
 		{
 			continue;
 		}
@@ -69,10 +96,49 @@ void r3PrepareRelativisticNormals( r3StepContext* context )
 		{
 			pointCount += contact->manifolds[j].pointCount;
 		}
-		if ( pointCount > 0 )
+		if ( pointCount == 0 )
+		{
+			continue;
+		}
+
+		uint32_t reasons = r3MomentumContactFallbackReasons( world, contact );
+		if ( reasons == 0 )
 		{
 			contact->flags |= r3_simRelativisticNormal;
 			rowCount += pointCount;
+			continue;
+		}
+
+		bool allow =
+			r3AllowsClassicalResponse( world->relativityMode, world->relativityFallbackPolicy );
+		if ( allow )
+		{
+			contact->flags |= r3_simClassicalResponse;
+		}
+		else
+		{
+			for ( int j = 0; j < contact->manifoldCount; ++j )
+			{
+				r3Manifold* manifold = contact->manifolds + j;
+				manifold->frictionImpulse = r3Vec3_zero;
+				manifold->rollingImpulse = r3Vec3_zero;
+				manifold->twistImpulse = 0.0f;
+				for ( int k = 0; k < manifold->pointCount; ++k )
+				{
+					r3ManifoldPoint* point = manifold->points + k;
+					point->normalImpulse = 0.0f;
+					point->totalNormalImpulse = 0.0f;
+					point->normalVelocity = 0.0f;
+				}
+			}
+		}
+		const r3Shape* a = world->shapes.data + contact->shapeIdA;
+		const r3Shape* b = world->shapes.data + contact->shapeIdB;
+		for ( ; reasons != 0; reasons &= reasons - 1 )
+		{
+			r3RelativityFallbackEntry* entry =
+				world->relativityFallbackReport.entries + r3CTZ32( reasons );
+			r3ReportShapeFallback( entry, world->worldId, a, b, !allow );
 		}
 	}
 

@@ -231,7 +231,7 @@ void r3PreparePogoJoint( r3JointSim* base, r3StepContext* context )
 	float k = mA + mB + r3Dot( rnA, r3MulMV( iA, rnA ) ) + r3Dot( rnB, r3MulMV( iB, rnB ) );
 	joint->linearMass = k > 0.0f ? 1.0f / k : 0.0f;
 
-	if ( context->enableWarmStarting == false )
+	if ( !context->enableWarmStarting || base->resetImpulses )
 	{
 		joint->velocity = 0.0f;
 		joint->impulse = 0.0f;
@@ -280,9 +280,13 @@ static void r3SolveRelativisticPogo( r3JointSim* base, r3StepContext* context, b
 
 void r3WarmStartPogoJoint( r3JointSim* base, r3StepContext* context )
 {
-	if ( r3UsesMomentumJoint( context->world, base ) )
+	if ( base->solverPath == r3_jointSolverMomentum )
 	{
 		r3SolveRelativisticPogo( base, context, false, true );
+		return;
+	}
+	if ( !r3UsesClassicalJointResponse( context->world, base ) )
+	{
 		return;
 	}
 
@@ -331,9 +335,13 @@ void r3WarmStartPogoJoint( r3JointSim* base, r3StepContext* context )
 
 void r3SolvePogoJoint( r3JointSim* base, r3StepContext* context, bool useBias )
 {
-	if ( r3UsesMomentumJoint( context->world, base ) )
+	if ( base->solverPath == r3_jointSolverMomentum )
 	{
 		r3SolveRelativisticPogo( base, context, useBias, false );
+		return;
+	}
+	if ( !r3UsesClassicalJointResponse( context->world, base ) )
+	{
 		return;
 	}
 

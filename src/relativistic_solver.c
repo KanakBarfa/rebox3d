@@ -619,7 +619,7 @@ static void r3SetImpactMomentum( r3StepContext* context, int index, r3Vec4d outg
 
 static void r3ReportRelativisticHit( r3StepContext* context, int index,
 									 const r3ConvexImpact* impact, double approachSpeed,
-									 uint64_t materialB )
+									 uint64_t materialB, double impactTime )
 {
 	r3World* world = context->world;
 	const r3Shape* a = impact->shapeA;
@@ -649,6 +649,8 @@ static void r3ReportRelativisticHit( r3StepContext* context, int index,
 		.approachSpeed = (float)approachSpeed,
 		.userMaterialIdA = materialA,
 		.userMaterialIdB = materialB,
+		.impactTime = impactTime,
+		.hasImpactTime = true,
 	};
 	r3Array_Push( world->contactHitEvents, event );
 }
@@ -1059,7 +1061,8 @@ typedef struct r3GroupedHit
 
 static bool r3TryElasticImpactGroup( r3StepContext* context, r3ImpactBroadPhase* broadPhase,
 									 int count, int firstA, int firstB, const r3ConvexImpact* first,
-									 double approachSpeed, double remaining, bool atSubstepStart )
+									 double approachSpeed, double remaining, bool atSubstepStart,
+									 double impactTime )
 {
 	if ( count < 3 || first->restitution != 1.0 )
 	{
@@ -1147,7 +1150,7 @@ static bool r3TryElasticImpactGroup( r3StepContext* context, r3ImpactBroadPhase*
 		{
 			const r3GroupedHit* hit = events + i;
 			r3ReportRelativisticHit( context, hit->bodyA, &hit->impact, hit->approachSpeed,
-									 hit->impact.shapeB->material.userMaterialId );
+									 hit->impact.shapeB->material.userMaterialId, impactTime );
 		}
 		for ( int i = 0; i < bodyCount; ++i )
 		{
@@ -1186,7 +1189,7 @@ static r3AABB r3ImpactDriftBounds( const r3BodySim* sim, const r3ImpactDrift* dr
 	return r3OffsetAABB( bounds, sim->center );
 }
 
-void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
+void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepIndex )
 {
 	r3World* world = context->world;
 	int awakeCount = world->solverSets.data[r3_awakeSet].bodySims.count;
@@ -1495,9 +1498,12 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
 			break;
 		}
 
-		bool grouped = hitB != R3_NULL_INDEX &&
-					   r3TryElasticImpactGroup( context, &broadPhase, count, hitA, hitB, &impact,
-												approachSpeed, remaining, atSubstepStart );
+		double impactTime = fmin( (double)context->dt, subStepIndex * substepTime +
+														   ( substepTime - remaining ) + earliest );
+		bool grouped =
+			hitB != R3_NULL_INDEX &&
+			r3TryElasticImpactGroup( context, &broadPhase, count, hitA, hitB, &impact,
+									 approachSpeed, remaining, atSubstepStart, impactTime );
 		remaining -= earliest;
 		atSubstepStart = atSubstepStart && earliest == 0.0;
 		if ( grouped )
@@ -1516,7 +1522,7 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
 			uint64_t materialB = reflectStatic && hitB == R3_NULL_INDEX
 									 ? staticMaterialId
 									 : impact.shapeB->material.userMaterialId;
-			r3ReportRelativisticHit( context, hitA, &impact, approachSpeed, materialB );
+			r3ReportRelativisticHit( context, hitA, &impact, approachSpeed, materialB, impactTime );
 			if ( hitB == R3_NULL_INDEX && context->energyBudgets != NULL )
 			{
 				r3Body* wall = world->bodies.data + impact.shapeB->bodyId;

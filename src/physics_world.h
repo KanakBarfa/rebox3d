@@ -69,6 +69,17 @@ typedef struct r3DebugLine
 	r3HexColor color;
 } r3DebugLine;
 
+// Solver setup and the legacy CCD response use the same authorization rule.
+static inline bool r3AllowsClassicalResponse( r3RelativityMode mode,
+											  r3RelativityFallbackPolicy policy )
+{
+	return mode == r3_relativityOff || policy == r3_relativityFallbackCompatibility;
+}
+
+bool r3FallbackPairPrecedes( r3ShapeId a, r3ShapeId b, const r3RelativityFallbackEntry* entry );
+void r3ReportShapeFallback( r3RelativityFallbackEntry* entry, uint16_t worldId, const r3Shape* a,
+							const r3Shape* b, bool skip );
+
 // Per thread task storage
 typedef struct r3TaskContext
 {
@@ -98,6 +109,9 @@ typedef struct r3TaskContext
 	// Per worker split island candidate
 	float splitSleepTime;
 	int splitIslandId;
+
+	// Continuous collision diagnostics are reduced after the worker tasks finish.
+	r3RelativityFallbackEntry continuousFallback;
 
 	// Profiling
 	int satCallCount;
@@ -234,6 +248,8 @@ typedef struct r3World
 
 	r3Vec3 gravity;
 	r3RelativityMode relativityMode;
+	r3RelativityFallbackPolicy relativityFallbackPolicy;
+	r3RelativityFallbackReport relativityFallbackReport;
 	r3GravityModel gravityModel;
 	double speedOfLight;
 	double maxGamma;

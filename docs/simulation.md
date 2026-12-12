@@ -309,8 +309,10 @@ heat-free mass and inertia, so callers can round-trip those properties.
 `r3Body_GetRestMass`, `r3Body_GetRestRotationalInertia`, and
 `r3Body_GetTotalEnergy` include stored heat. A direct
 `r3Body_SetInternalEnergy` edit changes the mass shell at fixed lab velocity.
-Disabling energy accounting routes inelastic pairs through the classical
-path. Existing heat still contributes to mass and inertia in SR mode.
+Disabling energy accounting disables the heat-producing swept response for
+inelastic pairs. Existing heat still contributes to mass and inertia in SR
+mode. The interaction can use a supported persistent contact response or
+reach the compatibility policy described below.
 
 Different labs take different equal-time slices. A transverse boost can
 therefore change the predicted contact time, even in a symmetric case where
@@ -371,8 +373,10 @@ frame. With energy accounting enabled, the body stores the wall-frame energy
 released by inelastic reflection as heat. Prescribed kinematic motion can
 also do work on the body. Unsupported static CCD contacts clip the current
 drift and hand the response to persistent contact processing. Swept hits
-report the world-space impact point, struck surface material, and a null
-contact ID.
+report the world-space impact point, struck surface material, a null contact
+ID, and an `impactTime` measured in seconds from the start of the latest
+`r3World_Step`. A simultaneous elastic group shares its solver event time.
+Persistent and speculative hits have `hasImpactTime == false`.
 
 Persistent contacts apply unilateral momentum impulses along lab-space
 normals. Each solver row uses the velocity of the contact point and applies
@@ -385,9 +389,9 @@ multipoint clipping on the affine geometry, and support-based contacts
 provide a single point when clipping is unavailable. Contraction invalidates
 rigid-pose recycling. Warm starting reuses contact features when their
 normals and anchors still agree. Persistent restitution uses lab normal
-point-speed targets at fixed rest mass. Contacts with conveyor velocities,
-rolling resistance, translational locks, or attached joints use the
-classical constraint path.
+point-speed targets at fixed rest mass. Conveyor velocities, rolling
+resistance, translational locks, massless dynamic endpoints, and jointed
+dynamic bodies can require the compatibility policy.
 
 #### Sliding friction in the contact frame
 
@@ -448,13 +452,67 @@ endpoints within their translational speed limits.
 Distance, prismatic, and pogo getters use the contracted anchors. The
 prismatic speed getter also accounts for rotation of its rail axis. Joint
 configurations with translational locks or massless dynamic endpoints
-use the classical solver.
+can require the compatibility policy.
 
 The solver takes contraction and orientation as fixed when evaluating an
 impulse. Acceleration can change the contracted anchor separation between
 solves. In the accelerating distance and weld tests, the lab separation
 error stays below `0.002` and `0.004` world units, respectively, for the
 tested masses, boosts, forces, and substep size.
+
+
+### Unsupported solver responses
+
+In special relativity mode, set `r3WorldDef.relativityFallbackPolicy` when
+creating the world. The compatibility policy runs the inherited response for
+unsupported persistent contacts, joints, and legacy continuous pose clamps.
+The strict policy skips those responses. Supported interactions and the
+rest of the step still advance. An unsupported contact can allow penetration
+and an unsupported joint can lose its constraint, so check the report after
+every strict step when unsupported configurations must be surfaced.
+
+`r3World_GetRelativityFallbackReport` returns counts for the latest step.
+Each active contact or joint contributes once to each applicable reason.
+A legacy continuous clamp is counted once per moving body. Its entry identifies
+the pair that would have clipped the pose. Each reason keeps one representative
+pair or joint, chosen by lowest IDs, independent of worker completion order.
+A zero-duration step clears the diagnostics. Classical worlds leave the report
+empty.
+
+The policy applies at velocity-constraint and legacy CCD response dispatch.
+Sensor queries, collision filtering, and the SR static sweep's geometric
+handoff to persistent contact are part of collision detection and scheduling.
+A handoff preserves the protected pose until persistent dispatch can evaluate
+the contact policy. Recording and replay of SR world settings are tracked in
+Stage 7.
+
+### Cross-frame validation
+
+Run the test executable with `RelativisticFramesTest`. Fixtures build
+equivalent incoming worldlines on each lab's initial time slice and transform
+swept impact events and four-momenta back to the reference frame. They match
+impacts by shape pair and sample each center on the same reference time slice.
+Proper-time comparisons account for different clock origins. The suite uses
+strict dispatch and checks for zero fallback in every step.
+
+The results below use `c = 100`, a boost of `0.6c`, and outer steps of
+`1/128`, `1/256`, and `1/512` seconds with two substeps each. The suite
+also prints changes within each frame as the step is refined.
+
+| Fixture | Behavior under refinement |
+| --- | --- |
+| Oblique impact with two transverse boost directions | Reference-frame impact-time differences settle near 0.61 ms and 0.41 ms. The outgoing per-body four-momenta also differ. |
+| Accelerating compound | The center-position difference falls from 0.0274 to 0.00683 world units. The reference trajectory follows the constant-force solution. |
+| Boosted free spin | The matched proper-time rotation agrees within 2 microradians. |
+| Simultaneous three-body impact | The maximum outgoing four-momentum difference stays near 19.9 momentum units in this fixture. |
+| Moving-body friction | The maximum per-body heat difference stays near 0.718 energy units. |
+| Accelerating distance joint | The maximum four-momentum difference approaches 1.57 momentum units over these steps, while the within-frame change approximately halves. |
+| Spatially separated impacts | The reference impacts are simultaneous. The opposite boosts reverse their order and separate them by 30 ms in either moving lab. |
+
+Here four-momentum differences are the Euclidean norm of component differences
+in the reference frame, with the time component expressed as `E/c`. The
+stable differences characterize the current quasi-rigid model and its response
+formulations over these refinements.
 
 
 ## Rigid Bodies

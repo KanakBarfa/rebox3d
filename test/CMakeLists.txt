@@ -27,6 +27,8 @@ set(RBOX3D_TEST_FILES
 	test_mover.c
     test_name_cache.c
     test_recording.c
+    test_relativistic_fallback.c
+    test_relativistic_frames.c
     test_relativistic_impact.c
     test_relativistic_ray.c
 	test_relativistic_query.c
