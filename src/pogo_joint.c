@@ -7,6 +7,7 @@
 #include "math_internal.h"
 #include "physics_world.h"
 #include "recording.h"
+#include "relativistic_constraint.h"
 #include "solver.h"
 #include "solver_set.h"
 
@@ -141,6 +142,13 @@ float r3PogoJoint_GetCurrentLength( r3JointId jointId )
 	r3World* world = r3GetWorld( jointId.world0 );
 	r3JointSim* base = r3GetJointSimCheckType( jointId, r3_pogoJoint );
 
+	if ( r3UsesMomentumJoint( world, base ) )
+	{
+		r3MomentumJoint joint = r3ReadMomentumJoint( world, base );
+		r3Vec3d axis = r3ToVec3d( r3RotateVector( joint.frameB, r3Vec3_axisY ) );
+		return (float)r3Dot3d( axis, joint.separation );
+	}
+
 	r3WorldTransform worldTransformA = r3GetBodyTransform( world, base->bodyIdA );
 	r3Transform transformA = r3ToRelativeTransform( worldTransformA, worldTransformA.p );
 	r3Transform transformB =
@@ -230,8 +238,54 @@ void r3PreparePogoJoint( r3JointSim* base, r3StepContext* context )
 	}
 }
 
+static void r3SolveRelativisticPogo( r3JointSim* base, r3StepContext* context, bool useBias,
+									 bool warmStart )
+{
+	r3PogoJoint* pogo = &base->pogoJoint;
+	if ( pogo->hertz == 0.0f )
+	{
+		pogo->impulse = 0.0f;
+		pogo->velocity = 0.0f;
+		return;
+	}
+
+	r3MomentumJoint joint = r3MakeMomentumJoint( base, context );
+	const r3World* world = context->world;
+	r3SetMomentumJointLinearAxis( &joint, world, r3ToVec3d( pogo->normal ) );
+	double lower = -(double)pogo->maxTensionForce * context->h;
+	double upper = (double)pogo->maxCompressionForce * context->h;
+	if ( warmStart )
+	{
+		double cached = fmin( upper, fmax( lower, pogo->impulse ) );
+		pogo->impulse = (float)r3WarmStartMomentumJointAxis( world, &joint.row, cached );
+		return;
+	}
+
+	float speed = 0.0f;
+	if ( useBias )
+	{
+		// Preserve the pogo's separate spring recovery speed. Applying the
+		// correction along the support normal avoids jumps on uneven ground.
+		r3Vec3d axis = r3ToVec3d( r3RotateVector( joint.frameB, r3Vec3_axisY ) );
+		float displacement = (float)( r3Dot3d( axis, joint.separation ) - pogo->restLength );
+		pogo->velocity = r3SpringDamper( pogo->hertz, pogo->dampingRatio, displacement,
+										 pogo->velocity, context->h );
+		speed = pogo->velocity;
+	}
+
+	const r3Softness rigid = { .massScale = 1.0f };
+	pogo->impulse = (float)r3SolveMomentumJointAxis( world, &joint.row, pogo->impulse, speed, rigid,
+													 lower, upper );
+}
+
 void r3WarmStartPogoJoint( r3JointSim* base, r3StepContext* context )
 {
+	if ( r3UsesMomentumJoint( context->world, base ) )
+	{
+		r3SolveRelativisticPogo( base, context, false, true );
+		return;
+	}
+
 	R3_ASSERT( base->type == r3_pogoJoint );
 
 	float mA = base->invMassA;
@@ -277,6 +331,12 @@ void r3WarmStartPogoJoint( r3JointSim* base, r3StepContext* context )
 
 void r3SolvePogoJoint( r3JointSim* base, r3StepContext* context, bool useBias )
 {
+	if ( r3UsesMomentumJoint( context->world, base ) )
+	{
+		r3SolveRelativisticPogo( base, context, useBias, false );
+		return;
+	}
+
 	R3_ASSERT( base->type == r3_pogoJoint );
 
 	float mA = base->invMassA;

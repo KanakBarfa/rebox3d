@@ -63,8 +63,11 @@ typedef struct r3MomentumJoint
 bool r3UsesMomentumJoint( const r3World* world, const r3JointSim* base );
 r3Vec3 r3MomentumAnchor( const r3World* world, const r3Body* body, const r3BodySim* sim,
 						 const r3BodyState* state, r3Vec3 localAnchor );
+r3MomentumJoint r3ReadMomentumJoint( r3World* world, const r3JointSim* base );
 r3MomentumJoint r3MakeMomentumJoint( const r3JointSim* base, r3StepContext* context );
 void r3SetMomentumJointLinearAxis( r3MomentumJoint* joint, const r3World* world,
+								   r3Vec3d direction );
+void r3SetMomentumJointMovingAxis( r3MomentumJoint* joint, const r3World* world,
 								   r3Vec3d direction );
 void r3SetMomentumJointAngularAxis( r3MomentumJoint* joint, r3Vec3d direction );
 double r3WarmStartMomentumJointAxis( const r3World* world, const r3MomentumAxis* row,
@@ -78,3 +81,12 @@ r3Vec3 r3WarmStartMomentumJointVector( r3MomentumJoint* joint, const r3World* wo
 r3Vec3 r3SolveMomentumJointVector( r3MomentumJoint* joint, const r3World* world, r3Vec3 previous,
 								   r3Vec3d target, r3Softness softness, bool angular,
 								   double limit );
+
+r3Quat r3MomentumAlignmentAxes( const r3MomentumJoint* joint, r3Vec3* axisX, r3Vec3* axisY );
+
+r3Vec3 r3SolveMomentumPlaneMotor( r3MomentumJoint* joint, const r3World* world, r3Vec3 previous,
+								  r3Vec3 target, r3Vec3 axisX, r3Vec3 axisZ, double limit );
+
+void r3SolveMomentumJointLimits( const r3StepContext* context, const r3MomentumAxis* row,
+								 double lowerGap, double upperGap, float biasRate,
+								 float* lowerImpulse, float* upperImpulse );

@@ -6,9 +6,10 @@
 #include "joint.h"
 #include "math_internal.h"
 #include "physics_world.h"
+#include "recording.h"
+#include "relativistic_constraint.h"
 #include "solver.h"
 #include "solver_set.h"
-#include "recording.h"
 
 // needed for dll export
 #include "rebox3d/rebox3d.h"
@@ -99,6 +100,13 @@ float r3PrismaticJoint_GetTranslation( r3JointId jointId )
 {
 	r3World* world = r3GetWorld( jointId.world0 );
 	r3JointSim* base = r3GetJointSimCheckType( jointId, r3_prismaticJoint );
+
+	if ( r3UsesMomentumJoint( world, base ) )
+	{
+		r3MomentumJoint joint = r3ReadMomentumJoint( world, base );
+		r3Vec3d axis = r3ToVec3d( r3RotateVector( joint.frameA, r3Vec3_axisX ) );
+		return (float)r3Dot3d( joint.separation, axis );
+	}
 	r3WorldTransform transformA = r3GetBodyTransform( world, base->bodyIdA );
 	r3WorldTransform transformB = r3GetBodyTransform( world, base->bodyIdB );
 
@@ -235,6 +243,15 @@ float r3PrismaticJoint_GetSpeed( r3JointId jointId )
 	r3World* world = r3GetWorld( jointId.world0 );
 	r3JointSim* base = r3GetJointSimCheckType( jointId, r3_prismaticJoint );
 
+	if ( r3UsesMomentumJoint( world, base ) )
+	{
+		r3MomentumJoint joint = r3ReadMomentumJoint( world, base );
+		r3Vec3d axis = r3ToVec3d( r3RotateVector( joint.frameA, r3Vec3_axisX ) );
+		r3SetMomentumJointMovingAxis( &joint, world, axis );
+		double derivative;
+		return (float)r3MomentumAxisSpeed( &joint.row, 0.0, world->speedOfLight, &derivative );
+	}
+
 	r3Body* bodyA = r3Array_Get( world->bodies, base->bodyIdA );
 	r3Body* bodyB = r3Array_Get( world->bodies, base->bodyIdB );
 	r3BodySim* bodySimA = r3GetBodySim( world, bodyA );
@@ -266,6 +283,16 @@ float r3PrismaticJoint_GetSpeed( r3JointId jointId )
 
 r3Vec3 r3GetPrismaticJointForce( r3World* world, r3JointSim* base )
 {
+
+	if ( r3UsesMomentumJoint( world, base ) )
+	{
+		r3MomentumJoint joint = r3ReadMomentumJoint( world, base );
+		const r3PrismaticJoint* slider = &base->prismaticJoint;
+		float axial = slider->motorImpulse + slider->lowerImpulse - slider->upperImpulse +
+					  slider->springImpulse;
+		r3Vec3 impulse = { axial, slider->perpImpulse.x, slider->perpImpulse.y };
+		return r3MulSV( world->inv_h, r3RotateVector( joint.frameA, impulse ) );
+	}
 	r3WorldTransform transformA = r3GetBodyTransform( world, base->bodyIdA );
 	r3PrismaticJoint* joint = &base->prismaticJoint;
 
@@ -289,6 +316,11 @@ r3Vec3 r3GetPrismaticJointForce( r3World* world, r3JointSim* base )
 
 r3Vec3 r3GetPrismaticJointTorque( r3World* world, r3JointSim* base )
 {
+
+	if ( r3UsesMomentumJoint( world, base ) )
+	{
+		return r3MulSV( world->inv_h, base->prismaticJoint.angularImpulse );
+	}
 	r3WorldTransform transformA = r3GetBodyTransform( world, base->bodyIdA );
 	r3PrismaticJoint* joint = &base->prismaticJoint;
 
@@ -357,8 +389,100 @@ void r3PreparePrismaticJoint( r3JointSim* base, r3StepContext* context )
 	}
 }
 
+static void r3WarmStartRelativisticPrismatic( r3JointSim* base, r3StepContext* context )
+{
+	r3PrismaticJoint* slider = &base->prismaticJoint;
+	r3MomentumJoint joint = r3MakeMomentumJoint( base, context );
+	const r3World* world = context->world;
+	slider->angularImpulse =
+		r3WarmStartMomentumJointVector( &joint, world, slider->angularImpulse, true, FLT_MAX );
+
+	double motorLimit = slider->enableMotor ? (double)slider->maxMotorForce * context->h : 0.0;
+	slider->motorImpulse = (float)fmin( motorLimit, fmax( -motorLimit, slider->motorImpulse ) );
+	if ( !slider->enableSpring )
+	{
+		slider->springImpulse = 0.0f;
+	}
+	if ( !slider->enableLimit )
+	{
+		slider->lowerImpulse = 0.0f;
+		slider->upperImpulse = 0.0f;
+	}
+
+	float axial =
+		slider->springImpulse + slider->motorImpulse + slider->lowerImpulse - slider->upperImpulse;
+	r3Vec3 cached = r3RotateVector(
+		joint.frameA, (r3Vec3){ axial, slider->perpImpulse.x, slider->perpImpulse.y } );
+	double length = r3Length3d( r3ToVec3d( cached ) );
+	if ( length > 0.0 )
+	{
+		r3SetMomentumJointMovingAxis( &joint, world,
+									  r3Scale3d( 1.0 / length, r3ToVec3d( cached ) ) );
+		float ratio = (float)( r3WarmStartMomentumJointAxis( world, &joint.row, length ) / length );
+		slider->perpImpulse = r3MulSV2( ratio, slider->perpImpulse );
+		slider->springImpulse *= ratio;
+		slider->motorImpulse *= ratio;
+		slider->lowerImpulse *= ratio;
+		slider->upperImpulse *= ratio;
+	}
+}
+
+static void r3SolveRelativisticPrismatic( r3JointSim* base, r3StepContext* context, bool useBias )
+{
+	r3PrismaticJoint* slider = &base->prismaticJoint;
+	r3MomentumJoint joint = r3MakeMomentumJoint( base, context );
+	const r3World* world = context->world;
+	const r3Softness rigid = { .massScale = 1.0f };
+	r3Softness position = useBias ? base->constraintSoftness : rigid;
+	r3Vec3d angularTarget =
+		r3Scale3d( -position.biasRate, r3ToVec3d( r3MomentumJointRotationError( &joint ) ) );
+	slider->angularImpulse = r3SolveMomentumJointVector( &joint, world, slider->angularImpulse,
+														 angularTarget, position, true, FLT_MAX );
+
+	r3Vec3d axisY = r3ToVec3d( r3RotateVector( joint.frameA, r3Vec3_axisY ) );
+	r3SetMomentumJointMovingAxis( &joint, world, axisY );
+	slider->perpImpulse.x = (float)r3SolveMomentumJointAxis(
+		world, &joint.row, slider->perpImpulse.x,
+		-position.biasRate * r3Dot3d( joint.separation, axisY ), position, -FLT_MAX, FLT_MAX );
+	r3Vec3d axisZ = r3ToVec3d( r3RotateVector( joint.frameA, r3Vec3_axisZ ) );
+	r3SetMomentumJointMovingAxis( &joint, world, axisZ );
+	slider->perpImpulse.y = (float)r3SolveMomentumJointAxis(
+		world, &joint.row, slider->perpImpulse.y,
+		-position.biasRate * r3Dot3d( joint.separation, axisZ ), position, -FLT_MAX, FLT_MAX );
+
+	r3Vec3d axisX = r3ToVec3d( r3RotateVector( joint.frameA, r3Vec3_axisX ) );
+	r3SetMomentumJointMovingAxis( &joint, world, axisX );
+	double translation = r3Dot3d( joint.separation, axisX );
+	if ( slider->enableSpring )
+	{
+		double target =
+			-slider->springSoftness.biasRate * ( translation - slider->targetTranslation );
+		slider->springImpulse =
+			(float)r3SolveMomentumJointAxis( world, &joint.row, slider->springImpulse, target,
+											 slider->springSoftness, -FLT_MAX, FLT_MAX );
+	}
+	if ( slider->enableMotor )
+	{
+		double limit = (double)slider->maxMotorForce * context->h;
+		slider->motorImpulse = (float)r3SolveMomentumJointAxis(
+			world, &joint.row, slider->motorImpulse, slider->motorSpeed, rigid, -limit, limit );
+	}
+	if ( slider->enableLimit )
+	{
+		r3SolveMomentumJointLimits( context, &joint.row, translation - slider->lowerTranslation,
+									slider->upperTranslation - translation, position.biasRate,
+									&slider->lowerImpulse, &slider->upperImpulse );
+	}
+}
+
 void r3WarmStartPrismaticJoint( r3JointSim* base, r3StepContext* context )
 {
+	if ( r3UsesMomentumJoint( context->world, base ) )
+	{
+		r3WarmStartRelativisticPrismatic( base, context );
+		return;
+	}
+
 	R3_ASSERT( base->type == r3_prismaticJoint );
 
 	float mA = base->invMassA;
@@ -421,6 +545,12 @@ void r3WarmStartPrismaticJoint( r3JointSim* base, r3StepContext* context )
 
 void r3SolvePrismaticJoint( r3JointSim* base, r3StepContext* context, bool useBias )
 {
+	if ( r3UsesMomentumJoint( context->world, base ) )
+	{
+		r3SolveRelativisticPrismatic( base, context, useBias );
+		return;
+	}
+
 	float mA = base->invMassA;
 	float mB = base->invMassB;
 	r3Matrix3 iA = base->invIA;

@@ -334,20 +334,8 @@ void r3PrepareRevoluteJoint( r3JointSim* base, r3StepContext* context )
 
 static r3Quat r3RelativisticHingeAxes( r3RevoluteJoint* hinge, const r3MomentumJoint* joint )
 {
-	r3Quat relative = r3InvMulQuat( joint->frameA, joint->frameB );
-	if ( relative.s < 0.0f )
-	{
-		relative = r3NegateQuat( relative );
-	}
-
 	hinge->rotationAxisZ = r3RotateVector( joint->frameA, r3Vec3_axisZ );
-	hinge->perpAxisX = r3MulSV(
-		0.5f, r3RotateVector( joint->frameA, r3Add( r3MulSV( relative.s, r3Vec3_axisX ),
-													r3Cross( relative.v, r3Vec3_axisX ) ) ) );
-	hinge->perpAxisY = r3MulSV(
-		0.5f, r3RotateVector( joint->frameA, r3Add( r3MulSV( relative.s, r3Vec3_axisY ),
-													r3Cross( relative.v, r3Vec3_axisY ) ) ) );
-	return relative;
+	return r3MomentumAlignmentAxes( joint, &hinge->perpAxisX, &hinge->perpAxisY );
 }
 
 static void r3WarmStartRelativisticRevolute( r3JointSim* base, r3StepContext* context )

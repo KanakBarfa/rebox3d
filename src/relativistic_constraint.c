@@ -71,7 +71,7 @@ r3AngularImpulseAxis r3MakeAngularImpulseAxis( const r3World* world, const r3Mom
 											   r3Vec3 anchor, r3Vec3d direction )
 {
 	r3Vec3d arm = r3ToVec3d( anchor );
-	if ( side->restMomentum > 0.0 )
+	if ( side->sim != NULL )
 	{
 		r3Contraction contraction = r3GetBodyContraction( world, side->body, side->sim );
 		arm = r3RemoveContraction( contraction, arm );
@@ -271,24 +271,20 @@ r3Vec3 r3MomentumAnchor( const r3World* world, const r3Body* body, const r3BodyS
 	return r3Vec3From3d( r3ApplyContraction( contraction, r3ToVec3d( arm ) ) );
 }
 
-r3MomentumJoint r3MakeMomentumJoint( const r3JointSim* base, r3StepContext* context )
+static r3MomentumJoint r3BuildMomentumJoint( r3World* world, const r3JointSim* base,
+											 r3MomentumBody a, r3MomentumBody b, bool stepping )
 {
-	r3World* world = context->world;
-	r3MomentumJoint joint = { 0 };
-	joint.row.a = r3MakeMomentumBody( context, base->bodyIdA );
-	joint.row.b = r3MakeMomentumBody( context, base->bodyIdB );
-	r3MomentumBody* a = &joint.row.a;
-	r3MomentumBody* b = &joint.row.b;
-	r3SyncMomentumBody( world, a );
-	r3SyncMomentumBody( world, b );
-	const r3BodySim* simA = r3GetBodySim( world, a->body );
-	const r3BodySim* simB = r3GetBodySim( world, b->body );
-	joint.armA = r3MomentumAnchor( world, a->body, simA, a->state, base->localFrameA.p );
-	joint.armB = r3MomentumAnchor( world, b->body, simB, b->state, base->localFrameB.p );
-	joint.frameA = r3MulQuat( r3MomentumPose( simA, a->state ), base->localFrameA.q );
-	joint.frameB = r3MulQuat( r3MomentumPose( simB, b->state ), base->localFrameB.q );
-	r3Vec3 deltaA = a->state != NULL ? a->state->deltaPosition : r3Vec3_zero;
-	r3Vec3 deltaB = b->state != NULL ? b->state->deltaPosition : r3Vec3_zero;
+	r3MomentumJoint joint = { .row = { .a = a, .b = b } };
+	const r3BodySim* simA = r3GetBodySim( world, a.body );
+	const r3BodySim* simB = r3GetBodySim( world, b.body );
+	const r3BodyState* stateA = stepping ? a.state : NULL;
+	const r3BodyState* stateB = stepping ? b.state : NULL;
+	joint.armA = r3MomentumAnchor( world, a.body, simA, stateA, base->localFrameA.p );
+	joint.armB = r3MomentumAnchor( world, b.body, simB, stateB, base->localFrameB.p );
+	joint.frameA = r3MulQuat( r3MomentumPose( simA, stateA ), base->localFrameA.q );
+	joint.frameB = r3MulQuat( r3MomentumPose( simB, stateB ), base->localFrameB.q );
+	r3Vec3 deltaA = stateA != NULL ? stateA->deltaPosition : r3Vec3_zero;
+	r3Vec3 deltaB = stateB != NULL ? stateB->deltaPosition : r3Vec3_zero;
 	r3Vec3d centerDelta = { (double)simB->center.x - simA->center.x,
 							(double)simB->center.y - simA->center.y,
 							(double)simB->center.z - simA->center.z };
@@ -297,11 +293,60 @@ r3MomentumJoint r3MakeMomentumJoint( const r3JointSim* base, r3StepContext* cont
 	return joint;
 }
 
+r3MomentumJoint r3MakeMomentumJoint( const r3JointSim* base, r3StepContext* context )
+{
+	r3World* world = context->world;
+	r3MomentumBody a = r3MakeMomentumBody( context, base->bodyIdA );
+	r3MomentumBody b = r3MakeMomentumBody( context, base->bodyIdB );
+	r3SyncMomentumBody( world, &a );
+	r3SyncMomentumBody( world, &b );
+	return r3BuildMomentumJoint( world, base, a, b, true );
+}
+
+static r3MomentumBody r3ReadMomentumBody( r3World* world, int id )
+{
+	r3Body* body = world->bodies.data + id;
+	r3MomentumBody side = { .body = body };
+	if ( body->type != r3_staticBody )
+	{
+		side.sim = r3GetBodySim( world, body );
+		side.state = r3GetBodyState( world, body );
+		if ( body->type == r3_dynamicBody )
+		{
+			double c = world->speedOfLight;
+			side.restMomentum = r3BodyMomentumMass( body, side.sim, c ) * c;
+		}
+	}
+	return side;
+}
+
+r3MomentumJoint r3ReadMomentumJoint( r3World* world, const r3JointSim* base )
+{
+	r3MomentumBody a = r3ReadMomentumBody( world, base->bodyIdA );
+	r3MomentumBody b = r3ReadMomentumBody( world, base->bodyIdB );
+	return r3BuildMomentumJoint( world, base, a, b, false );
+}
+
 void r3SetMomentumJointLinearAxis( r3MomentumJoint* joint, const r3World* world, r3Vec3d direction )
 {
+	double length = r3Length3d( direction );
+	if ( length > 0.0 )
+	{
+		direction = r3Scale3d( 1.0 / length, direction );
+	}
 	joint->row.normal = direction;
 	joint->row.angularA = r3MakeAngularImpulseAxis( world, &joint->row.a, joint->armA, direction );
 	joint->row.angularB = r3MakeAngularImpulseAxis( world, &joint->row.b, joint->armB, direction );
+}
+
+// The projection axis itself rotates with an endpoint. Differentiate
+// dot(separation, direction) to include that frame's angular contribution.
+void r3SetMomentumJointMovingAxis( r3MomentumJoint* joint, const r3World* world, r3Vec3d direction )
+{
+	r3SetMomentumJointLinearAxis( joint, world, direction );
+	r3Vec3d frameTorque = r3Cross3d( joint->separation, joint->row.normal );
+	joint->row.angularA =
+		r3MakeTorqueAxis( &joint->row.a, r3Add3d( joint->row.angularA.torque, frameTorque ) );
 }
 
 void r3SetMomentumJointAngularAxis( r3MomentumJoint* joint, r3Vec3d direction )
@@ -409,22 +454,24 @@ static void r3RestoreMomentumAndSpin( const r3MomentumBody* side, r3MomentumAndS
 	}
 }
 
-r3Vec3 r3SolveMomentumJointVector( r3MomentumJoint* joint, const r3World* world, r3Vec3 previous,
-								   r3Vec3d target, r3Softness softness, bool angular, double limit )
+static r3Vec3 r3SolveMomentumJointBasis( r3MomentumJoint* joint, const r3World* world,
+										 r3Vec3 previous, r3Vec3d target, r3Softness softness,
+										 bool angular, double limit, const r3Vec3d* axes,
+										 int axisCount )
 {
-	const r3Vec3d axes[3] = { { 1.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 }, { 0.0, 0.0, 1.0 } };
 	r3MomentumAndSpin savedA = r3SaveMomentumAndSpin( &joint->row.a );
 	r3MomentumAndSpin savedB = r3SaveMomentumAndSpin( &joint->row.b );
-	double values[3] = { previous.x, previous.y, previous.z };
-	for ( int i = 0; i < 3; ++i )
+	r3Vec3d incoming = r3ToVec3d( previous );
+	r3Vec3d result = { 0 };
+	for ( int i = 0; i < axisCount; ++i )
 	{
 		r3SetMomentumJointAxis( joint, world, axes[i], angular );
-		values[i] =
-			r3SolveMomentumJointAxis( world, &joint->row, values[i], r3Dot3d( target, axes[i] ),
-									  softness, -FLT_MAX, FLT_MAX );
+		double value =
+			r3SolveMomentumJointAxis( world, &joint->row, r3Dot3d( incoming, axes[i] ),
+									  r3Dot3d( target, axes[i] ), softness, -FLT_MAX, FLT_MAX );
+		result = r3Add3d( result, r3Scale3d( value, axes[i] ) );
 	}
 
-	r3Vec3d result = { values[0], values[1], values[2] };
 	double length = r3Length3d( result );
 	if ( length <= limit )
 	{
@@ -439,4 +486,51 @@ r3Vec3 r3SolveMomentumJointVector( r3MomentumJoint* joint, const r3World* world,
 	r3Vec3 delta = r3Sub( projected, previous );
 	r3Vec3 applied = r3WarmStartMomentumJointVector( joint, world, delta, angular, FLT_MAX );
 	return r3Add( previous, applied );
+}
+
+r3Vec3 r3SolveMomentumJointVector( r3MomentumJoint* joint, const r3World* world, r3Vec3 previous,
+								   r3Vec3d target, r3Softness softness, bool angular, double limit )
+{
+	const r3Vec3d axes[] = { { 1.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 }, { 0.0, 0.0, 1.0 } };
+	return r3SolveMomentumJointBasis( joint, world, previous, target, softness, angular, limit,
+									  axes, 3 );
+}
+
+r3Vec3 r3SolveMomentumPlaneMotor( r3MomentumJoint* joint, const r3World* world, r3Vec3 previous,
+								  r3Vec3 target, r3Vec3 axisX, r3Vec3 axisZ, double limit )
+{
+	const r3Vec3d axes[] = { r3ToVec3d( axisX ), r3ToVec3d( axisZ ) };
+	const r3Softness rigid = { .massScale = 1.0f };
+	return r3SolveMomentumJointBasis( joint, world, previous, r3ToVec3d( target ), rigid, false,
+									  limit, axes, 2 );
+}
+
+r3Quat r3MomentumAlignmentAxes( const r3MomentumJoint* joint, r3Vec3* axisX, r3Vec3* axisY )
+{
+	r3Quat relative = r3InvMulQuat( joint->frameA, joint->frameB );
+	if ( relative.s < 0.0f )
+	{
+		relative = r3NegateQuat( relative );
+	}
+
+	*axisX = r3MulSV(
+		0.5f, r3RotateVector( joint->frameA, r3Add( r3MulSV( relative.s, r3Vec3_axisX ),
+													r3Cross( relative.v, r3Vec3_axisX ) ) ) );
+	*axisY = r3MulSV(
+		0.5f, r3RotateVector( joint->frameA, r3Add( r3MulSV( relative.s, r3Vec3_axisY ),
+													r3Cross( relative.v, r3Vec3_axisY ) ) ) );
+	return relative;
+}
+
+void r3SolveMomentumJointLimits( const r3StepContext* context, const r3MomentumAxis* row,
+								 double lowerGap, double upperGap, float biasRate,
+								 float* lowerImpulse, float* upperImpulse )
+{
+	const r3Softness rigid = { .massScale = 1.0f };
+	double lowerSpeed = -lowerGap * ( lowerGap > 0.0 ? context->inv_h : biasRate );
+	double upperSpeed = upperGap * ( upperGap > 0.0 ? context->inv_h : biasRate );
+	*lowerImpulse = (float)r3SolveMomentumJointAxis( context->world, row, *lowerImpulse, lowerSpeed,
+													 rigid, 0.0, FLT_MAX );
+	*upperImpulse = (float)-r3SolveMomentumJointAxis( context->world, row, -*upperImpulse,
+													  upperSpeed, rigid, -FLT_MAX, 0.0 );
 }

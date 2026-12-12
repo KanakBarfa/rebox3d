@@ -38,13 +38,6 @@ static bool r3MomentumBodySupported( const r3Body* body )
 			   ( body->flags & ( r3_lockLinearX | r3_lockLinearY | r3_lockLinearZ ) ) == 0 ) );
 }
 
-static bool r3UsesStaticFriction( const r3Contact* contact, const r3Body* a, const r3Body* b )
-{
-	return contact->friction > 0.0f &&
-		   ( ( a->type == r3_staticBody && b->type == r3_dynamicBody ) ||
-			 ( a->type == r3_dynamicBody && b->type == r3_staticBody ) );
-}
-
 void r3PrepareRelativisticNormals( r3StepContext* context )
 {
 	r3World* world = context->world;
@@ -63,10 +56,10 @@ void r3PrepareRelativisticNormals( r3StepContext* context )
 		{
 			continue;
 		}
-		const r3Body* a = world->bodies.data + contact->edges[0].bodyId;
-		const r3Body* b = world->bodies.data + contact->edges[1].bodyId;
+		r3Body* a = world->bodies.data + contact->edges[0].bodyId;
+		r3Body* b = world->bodies.data + contact->edges[1].bodyId;
 		if ( !r3MomentumBodySupported( a ) || !r3MomentumBodySupported( b ) ||
-			 ( contact->friction != 0.0f && !r3UsesStaticFriction( contact, a, b ) ) )
+			 ( a->type != r3_dynamicBody && b->type != r3_dynamicBody ) )
 		{
 			continue;
 		}
@@ -191,124 +184,357 @@ static double r3SolveNormalImpulse( const r3RelativisticNormalConstraint* row, d
 	return impulse;
 }
 
-static void r3StoreFrictionHeat( r3StepContext* context, r3MomentumBody* side,
-								 double lostMomentumSquared, double spinEnergy )
+typedef struct r3FrictionBody
 {
-	r3World* world = context->world;
-	if ( context->energyBudgets == NULL || lostMomentumSquared <= 0.0 )
+	r3MomentumBody* body;
+	r3Vec4d before;
+	r3Vec3d velocity;
+	r3Quat pose;
+	double spinEnergy;
+	double effectiveW;
+} r3FrictionBody;
+
+static r3FrictionBody r3MakeFrictionBody( r3World* world, r3MomentumBody* body, r3Vec3 anchor )
+{
+	r3FrictionBody result = { .body = body };
+	if ( body->sim == NULL )
 	{
-		return;
+		return result;
 	}
 
 	double c = world->speedOfLight;
+	r3SyncMomentumBody( world, body );
+	result.before = body->sim->momentum;
+	result.effectiveW = result.before.w;
+	result.velocity = r3VelocityFromMomentum( result.before, c );
+	const r3BodySim* sim = body->sim;
+	const r3BodyState* state = body->state;
+	r3Contraction contraction = r3GetBodyContraction( world, body->body, sim );
+	r3Vec3d arm = r3RemoveContraction( contraction, r3ToVec3d( anchor ) );
+	double clockRate = body->restMomentum > 0.0 ? body->restMomentum / result.before.w : 1.0;
+	r3Vec3d spinSpeed =
+		r3LabSpinVelocity( contraction, clockRate, r3ToVec3d( state->angularVelocity ), arm );
+	result.velocity = r3Add3d( result.velocity, spinSpeed );
+	if ( body->restMomentum == 0.0 )
+	{
+		return result;
+	}
+
+	result.pose = r3MulQuat( state->deltaRotation, sim->transform.q );
+	r3Vec3 localSpin = r3InvRotateVector( result.pose, state->angularVelocity );
+	double massScale = ( body->restMomentum / c ) / body->body->mass;
+	result.spinEnergy = 0.5 * massScale * r3Dot( localSpin, r3MulMV( sim->inertia, localSpin ) );
+	result.effectiveW = hypot( r3Length3d( r3SpatialMomentum( result.before ) ),
+							   body->restMomentum + result.spinEnergy / c );
+	return result;
+}
+
+typedef struct r3FrictionTrial
+{
+	r3Vec4d momentum;
+	r3Vec3d delta;
+	double effectiveW;
+	double spinEnergy;
+	double spinMomentumSquaredChange;
+	double labEnergyOverCChange;
+} r3FrictionTrial;
+
+static r3FrictionTrial r3TrialFrictionImpulse( const r3FrictionBody* side,
+											   const r3AngularImpulseAxis* angular,
+											   r3Vec3d direction, double impulse, double c )
+{
+	r3FrictionTrial trial = { 0 };
+	const r3MomentumBody* body = side->body;
+	if ( body->restMomentum == 0.0 )
+	{
+		return trial;
+	}
+
+	r3Vec3d p = r3SpatialMomentum( side->before );
+	trial.momentum = r3ConstraintMomentum( body, r3Scale3d( impulse, direction ) );
+	r3Vec3d q = r3SpatialMomentum( trial.momentum );
+	trial.delta = r3Sub3d( q, p );
+	r3Vec3 spin = body->state->angularVelocity;
+	r3Vec3 nextSpin = r3Add( spin, r3Vec3From3d( r3Scale3d( impulse, angular->spinDelta ) ) );
+	r3Vec3 localSpin = r3InvRotateVector( side->pose, spin );
+	r3Vec3 localChange = r3InvRotateVector( side->pose, r3Sub( nextSpin, spin ) );
+	r3Matrix3 inertia = body->sim->inertia;
+	double massScale = ( body->restMomentum / c ) / body->body->mass;
+	double spinChange =
+		massScale *
+		r3Dot( localChange, r3MulMV( inertia, r3MulAdd( localSpin, 0.5f, localChange ) ) );
+	trial.spinEnergy = fmax( 0.0, side->spinEnergy + spinChange );
+	trial.effectiveW = hypot( r3Length3d( q ), body->restMomentum + trial.spinEnergy / c );
+	trial.spinMomentumSquaredChange =
+		( spinChange / c ) *
+		( 2.0 * body->restMomentum + ( side->spinEnergy + trial.spinEnergy ) / c );
+	double labMomentumSquaredChange =
+		r3Dot3d( trial.delta, r3Add3d( q, p ) ) + trial.spinMomentumSquaredChange;
+	trial.labEnergyOverCChange = labMomentumSquaredChange / ( side->effectiveW + trial.effectiveW );
+	return trial;
+}
+
+typedef struct r3FrictionHeat
+{
+	r3Vec4d momentum;
+	double energy;
+	double restMomentum;
+} r3FrictionHeat;
+
+// Prepare both thermal updates before committing either side of the impulse.
+static bool r3PrepareFrictionHeat( const r3MomentumBody* side, const r3FrictionTrial* trial,
+								   double lostMomentumSquared, double c, r3FrictionHeat* result )
+{
+	if ( lostMomentumSquared == 0.0 )
+	{
+		return true;
+	}
+
 	double restEnergy = side->restMomentum * c;
-	double effectiveMomentum = side->restMomentum + spinEnergy / c;
+	double effectiveMomentum = side->restMomentum + trial->spinEnergy / c;
 	double energyGrowth =
 		c * ( lostMomentumSquared /
 			  ( hypot( effectiveMomentum, sqrt( lostMomentumSquared ) ) + effectiveMomentum ) );
 
-	// Added heat scales inertia uniformly. Holding angular momentum fixed
-	// reduces spin energy by the same factor, so solve for the heat that
-	// restores the original energy after accounting for that reduction.
+	// Heat scales inertia uniformly. Holding angular momentum fixed reduces
+	// spin energy by the same factor, so the required heat solves a quadratic.
 	double d = energyGrowth / restEnergy;
-	double b = 1.0 - spinEnergy / restEnergy - d;
+	double b = 1.0 - trial->spinEnergy / restEnergy - d;
 	double discriminant = hypot( b, 2.0 * sqrt( d ) );
 	double massFraction = b >= 0.0 ? 2.0 * d / ( discriminant + b ) : 0.5 * ( discriminant - b );
-	double heat = massFraction * restEnergy;
 	double oldHeat = side->sim->internalEnergy;
-	double newHeat = oldHeat + heat;
+	double newHeat = oldHeat + massFraction * restEnergy;
 	double mass = side->body->mass + ( newHeat / c ) / c;
 	double scale = mass / side->body->mass;
 	if ( newHeat <= oldHeat || !isfinite( newHeat ) || mass > FLT_MAX || scale > FLT_MAX ||
 		 !r3IsValidMatrix3( r3MulSM( (float)scale, side->sim->inertia ) ) )
 	{
-		return;
+		return false;
 	}
 
-	r3Vec4d momentum = r3MomentumFromSpatial( r3SpatialMomentum( side->sim->momentum ), mass, c );
-	if ( !isfinite( r3TotalEnergy( momentum, c ) ) )
-	{
-		return;
-	}
-
-	side->sim->internalEnergy = newHeat;
-	side->sim->momentum = momentum;
-	side->state->linearVelocity = r3SolverVelocityFromMomentum( momentum, c );
-	side->state->angularVelocity =
-		r3MulSV( (float)( side->restMomentum / ( mass * c ) ), side->state->angularVelocity );
-	side->restMomentum = mass * c;
-	r3RefreshBodyEffectiveMass( world, side->body, side->sim );
-	context->energyBudgets[side->body->localIndex].heatAdded += newHeat - oldHeat;
+	r3Vec4d momentum = r3MomentumFromSpatial( r3SpatialMomentum( trial->momentum ), mass, c );
+	*result = (r3FrictionHeat){ momentum, newHeat, mass * c };
+	return isfinite( r3TotalEnergy( momentum, c ) );
 }
 
-static void r3SolveStaticFriction( r3StepContext* context, r3RelativisticNormalConstraint* row )
+static void r3CommitFrictionHeat( r3StepContext* context, r3MomentumBody* side,
+								  const r3FrictionHeat* heat )
 {
-	double limit = row->contact->friction * row->impulse;
-	if ( row->skip || limit <= 0.0 )
+	if ( heat->restMomentum == 0.0 )
 	{
 		return;
 	}
 
-	bool dynamicA = row->velocity.a.restMomentum > 0.0;
-	r3MomentumBody* side = dynamicA ? &row->velocity.a : &row->velocity.b;
-	r3Vec3 anchor = dynamicA ? row->point->anchorA : row->point->anchorB;
+	r3World* world = context->world;
+	context->energyBudgets[side->body->localIndex].heatAdded +=
+		heat->energy - side->sim->internalEnergy;
+	side->sim->internalEnergy = heat->energy;
+	side->sim->momentum = heat->momentum;
+	side->state->linearVelocity =
+		r3SolverVelocityFromMomentum( heat->momentum, world->speedOfLight );
+	side->state->angularVelocity =
+		r3MulSV( (float)( side->restMomentum / heat->restMomentum ), side->state->angularVelocity );
+	side->restMomentum = heat->restMomentum;
+	r3RefreshBodyEffectiveMass( world, side->body, side->sim );
+}
+
+static r3Contraction r3FrictionFrame( const r3FrictionBody* a, const r3FrictionBody* b, double c,
+									  r3Vec3d* beta, bool pair )
+{
+	r3Vec3d p;
+	double w;
+	double inverseGamma;
+	if ( pair )
+	{
+		// Freeze the two-body center-of-momentum frame during the friction pass.
+		r3Vec3d pA = r3SpatialMomentum( a->before );
+		r3Vec3d pB = r3SpatialMomentum( b->before );
+		p = r3Add3d( pA, pB );
+		w = a->effectiveW + b->effectiveW;
+		double length = r3Length3d( p );
+		inverseGamma = 1.0;
+		if ( length > 0.0 )
+		{
+			r3Vec3d axis = r3Scale3d( 1.0 / length, p );
+			double deficitA =
+				r3MomentumDeficit( a->effectiveW, r3Dot3d( pA, axis ), r3Cross3d( pA, axis ),
+								   a->body->restMomentum + a->spinEnergy / c );
+			double deficitB =
+				r3MomentumDeficit( b->effectiveW, r3Dot3d( pB, axis ), r3Cross3d( pB, axis ),
+								   b->body->restMomentum + b->spinEnergy / c );
+			inverseGamma = sqrt( ( ( deficitA + deficitB ) / w ) * ( 1.0 + length / w ) );
+		}
+	}
+	else
+	{
+		const r3FrictionBody* support = a->body->restMomentum > 0.0 ? b : a;
+		// A rotating support uses the instantaneous inertial frame of the
+		// material point. The translating case can read gamma from momentum.
+		if ( support->body->state != NULL &&
+			 r3LengthSquared( support->body->state->angularVelocity ) > 0.0f )
+		{
+			p = support->velocity;
+			w = c;
+			double speed = r3Length3d( p );
+			double ratio = speed / c;
+			inverseGamma = speed < c ? sqrt( ( ( c - speed ) / c ) * ( 1.0 + ratio ) ) : 0.0;
+		}
+		else
+		{
+			p = r3SpatialMomentum( support->before );
+			w = support->before.w;
+			inverseGamma = w > 0.0 ? c / w : 1.0;
+		}
+	}
+
+	double magnitude = r3Length3d( p );
+	*beta = magnitude > 0.0 ? r3Scale3d( 1.0 / w, p ) : (r3Vec3d){ 0 };
+	return (r3Contraction){
+		.axis = magnitude > 0.0 ? r3Scale3d( 1.0 / magnitude, p ) : (r3Vec3d){ 0 },
+		.inverseGamma = inverseGamma,
+	};
+}
+
+// Momentum squared available for heat when the support does lab work
+// v_support · Δp. Factor the squares to retain small losses at high speed.
+static double r3SupportHeat( const r3FrictionBody* side, const r3FrictionTrial* trial,
+							 r3Contraction frame, r3Vec3d beta, double workOverC )
+{
+	if ( side->effectiveW + workOverC <= 0.0 )
+	{
+		return 0.0;
+	}
+
+	r3Vec3d p = r3SpatialMomentum( side->before );
+	r3Vec3d workAxis = {
+		fma( side->effectiveW, beta.x, -p.x ),
+		fma( side->effectiveW, beta.y, -p.y ),
+		fma( side->effectiveW, beta.z, -p.z ),
+	};
+	r3Vec3d restDelta = r3ApplyContraction( frame, trial->delta );
+	return 2.0 * r3Dot3d( workAxis, trial->delta ) - r3Dot3d( restDelta, restDelta ) -
+		   trial->spinMomentumSquaredChange;
+}
+
+static void r3SolveSlidingFriction( r3StepContext* context, r3RelativisticNormalConstraint* row )
+{
+	if ( row->skip || row->impulse <= 0.0 )
+	{
+		return;
+	}
+
 	r3World* world = context->world;
 	double c = world->speedOfLight;
-	r3SyncMomentumBody( world, side );
-	r3Vec4d before = side->sim->momentum;
-	r3Vec3d spin = r3ToVec3d( side->state->angularVelocity );
-	r3Contraction contraction = r3GetBodyContraction( world, side->body, side->sim );
-	r3Vec3d restArm = r3RemoveContraction( contraction, r3ToVec3d( anchor ) );
-	r3Vec3d spinSpeed =
-		r3LabSpinVelocity( contraction, side->restMomentum / before.w, spin, restArm );
-	r3Vec3d velocity = r3Add3d( r3VelocityFromMomentum( before, c ), spinSpeed );
-	r3Vec3d slip = r3Sub3d(
-		velocity, r3Scale3d( r3Dot3d( velocity, row->velocity.normal ), row->velocity.normal ) );
+	r3MomentumAxis* normal = &row->velocity;
+	r3FrictionBody a = r3MakeFrictionBody( world, &normal->a, row->point->anchorA );
+	r3FrictionBody b = r3MakeFrictionBody( world, &normal->b, row->point->anchorB );
+	if ( r3Length3d( a.velocity ) >= c || r3Length3d( b.velocity ) >= c )
+	{
+		// The frozen-boost geometry can overestimate a fast surface speed.
+		return;
+	}
+	bool pair = a.body->restMomentum > 0.0 && b.body->restMomentum > 0.0;
+	r3Vec3d beta;
+	r3Contraction frame = r3FrictionFrame( &a, &b, c, &beta, pair );
+	double rateA = 1.0 - r3Dot3d( a.velocity, beta ) / c;
+	double rateB = 1.0 - r3Dot3d( b.velocity, beta ) / c;
+	if ( frame.inverseGamma <= 0.0 || rateA <= 0.0 || rateB <= 0.0 )
+	{
+		return;
+	}
+
+	// A plane moving with the contact frame has a rest normal parallel to
+	// C * n. Transform the point velocities before projecting onto the plane.
+	r3Vec3d restNormal = r3ApplyContraction( frame, normal->normal );
+	double normalScale = r3Length3d( restNormal );
+	restNormal = r3Scale3d( 1.0 / normalScale, restNormal );
+	r3Vec3d frameVelocity = r3Scale3d( c, beta );
+	r3Vec3d relative =
+		r3Sub3d( r3Scale3d( frame.inverseGamma / rateB, r3Sub3d( b.velocity, frameVelocity ) ),
+				 r3Scale3d( frame.inverseGamma / rateA, r3Sub3d( a.velocity, frameVelocity ) ) );
+	r3Vec3d slip = r3RemoveContraction( frame, relative );
+	slip = r3Sub3d( slip, r3Scale3d( r3Dot3d( slip, restNormal ), restNormal ) );
 	double slipSpeed = r3Length3d( slip );
 	if ( slipSpeed <= 1.0e-9 )
 	{
 		return;
 	}
 
-	// The support's contact frame is the lab. Use the Coulomb bound at this
-	// point and stop applying impulse when the slip component reaches zero.
-	r3Vec3d direction = r3Scale3d( -1.0 / slipSpeed, slip );
-	r3AngularImpulseAxis angular = r3MakeAngularImpulseAxis( world, side, anchor, direction );
-	r3RelativisticNormalConstraint tangent = {
-		.velocity = { .b = *side, .normal = direction, .angularB = angular },
+	// The Coulomb disk is in the contact frame. Apply an equal and opposite
+	// lab impulse along the boosted tangent, and stop at zero projected slip.
+	r3Vec3d restDirection = r3Scale3d( -1.0 / slipSpeed, slip );
+	r3Vec3d labDirection = r3RemoveContraction( frame, restDirection );
+	double tangentScale = r3Length3d( labDirection );
+	r3Vec3d direction = r3Scale3d( 1.0 / tangentScale, labDirection );
+	double limit = row->contact->friction * row->impulse * normalScale * tangentScale;
+	r3MomentumAxis tangent = {
+		.a = *a.body,
+		.b = *b.body,
+		.normal = direction,
+		.angularA = r3MakeAngularImpulseAxis( world, a.body, row->point->anchorA, direction ),
+		.angularB = r3MakeAngularImpulseAxis( world, b.body, row->point->anchorB, direction ),
 	};
-	double impulse = fmin( limit, r3SolveNormalImpulse( &tangent, 0.0, c ) );
+	double lower = 0.0;
+	r3MomentumAxisLimits( world, &tangent, &lower, &limit );
+	double impulse = r3SolveMomentumAxis( &tangent, c, 0.0, 0.0, lower, limit );
 	if ( impulse <= 0.0 )
 	{
 		return;
 	}
 
-	r3Vec4d after = r3ConstraintMomentum( side, r3Scale3d( impulse, direction ) );
-	r3Vec3 omega = side->state->angularVelocity;
-	r3Vec3 nextSpin = r3Add( omega, r3Vec3From3d( r3Scale3d( impulse, angular.spinDelta ) ) );
-	r3Quat pose = r3MulQuat( side->state->deltaRotation, side->sim->transform.q );
-	r3Vec3 localSpin = r3InvRotateVector( pose, omega );
-	r3Vec3 localChange = r3InvRotateVector( pose, r3Sub( nextSpin, omega ) );
-	double massScale = ( side->restMomentum / c ) / side->body->mass;
-	r3Matrix3 inertia = side->sim->inertia;
-	double beforeSpinEnergy = 0.5 * massScale * r3Dot( localSpin, r3MulMV( inertia, localSpin ) );
-	double spinEnergyChange =
-		massScale *
-		r3Dot( localChange, r3MulMV( inertia, r3MulAdd( localSpin, 0.5f, localChange ) ) );
-	double afterSpinEnergy = fmax( 0.0, beforeSpinEnergy + spinEnergyChange );
-	r3Vec3d p = r3SpatialMomentum( before );
-	r3Vec3d q = r3SpatialMomentum( after );
-	double energyChange = r3Dot3d( r3Sub3d( q, p ), r3Add3d( q, p ) ) +
-						  ( spinEnergyChange / c ) * ( 2.0 * side->restMomentum +
-													   ( beforeSpinEnergy + afterSpinEnergy ) / c );
-	if ( !isfinite( energyChange ) || energyChange >= 0.0 )
+	r3FrictionTrial trialA =
+		r3TrialFrictionImpulse( &a, &tangent.angularA, direction, -impulse, c );
+	r3FrictionTrial trialB = r3TrialFrictionImpulse( &b, &tangent.angularB, direction, impulse, c );
+	double heatA = 0.0;
+	double heatB = 0.0;
+	double workOverC = 0.0;
+	if ( pair )
+	{
+		// Equal lab energy increments at fixed lab momenta are also equal
+		// energy increments in the frozen center-of-momentum frame.
+		double share = -0.5 * ( trialA.labEnergyOverCChange + trialB.labEnergyOverCChange );
+		if ( share <= 0.0 )
+		{
+			return;
+		}
+		heatA = share * ( 2.0 * trialA.effectiveW + share );
+		heatB = share * ( 2.0 * trialB.effectiveW + share );
+	}
+	else if ( a.body->restMomentum > 0.0 )
+	{
+		workOverC = r3Dot3d( beta, trialA.delta );
+		heatA = r3SupportHeat( &a, &trialA, frame, beta, workOverC );
+	}
+	else
+	{
+		workOverC = r3Dot3d( beta, trialB.delta );
+		heatB = r3SupportHeat( &b, &trialB, frame, beta, workOverC );
+	}
+
+	if ( !isfinite( heatA ) || !isfinite( heatB ) || heatA < 0.0 || heatB < 0.0 ||
+		 heatA + heatB <= 0.0 )
 	{
 		return;
 	}
 
-	r3ApplyBodyAxisImpulse( side, &angular, direction, impulse, c );
-	r3StoreFrictionHeat( context, side, -energyChange, afterSpinEnergy );
-	r3Vec3 tangentImpulse = r3Vec3From3d( r3Scale3d( dynamicA ? -impulse : impulse, direction ) );
+	r3FrictionHeat updateA = { 0 };
+	r3FrictionHeat updateB = { 0 };
+	if ( context->energyBudgets != NULL &&
+		 ( !r3PrepareFrictionHeat( a.body, &trialA, heatA, c, &updateA ) ||
+		   !r3PrepareFrictionHeat( b.body, &trialB, heatB, c, &updateB ) ) )
+	{
+		return;
+	}
+
+	r3ApplyMomentumAxisImpulse( &tangent, impulse, c );
+	r3CommitFrictionHeat( context, a.body, &updateA );
+	r3CommitFrictionHeat( context, b.body, &updateB );
+	if ( context->energyBudgets != NULL && workOverC != 0.0 )
+	{
+		const r3Body* dynamic = a.body->restMomentum > 0.0 ? a.body->body : b.body->body;
+		context->energyBudgets[dynamic->localIndex].externalWork += workOverC * c;
+	}
+	r3Vec3 tangentImpulse = r3Vec3From3d( r3Scale3d( impulse, direction ) );
 	row->manifold->frictionImpulse = r3Add( row->manifold->frictionImpulse, tangentImpulse );
 }
 
@@ -445,7 +671,7 @@ void r3SolveRelativisticNormals( r3StepContext* context, bool firstSubstep )
 		r3RelativisticNormalConstraint* row = rows + i;
 		if ( row->contact->friction > 0.0f )
 		{
-			r3SolveStaticFriction( context, row );
+			r3SolveSlidingFriction( context, row );
 		}
 	}
 

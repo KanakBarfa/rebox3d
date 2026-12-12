@@ -202,7 +202,7 @@ typedef struct r3WorldDef
 	/// collisions. Shape casts and overlaps still use rigid transforms.
 	bool contractShapes;
 
-	/// Enable inelastic sphere heating and the per-step energy budget in special relativity mode.
+	/// Enable heating for supported impacts and sliding contacts, and the special relativity energy budget.
 	bool enableEnergyAccounting;
 
 	/// Restitution speed threshold, usually in m/s. Collisions above this
@@ -633,14 +633,14 @@ R3_API r3ShapeDef r3DefaultShapeDef( void );
 /// @ingroup world
 typedef struct r3EnergyBudget
 {
-	/// Signed lab-frame work of applied forces and supported swept impacts with prescribed moving
+	/// Signed lab-frame work of applied forces and supported impacts or friction with moving
 	/// surfaces.
 	double externalWork;
 	/// Lab-frame energy removed by linear momentum damping.
 	double dampingLoss;
 	/// Lab-frame energy removed by speed caps after integration or relativistic contacts.
 	double speedCapLoss;
-	/// Sum of rest-frame heat from supported swept impacts and sliding on static supports.
+	/// Sum of rest-frame heat from supported swept impacts and persistent sliding contacts.
 	double heatAdded;
 } r3EnergyBudget;
 

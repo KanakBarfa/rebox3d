@@ -38,11 +38,11 @@ Special relativity is opt-in and under active development.
 - Swept elastic and inelastic impacts between isolated smooth convex bodies
 - Invariant mass from stored heat and a per-step energy budget
 - Contracted ray casts, shape casts, and overlap queries for moving convex shapes and runtime compounds
-- Frictionless persistent normal contacts with multipoint hull manifolds and warm starting
+- Spin-aware persistent contacts with multipoint hull manifolds and contact-frame sliding friction
 - Connected elastic swept impacts and reflection from smooth static and kinematic surfaces
 - Contracted sensor overlaps and sweeps, including relative motion, and character mover queries
 
-Stage 6 adds proper-time spin, spin-aware persistent contacts, heat from sliding on static supports, and scalar distance, revolute, motor, and weld joints. See the [simulation guide](docs/simulation.md#rest-frame-spin) for supported configurations.
+Stage 6 adds proper-time spin, spin-aware persistent contacts, contact-frame frictional heating, and scalar relativistic joints. See the [simulation guide](docs/simulation.md#rest-frame-spin) for supported configurations.
 
 ### System
 

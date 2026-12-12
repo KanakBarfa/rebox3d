@@ -6,9 +6,10 @@
 #include "joint.h"
 #include "math_internal.h"
 #include "physics_world.h"
+#include "recording.h"
+#include "relativistic_constraint.h"
 #include "solver.h"
 #include "solver_set.h"
-#include "recording.h"
 
 // needed for dll export
 #include "rebox3d/rebox3d.h"
@@ -61,6 +62,12 @@ float r3ParallelJoint_GetMaxTorque( r3JointId jointId )
 r3Vec3 r3GetParallelJointTorque( r3World* world, r3JointSim* base )
 {
 	r3ParallelJoint* joint = &base->parallelJoint;
+
+	if ( r3UsesMomentumJoint( world, base ) )
+	{
+		return r3MulSV( world->inv_h, r3Blend2( joint->perpImpulse.x, joint->perpAxisX,
+												joint->perpImpulse.y, joint->perpAxisY ) );
+	}
 
 	r3Quat relQ = r3InvMulQuat( joint->quatA, joint->quatB );
 	joint->perpAxisX = r3MulSV( 0.5f, r3RotateVector( joint->quatA, r3Add( r3MulSV( relQ.s, r3Vec3_axisX ), r3Cross( relQ.v, r3Vec3_axisX ) ) ) );
@@ -122,8 +129,66 @@ void r3PrepareParallelJoint( r3JointSim* base, r3StepContext* context )
 	}
 }
 
+static r3Vec3 r3ParallelAngularImpulse( const r3ParallelJoint* parallel, r3Vec2 impulse )
+{
+	return r3Blend2( impulse.x, parallel->perpAxisX, impulse.y, parallel->perpAxisY );
+}
+
+static r3Vec2 r3ClampParallelImpulse( const r3ParallelJoint* parallel, r3Vec2 impulse,
+									  double limit )
+{
+	double length = r3Length3d( r3ToVec3d( r3ParallelAngularImpulse( parallel, impulse ) ) );
+	return length > limit ? r3MulSV2( (float)( limit / length ), impulse ) : impulse;
+}
+
+static void r3WarmStartRelativisticParallel( r3JointSim* base, r3StepContext* context )
+{
+	r3ParallelJoint* parallel = &base->parallelJoint;
+	r3MomentumJoint joint = r3MakeMomentumJoint( base, context );
+	r3MomentumAlignmentAxes( &joint, &parallel->perpAxisX, &parallel->perpAxisY );
+	double limit = (double)parallel->maxTorque * context->h;
+	parallel->perpImpulse = r3ClampParallelImpulse( parallel, parallel->perpImpulse, limit );
+	r3Vec3 impulse = r3ParallelAngularImpulse( parallel, parallel->perpImpulse );
+	r3WarmStartMomentumJointVector( &joint, context->world, impulse, true, limit );
+}
+
+static void r3SolveRelativisticParallel( r3JointSim* base, r3StepContext* context )
+{
+	r3ParallelJoint* parallel = &base->parallelJoint;
+	if ( parallel->maxTorque <= 0.0f )
+	{
+		return;
+	}
+
+	r3MomentumJoint joint = r3MakeMomentumJoint( base, context );
+	const r3World* world = context->world;
+	r3Quat relative = r3MomentumAlignmentAxes( &joint, &parallel->perpAxisX, &parallel->perpAxisY );
+	r3Softness softness = parallel->softness;
+	r3Vec2 impulse = parallel->perpImpulse;
+	r3SetMomentumJointAngularAxis( &joint, r3ToVec3d( parallel->perpAxisX ) );
+	impulse.x = (float)r3SolveMomentumJointAxis( world, &joint.row, impulse.x,
+												 -softness.biasRate * relative.v.x, softness,
+												 -FLT_MAX, FLT_MAX );
+	r3SetMomentumJointAngularAxis( &joint, r3ToVec3d( parallel->perpAxisY ) );
+	impulse.y = (float)r3SolveMomentumJointAxis( world, &joint.row, impulse.y,
+												 -softness.biasRate * relative.v.y, softness,
+												 -FLT_MAX, FLT_MAX );
+
+	double limit = (double)parallel->maxTorque * context->h;
+	parallel->perpImpulse = r3ClampParallelImpulse( parallel, impulse, limit );
+	r3Vec3 correction =
+		r3ParallelAngularImpulse( parallel, r3Sub2( parallel->perpImpulse, impulse ) );
+	r3WarmStartMomentumJointVector( &joint, world, correction, true, FLT_MAX );
+}
+
 void r3WarmStartParallelJoint( r3JointSim* base, r3StepContext* context )
 {
+	if ( r3UsesMomentumJoint( context->world, base ) )
+	{
+		r3WarmStartRelativisticParallel( base, context );
+		return;
+	}
+
 	R3_ASSERT( base->type == r3_parallelJoint );
 
 	r3Matrix3 iA = base->invIA;
@@ -158,6 +223,12 @@ void r3WarmStartParallelJoint( r3JointSim* base, r3StepContext* context )
 
 void r3SolveParallelJoint( r3JointSim* base, r3StepContext* context )
 {
+	if ( r3UsesMomentumJoint( context->world, base ) )
+	{
+		r3SolveRelativisticParallel( base, context );
+		return;
+	}
+
 	r3Matrix3 iA = base->invIA;
 	r3Matrix3 iB = base->invIB;
 

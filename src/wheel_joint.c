@@ -6,9 +6,10 @@
 #include "joint.h"
 #include "math_internal.h"
 #include "physics_world.h"
+#include "recording.h"
+#include "relativistic_constraint.h"
 #include "solver.h"
 #include "solver_set.h"
-#include "recording.h"
 
 // needed for dll export
 #include "rebox3d/rebox3d.h"
@@ -267,10 +268,197 @@ float r3WheelJoint_GetTargetSteeringAngle( r3JointId jointId )
 	return joint->wheelJoint.targetSteeringAngle;
 }
 
+typedef struct r3WheelAxes
+{
+	r3Matrix3 frameA;
+	r3Vec3 spin, steering, alignX, alignY;
+	double errorX, errorY, steeringAngle;
+} r3WheelAxes;
+
+static r3WheelAxes r3GetRelativisticWheelAxes( const r3MomentumJoint* joint, bool steering )
+{
+	r3WheelAxes axes = { .frameA = r3MakeMatrixFromQuat( joint->frameA ) };
+	axes.spin = r3RotateVector( joint->frameB, r3Vec3_axisZ );
+	if ( steering )
+	{
+		r3Vec3 axle = axes.frameA.cx;
+		axes.alignX = r3Cross( axes.spin, axle );
+		axes.errorX = r3Dot( axes.spin, axle );
+		if ( r3LengthSquared( axes.alignX ) <= FLT_EPSILON * FLT_EPSILON )
+		{
+			axes.alignX = axes.frameA.cy;
+		}
+		float cosine = r3Dot( axes.spin, axes.frameA.cz );
+		float sine = -r3Dot( axes.spin, axes.frameA.cy );
+		float lengthSquared = cosine * cosine + sine * sine;
+		if ( lengthSquared > FLT_EPSILON )
+		{
+			r3Vec3 gradient = r3Blend2( -cosine, axes.frameA.cy, -sine, axes.frameA.cz );
+			axes.steering = r3MulSV( 1.0f / lengthSquared, r3Cross( axes.spin, gradient ) );
+			axes.steeringAngle = r3Atan2( sine, cosine );
+		}
+	}
+	else
+	{
+		r3Quat relative = r3MomentumAlignmentAxes( joint, &axes.alignX, &axes.alignY );
+		axes.errorX = relative.v.x;
+		axes.errorY = relative.v.y;
+	}
+	return axes;
+}
+
+static r3Vec3 r3RelativisticWheelAngularImpulse( const r3WheelJoint* wheel,
+												 const r3WheelAxes* axes )
+{
+	r3Vec3 impulse = r3Blend3( wheel->angularImpulse.x, axes->alignX, wheel->angularImpulse.y,
+							   axes->alignY, wheel->spinImpulse, axes->spin );
+	float steering =
+		wheel->steeringSpringImpulse + wheel->lowerSteeringImpulse - wheel->upperSteeringImpulse;
+	return r3MulAdd( impulse, steering, axes->steering );
+}
+
+static void r3WarmStartRelativisticWheel( r3JointSim* base, r3StepContext* context )
+{
+	r3WheelJoint* wheel = &base->wheelJoint;
+	r3MomentumJoint joint = r3MakeMomentumJoint( base, context );
+	r3WheelAxes axes = r3GetRelativisticWheelAxes( &joint, wheel->enableSteering );
+	const r3World* world = context->world;
+	float spinLimit = wheel->enableSpinMotor ? wheel->maxSpinTorque * context->h : 0.0f;
+	wheel->spinImpulse = r3ClampFloat( wheel->spinImpulse, -spinLimit, spinLimit );
+	if ( !wheel->enableSteering )
+	{
+		wheel->steeringSpringImpulse = 0.0f;
+		wheel->lowerSteeringImpulse = 0.0f;
+		wheel->upperSteeringImpulse = 0.0f;
+	}
+	else
+	{
+		float steeringLimit = wheel->maxSteeringTorque * context->h;
+		wheel->steeringSpringImpulse =
+			r3ClampFloat( wheel->steeringSpringImpulse, -steeringLimit, steeringLimit );
+		wheel->angularImpulse.y = 0.0f;
+		if ( !wheel->enableSteeringLimit )
+		{
+			wheel->lowerSteeringImpulse = 0.0f;
+			wheel->upperSteeringImpulse = 0.0f;
+		}
+	}
+	r3Vec3 angular = r3RelativisticWheelAngularImpulse( wheel, &axes );
+	r3WarmStartMomentumJointVector( &joint, world, angular, true, FLT_MAX );
+
+	if ( !wheel->enableSuspensionSpring )
+	{
+		wheel->suspensionSpringImpulse = 0.0f;
+	}
+	if ( !wheel->enableSuspensionLimit )
+	{
+		wheel->lowerSuspensionImpulse = 0.0f;
+		wheel->upperSuspensionImpulse = 0.0f;
+	}
+	float axial = wheel->suspensionSpringImpulse + wheel->lowerSuspensionImpulse -
+				  wheel->upperSuspensionImpulse;
+	r3Vec3 cached =
+		r3MulMV( axes.frameA, (r3Vec3){ axial, wheel->linearImpulse.x, wheel->linearImpulse.y } );
+	double length = r3Length3d( r3ToVec3d( cached ) );
+	if ( length > 0.0 )
+	{
+		r3SetMomentumJointMovingAxis( &joint, world,
+									  r3Scale3d( 1.0 / length, r3ToVec3d( cached ) ) );
+		float scale = (float)( r3WarmStartMomentumJointAxis( world, &joint.row, length ) / length );
+		wheel->suspensionSpringImpulse *= scale;
+		wheel->lowerSuspensionImpulse *= scale;
+		wheel->upperSuspensionImpulse *= scale;
+		wheel->linearImpulse = r3MulSV2( scale, wheel->linearImpulse );
+	}
+}
+
+static void r3SolveRelativisticWheel( r3JointSim* base, r3StepContext* context, bool useBias )
+{
+	r3WheelJoint* wheel = &base->wheelJoint;
+	r3MomentumJoint joint = r3MakeMomentumJoint( base, context );
+	r3WheelAxes axes = r3GetRelativisticWheelAxes( &joint, wheel->enableSteering );
+	const r3World* world = context->world;
+	const r3Softness rigid = { .massScale = 1.0f };
+	r3Softness position = useBias ? base->constraintSoftness : rigid;
+	r3Vec3d axisY = r3ToVec3d( axes.frameA.cy );
+	r3SetMomentumJointMovingAxis( &joint, world, axisY );
+	wheel->linearImpulse.x = (float)r3SolveMomentumJointAxis(
+		world, &joint.row, wheel->linearImpulse.x,
+		-position.biasRate * r3Dot3d( joint.separation, axisY ), position, -FLT_MAX, FLT_MAX );
+	r3Vec3d axisZ = r3ToVec3d( axes.frameA.cz );
+	r3SetMomentumJointMovingAxis( &joint, world, axisZ );
+	wheel->linearImpulse.y = (float)r3SolveMomentumJointAxis(
+		world, &joint.row, wheel->linearImpulse.y,
+		-position.biasRate * r3Dot3d( joint.separation, axisZ ), position, -FLT_MAX, FLT_MAX );
+
+	r3Vec3d suspension = r3ToVec3d( axes.frameA.cx );
+	r3SetMomentumJointMovingAxis( &joint, world, suspension );
+	double translation = r3Dot3d( suspension, joint.separation );
+	if ( wheel->enableSuspensionSpring )
+	{
+		double target = -wheel->suspensionSoftness.biasRate * translation;
+		wheel->suspensionSpringImpulse =
+			(float)r3SolveMomentumJointAxis( world, &joint.row, wheel->suspensionSpringImpulse,
+											 target, wheel->suspensionSoftness, -FLT_MAX, FLT_MAX );
+	}
+	if ( wheel->enableSuspensionLimit )
+	{
+		r3SolveMomentumJointLimits( context, &joint.row, translation - wheel->lowerSuspensionLimit,
+									wheel->upperSuspensionLimit - translation, position.biasRate,
+									&wheel->lowerSuspensionImpulse,
+									&wheel->upperSuspensionImpulse );
+	}
+
+	r3SetMomentumJointAngularAxis( &joint, r3ToVec3d( axes.alignX ) );
+	wheel->angularImpulse.x = (float)r3SolveMomentumJointAxis(
+		world, &joint.row, wheel->angularImpulse.x, -position.biasRate * axes.errorX, position,
+		-FLT_MAX, FLT_MAX );
+	if ( !wheel->enableSteering )
+	{
+		r3SetMomentumJointAngularAxis( &joint, r3ToVec3d( axes.alignY ) );
+		wheel->angularImpulse.y = (float)r3SolveMomentumJointAxis(
+			world, &joint.row, wheel->angularImpulse.y, -position.biasRate * axes.errorY, position,
+			-FLT_MAX, FLT_MAX );
+	}
+	if ( wheel->enableSpinMotor )
+	{
+		double limit = (double)wheel->maxSpinTorque * context->h;
+		r3SetMomentumJointAngularAxis( &joint, r3ToVec3d( axes.spin ) );
+		wheel->spinImpulse = (float)r3SolveMomentumJointAxis(
+			world, &joint.row, wheel->spinImpulse, wheel->spinSpeed, rigid, -limit, limit );
+	}
+	if ( wheel->enableSteering )
+	{
+		double limit = (double)wheel->maxSteeringTorque * context->h;
+		double target =
+			-wheel->steeringSoftness.biasRate * ( axes.steeringAngle - wheel->targetSteeringAngle );
+		r3SetMomentumJointAngularAxis( &joint, r3ToVec3d( axes.steering ) );
+		wheel->steeringSpringImpulse =
+			(float)r3SolveMomentumJointAxis( world, &joint.row, wheel->steeringSpringImpulse,
+											 target, wheel->steeringSoftness, -limit, limit );
+		if ( wheel->enableSteeringLimit )
+		{
+			r3SolveMomentumJointLimits(
+				context, &joint.row, axes.steeringAngle - wheel->lowerSteeringLimit,
+				wheel->upperSteeringLimit - axes.steeringAngle, position.biasRate,
+				&wheel->lowerSteeringImpulse, &wheel->upperSteeringImpulse );
+		}
+	}
+}
+
 float r3WheelJoint_GetSpinSpeed( r3JointId jointId )
 {
 	r3World* world = r3GetWorld( jointId.world0 );
 	r3JointSim* base = r3GetJointSimCheckType( jointId, r3_wheelJoint );
+
+	if ( r3UsesMomentumJoint( world, base ) )
+	{
+		r3MomentumJoint joint = r3ReadMomentumJoint( world, base );
+		r3SetMomentumJointAngularAxis( &joint,
+									   r3ToVec3d( r3RotateVector( joint.frameB, r3Vec3_axisZ ) ) );
+		double derivative;
+		return (float)r3MomentumAxisSpeed( &joint.row, 0.0, world->speedOfLight, &derivative );
+	}
 
 	int idA = base->bodyIdA;
 	int idB = base->bodyIdB;
@@ -352,6 +540,16 @@ float r3WheelJoint_GetSteeringTorque( r3JointId jointId )
 
 r3Vec3 r3GetWheelJointForce( r3World* world, r3JointSim* base )
 {
+	if ( r3UsesMomentumJoint( world, base ) )
+	{
+		const r3WheelJoint* wheel = &base->wheelJoint;
+		r3MomentumJoint joint = r3ReadMomentumJoint( world, base );
+		float axial = wheel->suspensionSpringImpulse + wheel->lowerSuspensionImpulse -
+					  wheel->upperSuspensionImpulse;
+		r3Vec3 impulse = { axial, wheel->linearImpulse.x, wheel->linearImpulse.y };
+		return r3MulSV( world->inv_h, r3RotateVector( joint.frameA, impulse ) );
+	}
+
 	r3WorldTransform transformA = r3GetBodyTransform( world, base->bodyIdA );
 	r3WheelJoint* joint = &base->wheelJoint;
 
@@ -375,6 +573,14 @@ r3Vec3 r3GetWheelJointForce( r3World* world, r3JointSim* base )
 
 r3Vec3 r3GetWheelJointTorque( r3World* world, r3JointSim* base )
 {
+	if ( r3UsesMomentumJoint( world, base ) )
+	{
+		const r3WheelJoint* wheel = &base->wheelJoint;
+		r3MomentumJoint joint = r3ReadMomentumJoint( world, base );
+		r3WheelAxes axes = r3GetRelativisticWheelAxes( &joint, wheel->enableSteering );
+		return r3MulSV( world->inv_h, r3RelativisticWheelAngularImpulse( wheel, &axes ) );
+	}
+
 	R3_ASSERT( base->type == r3_wheelJoint );
 
 	// chase body id to the solver set where the body lives
@@ -504,6 +710,12 @@ void r3PrepareWheelJoint( r3JointSim* base, r3StepContext* context )
 
 void r3WarmStartWheelJoint( r3JointSim* base, r3StepContext* context )
 {
+	if ( r3UsesMomentumJoint( context->world, base ) )
+	{
+		r3WarmStartRelativisticWheel( base, context );
+		return;
+	}
+
 	R3_ASSERT( base->type == r3_wheelJoint );
 
 	float mA = base->invMassA;
@@ -597,6 +809,12 @@ void r3WarmStartWheelJoint( r3JointSim* base, r3StepContext* context )
 
 void r3SolveWheelJoint( r3JointSim* base, r3StepContext* context, bool useBias )
 {
+	if ( r3UsesMomentumJoint( context->world, base ) )
+	{
+		r3SolveRelativisticWheel( base, context, useBias );
+		return;
+	}
+
 	R3_ASSERT( base->type == r3_wheelJoint );
 
 	float mA = base->invMassA;

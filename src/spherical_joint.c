@@ -6,9 +6,10 @@
 #include "joint.h"
 #include "math_internal.h"
 #include "physics_world.h"
+#include "recording.h"
+#include "relativistic_constraint.h"
 #include "solver.h"
 #include "solver_set.h"
-#include "recording.h"
 
 // needed for dll export
 #include "rebox3d/rebox3d.h"
@@ -259,6 +260,16 @@ r3Vec3 r3GetSphericalJointForce( r3World* world, r3JointSim* base )
 
 r3Vec3 r3GetSphericalJointTorque( r3World* world, r3JointSim* base )
 {
+	if ( r3UsesMomentumJoint( world, base ) )
+	{
+		const r3SphericalJoint* joint = &base->sphericalJoint;
+		r3Vec3 impulse = r3Add( joint->springImpulse, joint->motorImpulse );
+		impulse = r3MulAdd( impulse, joint->lowerTwistImpulse - joint->upperTwistImpulse,
+							joint->twistJacobian );
+		impulse = r3MulSub( impulse, joint->swingImpulse, joint->swingAxis );
+		return r3MulSV( world->inv_h, impulse );
+	}
+
 	r3WorldTransform xfA = r3GetBodyTransform( world, base->bodyIdA );
 	r3WorldTransform xfB = r3GetBodyTransform( world, base->bodyIdB );
 	r3Quat qA = r3MulQuat( xfA.q, base->localFrameA.q );
@@ -330,42 +341,46 @@ void r3PrepareSphericalJoint( r3JointSim* base, r3StepContext* context )
 
 	joint->deltaCenter = r3SubPos( bodySimB->center, bodySimA->center );
 
-	// Cone axis is the z-axis of body A.
-	r3Vec3 coneAxis = r3RotateVector( joint->frameA.q, r3Vec3_axisZ );
-
-	// Twist axis is the z-axis of body B.
-	r3Vec3 twistAxis = r3RotateVector( joint->frameB.q, r3Vec3_axisZ );
-
-	if ( joint->enableConeLimit )
+	if ( !r3UsesMomentumJoint( world, base ) )
 	{
-		// Swing axis may be zero
-		r3Vec3 swingAxis = r3Normalize( r3Cross( coneAxis, twistAxis ) );
-		float k = r3Dot( swingAxis, r3MulMV( invInertiaSum, swingAxis ) );
-		joint->swingMass = k > 0.0f ? 1.0f / k : 0.0f;
-		joint->swingAxis = swingAxis;
-	}
+		// Cone axis is the z-axis of body A.
+		r3Vec3 coneAxis = r3RotateVector( joint->frameA.q, r3Vec3_axisZ );
 
-	if ( joint->enableTwistLimit )
-	{
-		r3Quat relQ = r3InvMulQuat( joint->frameA.q, joint->frameB.q );
-		float tanThetaOver2 = sqrtf( ( relQ.v.x * relQ.v.x + relQ.v.y * relQ.v.y ) / ( relQ.v.z * relQ.v.z + relQ.s * relQ.s ) );
+		// Twist axis is the z-axis of body B.
+		r3Vec3 twistAxis = r3RotateVector( joint->frameB.q, r3Vec3_axisZ );
 
-		// todo verify this Jacobian using a finite difference, unit test?
-		r3Vec3 swingAxis = r3Normalize( r3Cross( coneAxis, twistAxis ) );
-		r3Vec3 perpAxis = r3Cross( swingAxis, coneAxis );
-		r3Vec3 twistJacobian = r3MulAdd( coneAxis, tanThetaOver2, perpAxis );
-		float k = r3Dot( twistJacobian, r3MulMV( invInertiaSum, twistJacobian ) );
-		joint->twistMass = k > 0.0f ? 1.0f / k : 0.0f;
-		joint->twistJacobian = twistJacobian;
-	}
+		if ( joint->enableConeLimit )
+		{
+			// Swing axis may be zero
+			r3Vec3 swingAxis = r3Normalize( r3Cross( coneAxis, twistAxis ) );
+			float k = r3Dot( swingAxis, r3MulMV( invInertiaSum, swingAxis ) );
+			joint->swingMass = k > 0.0f ? 1.0f / k : 0.0f;
+			joint->swingAxis = swingAxis;
+		}
 
-	if ( base->fixedRotation == false )
-	{
-		joint->rotationMass = r3InvertMatrix( invInertiaSum );
-	}
-	else
-	{
-		joint->rotationMass = r3Mat3_zero;
+		if ( joint->enableTwistLimit )
+		{
+			r3Quat relQ = r3InvMulQuat( joint->frameA.q, joint->frameB.q );
+			float tanThetaOver2 = sqrtf( ( relQ.v.x * relQ.v.x + relQ.v.y * relQ.v.y ) /
+										 ( relQ.v.z * relQ.v.z + relQ.s * relQ.s ) );
+
+			// todo verify this Jacobian using a finite difference, unit test?
+			r3Vec3 swingAxis = r3Normalize( r3Cross( coneAxis, twistAxis ) );
+			r3Vec3 perpAxis = r3Cross( swingAxis, coneAxis );
+			r3Vec3 twistJacobian = r3MulAdd( coneAxis, tanThetaOver2, perpAxis );
+			float k = r3Dot( twistJacobian, r3MulMV( invInertiaSum, twistJacobian ) );
+			joint->twistMass = k > 0.0f ? 1.0f / k : 0.0f;
+			joint->twistJacobian = twistJacobian;
+		}
+
+		if ( base->fixedRotation == false )
+		{
+			joint->rotationMass = r3InvertMatrix( invInertiaSum );
+		}
+		else
+		{
+			joint->rotationMass = r3Mat3_zero;
+		}
 	}
 
 	joint->springSoftness = r3MakeSoft( joint->hertz, joint->dampingRatio, context->h );
@@ -381,8 +396,155 @@ void r3PrepareSphericalJoint( r3JointSim* base, r3StepContext* context )
 	}
 }
 
+static r3Vec3 r3SphericalLabSpin( const r3MomentumBody* side )
+{
+	if ( side->state == NULL )
+	{
+		return r3Vec3_zero;
+	}
+	float clockRate =
+		side->restMomentum > 0.0 ? (float)( side->restMomentum / side->sim->momentum.w ) : 1.0f;
+	return r3MulSV( clockRate, side->state->angularVelocity );
+}
+
+static r3Quat r3RelativisticSphericalAxes( r3SphericalJoint* spherical,
+										   const r3MomentumJoint* joint )
+{
+	r3Quat relative = r3InvMulQuat( joint->frameA, joint->frameB );
+	if ( relative.s < 0.0f )
+	{
+		relative = r3NegateQuat( relative );
+	}
+
+	spherical->twistJacobian = r3Vec3_zero;
+	float z = relative.v.z;
+	float w = relative.s;
+	float lengthSquared = z * z + w * w;
+	if ( spherical->enableTwistLimit && lengthSquared > FLT_EPSILON )
+	{
+		// Differentiate 2 atan2(z, w) in the lab-aligned orientation axes.
+		r3Vec3 axis = { ( z * relative.v.x + w * relative.v.y ) / lengthSquared,
+						( z * relative.v.y - w * relative.v.x ) / lengthSquared, 1.0f };
+		spherical->twistJacobian = r3RotateVector( joint->frameA, axis );
+	}
+	else
+	{
+		spherical->lowerTwistImpulse = 0.0f;
+		spherical->upperTwistImpulse = 0.0f;
+	}
+
+	spherical->swingAxis = r3Vec3_zero;
+	if ( spherical->enableConeLimit )
+	{
+		r3Vec3 a = r3RotateVector( joint->frameA, r3Vec3_axisZ );
+		r3Vec3 b = r3RotateVector( joint->frameB, r3Vec3_axisZ );
+		r3Vec3 cross = r3Cross( a, b );
+		if ( r3LengthSquared( cross ) > FLT_EPSILON * FLT_EPSILON )
+		{
+			spherical->swingAxis = r3Normalize( cross );
+		}
+		else if ( r3Dot( a, b ) < 0.0f )
+		{
+			spherical->swingAxis = r3ArbitraryPerp( a );
+		}
+		else
+		{
+			// At zero swing the axis is undefined. The transverse angular
+			// velocity gives the direction of motion for the speculative limit.
+			r3Vec3 speed =
+				r3Sub( r3SphericalLabSpin( &joint->row.b ), r3SphericalLabSpin( &joint->row.a ) );
+			spherical->swingAxis = r3Normalize( r3MulSub( speed, r3Dot( speed, a ), a ) );
+			spherical->swingImpulse = 0.0f;
+		}
+	}
+	else
+	{
+		spherical->swingImpulse = 0.0f;
+	}
+	return relative;
+}
+
+static void r3WarmStartRelativisticSpherical( r3JointSim* base, r3StepContext* context )
+{
+	r3SphericalJoint* spherical = &base->sphericalJoint;
+	r3MomentumJoint joint = r3MakeMomentumJoint( base, context );
+	r3RelativisticSphericalAxes( spherical, &joint );
+	const r3World* world = context->world;
+	double maxMotor = spherical->enableMotor ? (double)spherical->maxMotorTorque * context->h : 0.0;
+	double maxSpring = spherical->enableSpring ? FLT_MAX : 0.0;
+	spherical->linearImpulse =
+		r3WarmStartMomentumJointVector( &joint, world, spherical->linearImpulse, false, FLT_MAX );
+	spherical->springImpulse =
+		r3WarmStartMomentumJointVector( &joint, world, spherical->springImpulse, true, maxSpring );
+	spherical->motorImpulse =
+		r3WarmStartMomentumJointVector( &joint, world, spherical->motorImpulse, true, maxMotor );
+	r3Vec3 limit = r3MulSV( -spherical->swingImpulse, spherical->swingAxis );
+	limit = r3MulAdd( limit, spherical->lowerTwistImpulse - spherical->upperTwistImpulse,
+					  spherical->twistJacobian );
+	r3WarmStartMomentumJointVector( &joint, world, limit, true, FLT_MAX );
+}
+
+static void r3SolveRelativisticSpherical( r3JointSim* base, r3StepContext* context, bool useBias )
+{
+	r3SphericalJoint* spherical = &base->sphericalJoint;
+	r3MomentumJoint joint = r3MakeMomentumJoint( base, context );
+	const r3World* world = context->world;
+	const r3Softness rigid = { .massScale = 1.0f };
+	r3Softness position = useBias ? base->constraintSoftness : rigid;
+	r3Vec3d linearTarget = r3Scale3d( -position.biasRate, joint.separation );
+	spherical->linearImpulse = r3SolveMomentumJointVector( &joint, world, spherical->linearImpulse,
+														   linearTarget, position, false, FLT_MAX );
+
+	if ( spherical->enableSpring )
+	{
+		r3Quat relative = r3InvMulQuat( joint.frameA, joint.frameB );
+		r3Vec3 change = r3DeltaQuatToRotation( relative, spherical->targetRotation );
+		r3Vec3d target = r3Scale3d( spherical->springSoftness.biasRate,
+									r3ToVec3d( r3RotateVector( joint.frameA, change ) ) );
+		spherical->springImpulse =
+			r3SolveMomentumJointVector( &joint, world, spherical->springImpulse, target,
+										spherical->springSoftness, true, FLT_MAX );
+	}
+	if ( spherical->enableMotor )
+	{
+		double limit = (double)spherical->maxMotorTorque * context->h;
+		spherical->motorImpulse =
+			r3SolveMomentumJointVector( &joint, world, spherical->motorImpulse,
+										r3ToVec3d( spherical->motorVelocity ), rigid, true, limit );
+	}
+
+	r3Quat relative = r3RelativisticSphericalAxes( spherical, &joint );
+	if ( r3LengthSquared( spherical->twistJacobian ) > 0.0f )
+	{
+		double twist = r3GetTwistAngle( relative );
+		double lowerGap = twist - spherical->lowerTwistAngle;
+		double upperGap = spherical->upperTwistAngle - twist;
+		double lowerSpeed = -lowerGap * ( lowerGap > 0.0 ? context->inv_h : position.biasRate );
+		double upperSpeed = upperGap * ( upperGap > 0.0 ? context->inv_h : position.biasRate );
+		r3SetMomentumJointAngularAxis( &joint, r3ToVec3d( spherical->twistJacobian ) );
+		spherical->lowerTwistImpulse = (float)r3SolveMomentumJointAxis(
+			world, &joint.row, spherical->lowerTwistImpulse, lowerSpeed, rigid, 0.0, FLT_MAX );
+		spherical->upperTwistImpulse = (float)-r3SolveMomentumJointAxis(
+			world, &joint.row, -spherical->upperTwistImpulse, upperSpeed, rigid, -FLT_MAX, 0.0 );
+	}
+	if ( r3LengthSquared( spherical->swingAxis ) > 0.0f )
+	{
+		double gap = spherical->coneAngle - r3GetSwingAngle( relative );
+		double speed = gap * ( gap > 0.0 ? context->inv_h : position.biasRate );
+		r3SetMomentumJointAngularAxis( &joint, r3ToVec3d( spherical->swingAxis ) );
+		spherical->swingImpulse = (float)-r3SolveMomentumJointAxis(
+			world, &joint.row, -spherical->swingImpulse, speed, rigid, -FLT_MAX, 0.0 );
+	}
+}
+
 void r3WarmStartSphericalJoint( r3JointSim* base, r3StepContext* context )
 {
+	if ( r3UsesMomentumJoint( context->world, base ) )
+	{
+		r3WarmStartRelativisticSpherical( base, context );
+		return;
+	}
+
 	R3_ASSERT( base->type == r3_sphericalJoint );
 
 	float mA = base->invMassA;
@@ -431,6 +593,12 @@ void r3WarmStartSphericalJoint( r3JointSim* base, r3StepContext* context )
 
 void r3SolveSphericalJoint( r3JointSim* base, r3StepContext* context, bool useBias )
 {
+	if ( r3UsesMomentumJoint( context->world, base ) )
+	{
+		r3SolveRelativisticSpherical( base, context, useBias );
+		return;
+	}
+
 	float mA = base->invMassA;
 	float mB = base->invMassB;
 	r3Matrix3 iA = base->invIA;

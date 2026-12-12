@@ -6,6 +6,7 @@
 #include "joint.h"
 #include "physics_world.h"
 #include "recording.h"
+#include "relativistic_constraint.h"
 #include "solver.h"
 #include "solver_set.h"
 
@@ -100,8 +101,37 @@ void r3PrepareMoverJoint( r3JointSim* base, r3StepContext* context )
 	}
 }
 
+static void r3SolveRelativisticMover( r3JointSim* base, r3StepContext* context, bool warmStart )
+{
+	r3MoverJoint* mover = &base->moverJoint;
+	r3MomentumJoint joint = r3MakeMomentumJoint( base, context );
+	// The mover acts through both centers so that it never drives spin.
+	joint.armA = r3Vec3_zero;
+	joint.armB = r3Vec3_zero;
+	mover->axisX = r3RotateVector( joint.frameB, r3Vec3_axisX );
+	mover->axisZ = r3RotateVector( joint.frameB, r3Vec3_axisZ );
+	r3Vec3 impulse = r3Blend2( mover->impulse.x, mover->axisX, mover->impulse.y, mover->axisZ );
+	double limit = (double)mover->maxForce * context->h;
+	if ( warmStart )
+	{
+		impulse = r3WarmStartMomentumJointVector( &joint, context->world, impulse, false, limit );
+	}
+	else
+	{
+		impulse = r3SolveMomentumPlaneMotor( &joint, context->world, impulse, mover->linearVelocity,
+											 mover->axisX, mover->axisZ, limit );
+	}
+	mover->impulse = (r3Vec2){ r3Dot( impulse, mover->axisX ), r3Dot( impulse, mover->axisZ ) };
+}
+
 void r3WarmStartMoverJoint( r3JointSim* base, r3StepContext* context )
 {
+	if ( r3UsesMomentumJoint( context->world, base ) )
+	{
+		r3SolveRelativisticMover( base, context, true );
+		return;
+	}
+
 	R3_ASSERT( base->type == r3_moverJoint );
 
 	float mA = base->invMassA;
@@ -131,6 +161,12 @@ void r3WarmStartMoverJoint( r3JointSim* base, r3StepContext* context )
 
 void r3SolveMoverJoint( r3JointSim* base, r3StepContext* context )
 {
+	if ( r3UsesMomentumJoint( context->world, base ) )
+	{
+		r3SolveRelativisticMover( base, context, false );
+		return;
+	}
+
 	R3_ASSERT( base->type == r3_moverJoint );
 
 	float mA = base->invMassA;

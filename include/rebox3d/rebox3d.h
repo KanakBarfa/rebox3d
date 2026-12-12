@@ -263,14 +263,15 @@ R3_API void r3World_SetContractShapes( r3WorldId worldId, bool flag );
 /// Is lab-time shape contraction enabled?
 R3_API bool r3World_GetContractShapes( r3WorldId worldId );
 
-/// Enable or disable automatic heating for inelastic sphere impacts and per-step energy accounting.
+/// Enable or disable heating for supported inelastic impacts and sliding contacts, and per-step
+/// energy accounting.
 R3_API void r3World_SetEnergyAccounting( r3WorldId worldId, bool flag );
 
 /// Is internal energy accounting enabled?
 R3_API bool r3World_GetEnergyAccounting( r3WorldId worldId );
 
-/// Return the measured energy changes from the latest world step. Prescribed motion,
-/// direct state edits, classical constraints, angular work and sleep are outside this budget.
+/// Return the measured energy changes from the latest world step.
+/// Includes work from applied forces and supported moving-surface interactions.
 R3_API r3EnergyBudget r3World_GetEnergyBudget( r3WorldId worldId );
 
 /// Set the tolerance for gyroscopic torque. [0, 1]
@@ -662,12 +663,12 @@ R3_API void r3Body_SetTargetTransform( r3BodyId bodyId, r3WorldTransform target,
 									   bool wake );
 
 /// Get the linear velocity of a local point attached to a body. Usually in meters per second.
-/// In special relativity mode, a dynamic body point velocity holds the instantaneous boost fixed.
+/// In special relativity mode, point velocity holds the instantaneous boost fixed.
 R3_API r3Vec3 r3Body_GetLocalPointVelocity( r3BodyId bodyId, r3Vec3 localPoint );
 
 /// Get the linear velocity of a world point attached to a body. Usually in meters per second.
-/// In special relativity mode, give the point on the equal-lab-time slice. A dynamic body point
-/// velocity holds the instantaneous boost fixed.
+/// In special relativity mode, give the point on the equal-lab-time slice.
+/// The point velocity holds the instantaneous boost fixed.
 R3_API r3Vec3 r3Body_GetWorldPointVelocity( r3BodyId bodyId, r3Pos worldPoint );
 
 /// Apply a force at a world point. If the force is not applied at the center of mass,

@@ -71,6 +71,18 @@ static inline r3Vec3d r3SpatialMomentum( r3Vec4d momentum )
 	return (r3Vec3d){ momentum.x, momentum.y, momentum.z };
 }
 
+// Timelike deficit w - p_parallel. Use the mass shell to avoid
+// cancellation in a fast forward boost.
+static inline double r3MomentumDeficit( double w, double parallel, r3Vec3d transverse,
+										double restMomentum )
+{
+	if ( parallel <= 0.0 )
+	{
+		return w - parallel;
+	}
+	return ( restMomentum * restMomentum + r3Dot3d( transverse, transverse ) ) / ( w + parallel );
+}
+
 static inline double r3GammaFromBeta( double beta )
 {
 	return 1.0 / sqrt( ( 1.0 - beta ) * ( 1.0 + beta ) );

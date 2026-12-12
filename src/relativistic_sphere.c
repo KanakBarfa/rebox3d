@@ -473,19 +473,6 @@ r3RelativisticSphereSweep r3ComputeRelativisticSphereSweep( r3RelativisticSphere
 	return result;
 }
 
-// Timelike deficit w - p_parallel. Use the mass shell to avoid cancellation in a fast
-// forward boost. The opposite sign is already well conditioned.
-static double r3MomentumDeficit( double w, double parallel, r3Vec3d transverse,
-								 double restMomentum )
-{
-	if ( parallel <= 0.0 )
-	{
-		return w - parallel;
-	}
-
-	return ( restMomentum * restMomentum + r3Dot3d( transverse, transverse ) ) / ( w + parallel );
-}
-
 static double r3RestHeatFromCOMShare( double share, double coldW, double restMomentum, double c )
 {
 	// Delta(m c)^2 = (coldW + share)^2 - coldW^2, at fixed outgoing COM momentum.

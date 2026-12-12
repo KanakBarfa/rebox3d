@@ -1000,6 +1000,282 @@ static int TestRelativisticRevoluteLimits( void )
 	return 0;
 }
 
+static int TestRelativisticSphericalLimits( void )
+{
+	for ( int twist = 0; twist < 2; ++twist )
+	{
+		r3WorldDef def = r3DefaultWorldDef();
+		def.relativityMode = r3_relativitySpecial;
+		def.speedOfLight = 10.0;
+		def.gravity = r3Vec3_zero;
+		r3WorldId world = r3CreateWorld( &def );
+
+		r3BodyDef baseDef = r3DefaultBodyDef();
+		baseDef.type = r3_kinematicBody;
+		baseDef.linearVelocity.x = 6.0f;
+		r3BodyId a = r3CreateBody( world, &baseDef );
+		r3BodyId b = CreateRelativisticJointBody( world, 0.0f, 6.0f );
+
+		r3SphericalJointDef ball = r3DefaultSphericalJointDef();
+		ball.base.bodyIdA = a;
+		ball.base.bodyIdB = b;
+		ball.enableMotor = true;
+		ball.maxMotorTorque = 80.0f;
+		ball.motorVelocity = twist ? (r3Vec3){ 0.0f, 0.0f, 3.0f } : (r3Vec3){ 3.0f, 0.0f, 0.0f };
+		ball.enableConeLimit = !twist;
+		ball.coneAngle = 0.2f;
+		ball.enableTwistLimit = twist;
+		ball.lowerTwistAngle = -0.15f;
+		ball.upperTwistAngle = 0.2f;
+		r3JointId joint = r3CreateSphericalJoint( world, &ball );
+
+		float dt = 1.0f / 128.0f;
+		for ( int j = 0; j < 32; ++j )
+		{
+			r3World_Step( world, dt, 4 );
+			float angle = twist ? r3SphericalJoint_GetTwistAngle( joint )
+								: r3SphericalJoint_GetConeAngle( joint );
+			ENSURE( angle <= 0.201f );
+			ENSURE( r3Length( r3SphericalJoint_GetMotorTorque( joint ) ) <=
+					ball.maxMotorTorque + 1e-4f );
+		}
+		float angle = twist ? r3SphericalJoint_GetTwistAngle( joint )
+							: r3SphericalJoint_GetConeAngle( joint );
+		ENSURE_SMALL( angle - 0.2, 0.001 );
+
+		r3SphericalJoint_EnableMotor( joint, false );
+		r3SphericalJoint_EnableSpring( joint, true );
+		r3SphericalJoint_SetSpringHertz( joint, 4.0f );
+		r3SphericalJoint_SetSpringDampingRatio( joint, 1.0f );
+		for ( int j = 0; j < 128; ++j )
+		{
+			r3World_Step( world, dt, 4 );
+		}
+		angle = twist ? r3SphericalJoint_GetTwistAngle( joint )
+					  : r3SphericalJoint_GetConeAngle( joint );
+		ENSURE_SMALL( angle, 0.001 );
+		ENSURE( r3Length( r3SubPos( r3Body_GetPosition( b ), r3Body_GetPosition( a ) ) ) < 1e-4f );
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
+static int TestRelativisticParallelTorque( void )
+{
+	r3WorldDef def = r3DefaultWorldDef();
+	def.relativityMode = r3_relativitySpecial;
+	def.speedOfLight = 10.0;
+	def.gravity = r3Vec3_zero;
+	r3WorldId world = r3CreateWorld( &def );
+	r3BodyDef groundDef = r3DefaultBodyDef();
+	r3BodyId a = r3CreateBody( world, &groundDef );
+	r3BodyId b = CreateRelativisticJointBody( world, 0.0f, 8.0f );
+	r3Body_SetTransform( b, (r3Pos){ 0 }, r3MakeQuatFromAxisAngle( r3Vec3_axisY, 0.4f ) );
+
+	r3ParallelJointDef parallel = r3DefaultParallelJointDef();
+	parallel.base.bodyIdA = a;
+	parallel.base.bodyIdB = b;
+	parallel.hertz = 3.0f;
+	parallel.dampingRatio = 1.0f;
+	parallel.maxTorque = 10.0f;
+	r3JointId joint = r3CreateParallelJoint( world, &parallel );
+	r3Vec3 p = r3Body_GetMomentum( b );
+	bool torqueLimited = false;
+	for ( int i = 0; i < 256; ++i )
+	{
+		r3World_Step( world, 1.0f / 128.0f, 4 );
+		float torque = r3Length( r3Joint_GetConstraintTorque( joint ) );
+		ENSURE( torque <= parallel.maxTorque + 1e-4f );
+		torqueLimited |= torque > 0.99f * parallel.maxTorque;
+	}
+	ENSURE( torqueLimited );
+	r3Vec3 axis = r3RotateVector( r3Body_GetRotation( b ), r3Vec3_axisZ );
+	ENSURE( r3Length( r3Sub( axis, r3Vec3_axisZ ) ) < 0.001f );
+	ENSURE( r3LengthSquared( r3Sub( p, r3Body_GetMomentum( b ) ) ) == 0.0f );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int TestRelativisticPrismaticRail( void )
+{
+	r3WorldDef def = r3DefaultWorldDef();
+	def.relativityMode = r3_relativitySpecial;
+	def.speedOfLight = 10.0;
+	def.maxGamma = 1.25;
+	def.gravity = r3Vec3_zero;
+	r3WorldId world = r3CreateWorld( &def );
+	r3BodyDef groundDef = r3DefaultBodyDef();
+	r3BodyId a = r3CreateBody( world, &groundDef );
+	r3BodyId b = CreateRelativisticJointBody( world, 0.0f, 0.0f );
+	r3PrismaticJointDef slider = r3DefaultPrismaticJointDef();
+	slider.base.bodyIdA = a;
+	slider.base.bodyIdB = b;
+	const r3Quat turn = { { 0.0f, 0.0f, 0.7071067812f }, 0.7071067812f };
+	slider.base.localFrameA.q = turn;
+	slider.base.localFrameB.q = turn;
+	slider.enableMotor = true;
+	slider.motorSpeed = 20.0f;
+	slider.maxMotorForce = 1000.0f;
+	r3JointId joint = r3CreatePrismaticJoint( world, &slider );
+
+	float dt = 1.0f / 32.0f;
+	r3World_Step( world, dt, 1 );
+	ENSURE_SMALL( r3PrismaticJoint_GetSpeed( joint ) - 6.0, 2e-5 );
+	ENSURE( r3Body_GetGamma( b ) <= def.maxGamma + 1e-10 );
+	r3PrismaticJoint_SetLimits( joint, -0.2f, 0.25f );
+	r3PrismaticJoint_EnableLimit( joint, true );
+	for ( int i = 0; i < 4; ++i )
+	{
+		r3World_Step( world, dt, 4 );
+		ENSURE( r3PrismaticJoint_GetTranslation( joint ) <= 0.2501f );
+		ENSURE( fabsf( r3PrismaticJoint_GetMotorForce( joint ) ) <= slider.maxMotorForce );
+	}
+	ENSURE_SMALL( r3PrismaticJoint_GetTranslation( joint ) - 0.25, 1e-4 );
+	r3PrismaticJoint_SetMotorSpeed( joint, -20.0f );
+	for ( int i = 0; i < 8; ++i )
+	{
+		r3World_Step( world, dt, 4 );
+		ENSURE( r3PrismaticJoint_GetTranslation( joint ) >= -0.2001f );
+	}
+	ENSURE_SMALL( r3PrismaticJoint_GetTranslation( joint ) + 0.2, 1e-4 );
+	r3PrismaticJoint_EnableMotor( joint, false );
+	r3PrismaticJoint_EnableSpring( joint, true );
+	r3PrismaticJoint_SetSpringHertz( joint, 3.0f );
+	r3PrismaticJoint_SetSpringDampingRatio( joint, 1.0f );
+	r3PrismaticJoint_SetTargetTranslation( joint, 0.1f );
+	for ( int i = 0; i < 48; ++i )
+	{
+		r3World_Step( world, dt, 4 );
+	}
+	ENSURE_SMALL( r3PrismaticJoint_GetTranslation( joint ) - 0.1, 1e-3 );
+	ENSURE_SMALL( r3Body_GetPosition( b ).x, 1e-4 );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int TestRelativisticCharacterJoints( void )
+{
+	r3WorldDef def = r3DefaultWorldDef();
+	def.relativityMode = r3_relativitySpecial;
+	def.speedOfLight = 10.0;
+	def.gravity = r3Vec3_zero;
+	def.enableSleep = false;
+	r3WorldId world = r3CreateWorld( &def );
+
+	r3BodyDef groundDef = r3DefaultBodyDef();
+	r3BodyId ground = r3CreateBody( world, &groundDef );
+	r3BodyId character = CreateRelativisticJointBody( world, 0.0f, 0.0f );
+	r3Body_SetAngularVelocity( character, (r3Vec3){ 0.0f, 1.0f, 0.0f } );
+	r3MoverJointDef mover = r3DefaultMoverJointDef();
+	mover.base.bodyIdA = ground;
+	mover.base.bodyIdB = character;
+	mover.linearVelocity = (r3Vec3){ 3.0f, 8.0f, 4.0f };
+	mover.maxForce = 30.0f;
+	r3JointId joint = r3CreateMoverJoint( world, &mover );
+	for ( int i = 0; i < 32; ++i )
+	{
+		r3World_Step( world, 1.0f / 64.0f, 4 );
+		ENSURE( r3Length( r3Joint_GetConstraintForce( joint ) ) <= mover.maxForce + 1e-3f );
+	}
+	r3Vec3 velocity = r3Body_GetLinearVelocity( character );
+	ENSURE( r3Length( r3Sub( velocity, (r3Vec3){ 3.0f, 0.0f, 4.0f } ) ) < 1e-4f );
+	ENSURE_SMALL( r3Length( r3Body_GetAngularVelocity( character ) ) - 1.0, 1e-4 );
+
+	r3DestroyJoint( joint, true );
+	r3Body_SetTransform( character, (r3Pos){ 0.0, 0.6, 0.0 }, r3Quat_identity );
+	r3Body_SetLinearVelocity( character, (r3Vec3){ 6.0f, 0.0f, 0.0f } );
+	r3Body_SetAngularVelocity( character, r3Vec3_zero );
+	r3Body_SetMotionLocks(
+		character, (r3MotionLocks){ .angularX = true, .angularY = true, .angularZ = true } );
+	r3Body_SetMassData( character, (r3MassData){ .mass = 1.0f } );
+	r3PogoJointDef spring = r3DefaultPogoJointDef();
+	spring.base.bodyIdA = ground;
+	spring.base.bodyIdB = character;
+	spring.normal = r3Vec3_axisY;
+	spring.restLength = 1.0f;
+	spring.hertz = 3.0f;
+	spring.dampingRatio = 1.0f;
+	spring.maxCompressionForce = 40.0f;
+	spring.maxTensionForce = 20.0f;
+	joint = r3CreatePogoJoint( world, &spring );
+	double px = r3Body_GetMomentum( character ).x;
+	bool loaded = false;
+	for ( int i = 0; i < 320; ++i )
+	{
+		r3Body_ApplyForceToCenter( character, (r3Vec3){ 0.0f, -8.0f, 0.0f }, true );
+		r3World_Step( world, 1.0f / 64.0f, 4 );
+		float force = r3Joint_GetConstraintForce( joint ).y;
+		ENSURE( force <= spring.maxCompressionForce + 1e-4f &&
+				force >= -spring.maxTensionForce - 1e-4f );
+		loaded |= force > 1.0f;
+	}
+	ENSURE( loaded );
+	ENSURE_SMALL( r3PogoJoint_GetCurrentLength( joint ) - spring.restLength, 0.002 );
+	ENSURE_SMALL( r3Body_GetMomentum( character ).x - px, 1e-6 );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+static int TestRelativisticWheel( void )
+{
+	for ( int steering = 0; steering < 2; ++steering )
+	{
+		r3WorldDef def = r3DefaultWorldDef();
+		def.relativityMode = r3_relativitySpecial;
+		def.speedOfLight = 10.0;
+		def.gravity = r3Vec3_zero;
+		def.enableSleep = false;
+		r3WorldId world = r3CreateWorld( &def );
+
+		r3BodyDef chassisDef = r3DefaultBodyDef();
+		chassisDef.type = r3_kinematicBody;
+		chassisDef.linearVelocity.z = 6.0f;
+		r3BodyId a = r3CreateBody( world, &chassisDef );
+		r3BodyId b = CreateRelativisticJointBody( world, 0.07f, 0.0f );
+		r3Body_SetLinearVelocity( b, chassisDef.linearVelocity );
+		r3WheelJointDef wheel = r3DefaultWheelJointDef();
+		wheel.base.bodyIdA = a;
+		wheel.base.bodyIdB = b;
+		wheel.enableSpinMotor = true;
+		wheel.spinSpeed = 3.0f;
+		wheel.maxSpinTorque = 50.0f;
+		wheel.enableSuspensionSpring = true;
+		wheel.suspensionHertz = 4.0f;
+		wheel.suspensionDampingRatio = 1.0f;
+		wheel.enableSuspensionLimit = true;
+		wheel.lowerSuspensionLimit = -0.08f;
+		wheel.upperSuspensionLimit = 0.08f;
+		wheel.enableSteering = steering != 0;
+		wheel.steeringHertz = 4.0f;
+		wheel.steeringDampingRatio = 1.0f;
+		wheel.maxSteeringTorque = 60.0f;
+		wheel.targetSteeringAngle = 0.3f;
+		wheel.enableSteeringLimit = true;
+		wheel.lowerSteeringLimit = -0.18f;
+		wheel.upperSteeringLimit = 0.18f;
+		r3JointId joint = r3CreateWheelJoint( world, &wheel );
+		for ( int i = 0; i < 96; ++i )
+		{
+			if ( i < 16 )
+			{
+				r3Body_ApplyForceToCenter( b, (r3Vec3){ 60.0f, 0.0f, 0.0f }, true );
+			}
+			r3World_Step( world, 1.0f / 128.0f, 4 );
+			ENSURE( fabsf( r3WheelJoint_GetSteeringAngle( joint ) ) <=
+					wheel.upperSteeringLimit + 0.002f );
+			ENSURE( fabsf( r3WheelJoint_GetSpinTorque( joint ) ) <= wheel.maxSpinTorque + 1e-4f );
+			ENSURE( fabs( r3Body_GetPosition( b ).x ) <= wheel.upperSuspensionLimit + 0.002 );
+		}
+		ENSURE_SMALL( r3WheelJoint_GetSpinSpeed( joint ) - wheel.spinSpeed, 0.005 );
+		ENSURE_SMALL( r3WheelJoint_GetSteeringAngle( joint ) -
+						  ( steering ? wheel.upperSteeringLimit : 0.0f ),
+					  0.002 );
+		ENSURE_SMALL( r3Body_GetPosition( b ).x, 0.002 );
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
 int JointTest( void )
 {
 	RUN_SUBTEST( TestParallelJoint );
@@ -1009,6 +1285,11 @@ int JointTest( void )
 	RUN_SUBTEST( TestRelativisticAcceleratingWeld );
 	RUN_SUBTEST( TestRelativisticMotorFrame );
 	RUN_SUBTEST( TestRelativisticRevoluteLimits );
+	RUN_SUBTEST( TestRelativisticSphericalLimits );
+	RUN_SUBTEST( TestRelativisticParallelTorque );
+	RUN_SUBTEST( TestRelativisticPrismaticRail );
+	RUN_SUBTEST( TestRelativisticCharacterJoints );
+	RUN_SUBTEST( TestRelativisticWheel );
 	RUN_SUBTEST( TestFilterJoint );
 	RUN_SUBTEST( TestMotorJoint );
 	RUN_SUBTEST( TestMoverJoint );

@@ -12,9 +12,9 @@ ReBox3d is a 3D physics engine with a Box3D-style C API. The release goal is spe
 | Stage 3 · Elastic sphere impacts | Complete. The scalar world solver advances smooth sphere pairs to swept contact and resolves their elastic response. Head-on and oblique solutions, boosted four-momentum, and accelerated impact convergence pass. | Wider contact coverage in Stage 5. |
 | Stage 4 · Inelastic sphere impacts | Complete. The scalar sphere solver stores dissipated energy as heat, updates invariant mass and inertia, and passes four-momentum audits in the COM and boosted lab frames. | Dissipative friction and spin in Stage 6. |
 | Stage 5 · Shapes, queries, and contact coverage | Complete. Contracted convex queries and sweeps, frictionless persistent normal constraints, multipoint hull manifolds, connected elastic swept impacts, and moving sensor sweeps have regression coverage. | Spin, friction, and joints in Stage 6. |
-| Stage 6 · Spin, friction, and joints | In progress. Proper-time spin, spin-aware persistent contacts, static-support frictional heating, and scalar distance, weld, revolute, and motor joints have regression coverage. | Moving-frame friction, the remaining joint types, and wide-path validation. |
-| Geometry and constraints | Solid queries, contacts, and the supported joint anchors use lab-time contraction. Persistent contact, swept collision, and supported joint impulses work in canonical momentum. | Remaining Stage 6 constraint coverage. |
-| Energy and replay | Body getters expose heat and translational energy. The SR step budget reports applied-force and swept moving-wall work, linear damping, speed-cap losses, swept impact heat, and frictional heat from static supports. The classical recording path and tests exist. | Preserve SR configuration and state through replay and checkpoints. |
+| Stage 6 · Spin, friction, and joints | Complete for the documented scalar model. Proper-time spin, spin-aware persistent contacts, contact-frame friction and heat, and every velocity-solving joint type have regression coverage. | Release parity and performance in Stage 7. |
+| Geometry and constraints | Solid queries, contacts, and joint anchors use lab-time contraction in supported configurations. Scalar contact, swept collision, and joint impulses work in canonical momentum. | Release compatibility and performance validation. |
+| Energy and replay | Body getters expose heat and translational energy. The SR step budget reports applied-force and moving-support work, linear damping, speed-cap losses, swept impact heat, and persistent sliding heat. The classical recording path and tests exist. | Preserve SR configuration and state through replay and checkpoints. |
 
 Keep the local `box3d/` reference untouched. Record the upstream revision and build settings for comparisons. Commit each roadmap stage when its exit criteria pass. Keep the remaining criteria visible for stages still in progress.
 
@@ -140,17 +140,15 @@ The [simulation guide](docs/simulation.md#contracted-contacts-and-sweeps) descri
 
 ## Stage 6 · Spin, friction, and joints
 
-The [simulation guide](docs/simulation.md#rest-frame-spin) specifies the body tetrad, spin, and equal-time geometry. The first increment implements proper-time Euler rotation and Fermi–Walker transport for force-driven motion. Analytic tests cover Thomas precession, torque-free spin, and boosted point velocity.
+The [simulation guide](docs/simulation.md#rest-frame-spin) specifies the body tetrad, spin, equal-time geometry, contact-frame friction, and joint conventions.
 
-The persistent scalar contact solver uses the same spin kinematics and applies torque from off-center contact impulses. Sliding friction on stationary supports converts lost translational and rotational energy into heat. Distance, revolute, motor, and weld use contracted anchors and canonical scalar impulses. Tests measure anchor and frame errors under acceleration, motor speed and force, and geometric limits.
+**Verified exit criteria**
 
-Moving-frame friction and the remaining Box3D joint types are the next compatibility work. Validate the scalar paths before enabling wide solvers.
+- Circular-orbit Thomas precession and torque-free symmetric-top spin match analytic references. Boosted point velocity and swept impact tests exercise the proper-time rate before and after a momentum change.
+- Spin-aware persistent constraints apply off-center torque. Sliding fixtures verify the Coulomb bound, rolling transition, heat, prescribed support work, and the difference between the lab and contact frames. Two-body contact tests check equal-and-opposite impulses and the spin-inclusive energy audit at rest and under boosts.
+- Distance and weld tests measure contracted anchor errors under acceleration. Revolute, spherical, parallel, prismatic, motor, wheel, mover, and pogo fixtures cover their axes, limits, springs, or torque and force bounds. Filter joints retain collision-pair control.
+- The classical compatibility suite and the scalar SR regressions pass in default, SIMD-disabled, and double-precision builds, with ASan/UBSan coverage. Stage 7 tracks wide-path performance and release parity.
 
-**Exit criteria**
-
-- Thomas precession and torque-free spin match analytic or independently integrated references. Contact friction exercises tangential impulses and the internal-energy audit.
-- Joint anchors, limits, springs, and motors use their documented frames and respect the supported speed bounds. Accelerating distance and weld scenarios make the rigid-body approximation measurable.
-- Verify scalar behavior before enabling wide paths and validate remaining joint types against the compatibility checklist.
 
 ## Stage 7 · SR release and default transition
 

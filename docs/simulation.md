@@ -255,9 +255,11 @@ impulse model. The persistent scalar contact solver includes spin.
 Geometry is a quasi-rigid equal-lab-time slice. Let `C` be the contraction
 map at the center and `r` a local offset from the center of mass after
 quaternion rotation. The modeled offset on the slice is `C r`.
-The point velocity getters hold the boost fixed and return the center
-velocity plus `C (spin × r) / γ`. The world-point getter takes a point on
-the lab slice, such as a local point mapped through `r3Body_GetAffineTransform`.
+The point velocity getters hold the boost fixed. They add `C (spin × r) / γ`
+to the center velocity of a dynamic body, or `C (spin × r)` for prescribed
+kinematic spin measured per second of lab time. The world-point getter
+takes a point on the lab slice, such as a local point mapped through
+`r3Body_GetAffineTransform`.
 With contraction disabled, `C` is the identity. These instantaneous
 estimates omit changes in the boost during acceleration.
 They approximate rotation when local surface motion is small compared with
@@ -318,8 +320,9 @@ each drift segment and updated at an impulse.
 #### Per-step energy budget
 
 `r3World_GetEnergyBudget` reports the latest step's signed lab-frame
-work from applied forces (including uniform-force gravity) and swept impacts
-with prescribed moving walls. It also reports linear damping and speed-cap
+work from applied forces (including uniform-force gravity), swept impacts
+with prescribed moving walls, and sliding friction on prescribed supports.
+It also reports linear damping and speed-cap
 losses. Integration measures force, damping, and capping in that order before
 each drift. The budget also includes capping after a relativistic contact
 impulse. `heatAdded` sums each body's rest-frame heat increment.
@@ -386,23 +389,30 @@ point-speed targets at fixed rest mass. Contacts with conveyor velocities,
 rolling resistance, translational locks, or attached joints use the
 classical constraint path.
 
-#### Sliding friction on static supports
+#### Sliding friction in the contact frame
 
-For a stationary support, the contact frame is the lab. At each loaded point,
-the scalar solver opposes tangential slip with an impulse limited by
-`friction * normalImpulse`. It holds the contraction and orientation fixed
-during the impulse, and limits the impulse to the amount needed to stop the
-slip component along that direction. The impulse changes both lab momentum
-and rest-frame angular momentum.
+For a prescribed support, the contact frame moves with the material point
+at the contact. A stationary support uses the lab frame. A pair of dynamic
+bodies uses the center-of-momentum frame of the two bodies, including spin
+energy in that frame calculation.
 
-When energy accounting is enabled, the solver compares the incoming and
-outgoing values of `hypot(c |p|, m c² + Kspin)`, where `m` includes stored heat
-and `Kspin` is the rest-frame rotational kinetic energy. It adds the dissipated
-energy as rest-frame heat while preserving outgoing spatial momentum and
-angular momentum. This formula is used for the friction audit.
-`r3Body_GetTotalEnergy` continues to report mass-shell energy including heat.
-Contacts with a nonstatic support use the classical friction path.
+At each loaded point, the solver maps the contact plane and velocities into
+the frozen frame and opposes tangential slip. The Coulomb bound is the
+friction coefficient times the transformed normal impulse. The solver
+maps the selected tangent back to the lab, limits the impulse along it to
+stop the projected slip, and restricts the impulse to the common range
+allowed by the bodies' speed caps. An oblique boost can give this lab
+impulse a component along the lab normal. The normal and tangential passes
+hold their geometry fixed for the substep. The approximation requires
+subluminal point velocities.
 
+The friction audit uses `hypot(c |p|, m c² + Kspin)`, where `m` includes
+stored heat and `Kspin` is the rest-frame rotational kinetic energy.
+Prescribed supports do lab work `v_contact · Δp`. A dynamic pair exchanges
+equal-and-opposite lab momentum and shares its loss as equal energy
+increments in the frozen contact frame. Heat increases rest mass and
+inertia while preserving the outgoing spatial and spin momenta.
+`r3Body_GetTotalEnergy` reports mass-shell energy including heat.
 
 Sensor overlaps use contracted visitor geometry. Swept tests cover relative
 translation for convex sensors and linear passage through static mesh and
@@ -414,8 +424,8 @@ use contracted convex targets.
 
 ### Relativistic joints
 
-Distance, weld, revolute, and motor joints use scalar momentum rows for
-massive dynamic bodies with free translation. Static and prescribed
+All velocity-solving joint types have scalar momentum rows for massive
+dynamic bodies with free translation. Static and prescribed
 kinematic endpoints are supported. Anchor positions are evaluated as
 contracted offsets from each center of mass on the same lab-time slice.
 Angular constraints compare the instantaneous body rotations in their
@@ -423,14 +433,22 @@ lab-aligned rest-frame axes. Motor velocity targets are relative lab-time
 rates. A linear impulse is restricted to the common range that keeps both
 endpoints within their translational speed limits.
 
-The distance joint's length getter uses the same contracted anchors as its
-solver. Its spring, limits, and motor use the lab time step. The revolute
-joint uses the lab-aligned z-axis of frame A for its motor and twist limits.
-Weld and motor joints constrain the relative anchor motion and orientation
-with independent linear and angular softness. Parallel, prismatic,
-spherical, wheel, mover, and pogo joints still use the classical solver,
-as do joint configurations with translational locks. Filter joints
-control collision pairing.
+| Joint | Frame and supported behavior |
+| --- | --- |
+| Distance | Contracted-anchor length, spring, limits, and motor along the separation. |
+| Revolute | Shared anchor, alignment, twist spring and limits, and motor about frame A's z-axis. |
+| Spherical | Shared anchor, relative orientation spring, cone and twist limits, and a lab-axis angular motor. |
+| Weld and motor | Independent linear and angular rows for relative pose or velocity. |
+| Parallel | Torque-limited alignment of the two frame z-axes. |
+| Prismatic | Lab translation along frame A's x-axis with aligned orientation, spring, limits, and motor. |
+| Wheel | Suspension along frame A's x-axis, spin about frame B's z-axis, and optional steering around frame A's x-axis. |
+| Mover and pogo | A center-applied motor in frame B's xz plane. Pogo measures compression along frame B's y-axis and applies its impulse along the prescribed lab normal. |
+| Filter | Collision pairing control. |
+
+Distance, prismatic, and pogo getters use the contracted anchors. The
+prismatic speed getter also accounts for rotation of its rail axis. Joint
+configurations with translational locks or massless dynamic endpoints
+use the classical solver.
 
 The solver takes contraction and orientation as fixed when evaluating an
 impulse. Acceleration can change the contracted anchor separation between
