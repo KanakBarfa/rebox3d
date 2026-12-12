@@ -36,7 +36,10 @@ bool r3KinematicWallSupportsSweep( const r3World* world, const r3Shape* moving,
 								   const r3Shape* wall );
 struct r3Contact;
 bool r3ContactUsesSweptWall( r3World* world, const struct r3Contact* contact, int triangleIndex );
-void r3WakeRelativisticImpactTargets( r3World* world, float timeStep );
+void r3PrepareSleepingImpacts( r3StepContext* context, int awakeCount );
+void r3FinishSleepingImpacts( r3StepContext* context );
+r3BodySim* r3ImpactSim( r3StepContext* context, int index );
+r3BodyState* r3ImpactState( r3StepContext* context, int index );
 void r3IntegrateRelativisticImpactDrift( r3StepContext* context );
 void r3PrepareRelativisticNormals( r3StepContext* context );
 void r3SolveRelativisticNormals( r3StepContext* context, bool firstSubstep );
@@ -69,10 +72,12 @@ typedef struct r3StaticFlight
 	r3Vec3d velocity;
 	double horizon;
 	const struct r3Contraction* beforeKick;
-	bool prediction;
 } r3StaticFlight;
 
 r3StaticImpact r3SweepImpactAgainstStatics( r3World* world, r3BodySim* sim, int shapeId,
 											r3StaticFlight flight );
+struct r3EnergyBudget;
+void r3KickRelativisticBody( const r3World* world, const r3Body* body, r3BodySim* sim,
+							 r3BodyState* state, float h, struct r3EnergyBudget* budget );
 void r3SyncRelativisticSolverVelocity( const r3World* world, const r3Body* body, r3BodySim* sim,
 									   r3BodyState* state );

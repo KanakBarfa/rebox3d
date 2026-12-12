@@ -93,6 +93,40 @@ void r3SyncRelativisticSolverVelocity( const r3World* world, const r3Body* body,
 }
 
 // Integrate velocities, apply damping, and gyroscopic torque
+void r3KickRelativisticBody( const r3World* world, const r3Body* body, r3BodySim* sim,
+							 r3BodyState* state, float h, r3EnergyBudget* budget )
+{
+	double speedOfLight = world->speedOfLight;
+	double m = r3BodyMomentumMass( body, sim, speedOfLight );
+	r3Vec3d force = r3ToVec3d( sim->force );
+	if ( world->gravityModel == r3_gravityModelUniformForce )
+	{
+		force = r3Add3d( force,
+						 r3Scale3d( m * (double)sim->gravityScale, r3ToVec3d( world->gravity ) ) );
+	}
+
+	force = r3ApplyLinearMotionLocks( state->flags, force );
+	r3Vec4d beforeKick = sim->momentum;
+	r3Vec3d p = r3Add3d( r3SpatialMomentum( sim->momentum ), r3Scale3d( (double)h, force ) );
+	r3Vec3d kickedMomentum = p;
+	double dampingFactor = 1.0 / ( 1.0 + (double)h * (double)sim->linearDamping );
+	p = r3Scale3d( dampingFactor, p );
+	r3Vec4d momentum = r3MomentumFromSpatial( p, m, speedOfLight );
+	sim->momentum =
+		r3ClampMomentum( momentum, m, speedOfLight, world->maxGamma, world->maxLinearSpeed );
+	if ( budget != NULL )
+	{
+		r3Vec4d kicked = r3MomentumFromSpatial( kickedMomentum, m, speedOfLight );
+		budget->externalWork += r3EnergyChangeAtFixedMass( beforeKick, kicked, speedOfLight );
+		budget->dampingLoss += r3EnergyChangeAtFixedMass( momentum, kicked, speedOfLight );
+		budget->speedCapLoss += r3EnergyChangeAtFixedMass( sim->momentum, momentum, speedOfLight );
+	}
+	if ( sim->momentum.x != p.x || sim->momentum.y != p.y || sim->momentum.z != p.z )
+	{
+		state->flags |= r3_isSpeedCapped;
+	}
+}
+
 static void r3IntegrateVelocitiesTask( r3SolverBlock block, r3StepContext* context )
 {
 	r3TracyCZoneNC( integrate_velocity, "IntVel", r3_colorDeepPink, true );
@@ -107,7 +141,6 @@ static void r3IntegrateVelocitiesTask( r3SolverBlock block, r3StepContext* conte
 	const r3World* world = context->world;
 	bool isSpecialRelativity = world->relativityMode == r3_relativitySpecial;
 	double speedOfLight = world->speedOfLight;
-	bool isUniformForceGravity = world->gravityModel == r3_gravityModelUniformForce;
 	bool isGravityOff = world->gravityModel == r3_gravityModelOff;
 
 	for ( int i = block.startIndex; i < block.startIndex + block.count; ++i )
@@ -135,43 +168,13 @@ static void r3IntegrateVelocitiesTask( r3SolverBlock block, r3StepContext* conte
 
 			if ( body->type == r3_dynamicBody && body->mass > 0.0f )
 			{
-				double m = r3BodyMomentumMass( body, sim, speedOfLight );
-				r3Vec3d force = r3ToVec3d( sim->force );
-				if ( isUniformForceGravity )
-				{
-					force = r3Add3d(
-						force, r3Scale3d( m * (double)sim->gravityScale, r3ToVec3d( gravity ) ) );
-				}
-
-				force = r3ApplyLinearMotionLocks( state->flags, force );
-				r3Vec4d beforeKick = sim->momentum;
 				if ( context->impactDrifts != NULL )
 				{
-					context->impactDrifts[i].beforeKick = beforeKick;
+					context->impactDrifts[i].beforeKick = sim->momentum;
 				}
-				r3Vec3d p =
-					r3Add3d( r3SpatialMomentum( sim->momentum ), r3Scale3d( (double)h, force ) );
-				r3Vec3d kickedMomentum = p;
-				double dampingFactor = 1.0 / ( 1.0 + (double)h * (double)sim->linearDamping );
-				p = r3Scale3d( dampingFactor, p );
-				r3Vec4d momentum = r3MomentumFromSpatial( p, m, speedOfLight );
-				sim->momentum = r3ClampMomentum( momentum, m, speedOfLight, world->maxGamma,
-												 world->maxLinearSpeed );
-				if ( context->energyBudgets != NULL )
-				{
-					r3EnergyBudget* budget = context->energyBudgets + i;
-					r3Vec4d kicked = r3MomentumFromSpatial( kickedMomentum, m, speedOfLight );
-					budget->externalWork +=
-						r3EnergyChangeAtFixedMass( beforeKick, kicked, speedOfLight );
-					budget->dampingLoss +=
-						r3EnergyChangeAtFixedMass( momentum, kicked, speedOfLight );
-					budget->speedCapLoss +=
-						r3EnergyChangeAtFixedMass( sim->momentum, momentum, speedOfLight );
-				}
-				if ( sim->momentum.x != p.x || sim->momentum.y != p.y || sim->momentum.z != p.z )
-				{
-					state->flags |= r3_isSpeedCapped;
-				}
+				r3KickRelativisticBody( world, body, sim, state, h,
+										context->energyBudgets != NULL ? context->energyBudgets + i
+																	   : NULL );
 			}
 
 			v = r3SolverVelocityFromMomentum( sim->momentum, speedOfLight );
@@ -651,10 +654,6 @@ static bool r3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 		if ( world->preSolveFcn != NULL &&
 			 ( ( shape->flags | fastShape->flags ) & r3_enablePreSolveEvents ) != 0 )
 		{
-			if ( continuousContext->staticFlight.prediction )
-			{
-				return true;
-			}
 			r3ShapeId shapeIdA = { shape->id + 1, world->worldId, shape->generation };
 			r3ShapeId shapeIdB = { fastShape->id + 1, world->worldId, fastShape->generation };
 			r3Pos point = r3OffsetPos( continuousContext->base, output.point );
@@ -1797,6 +1796,8 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 		return;
 	}
 
+	r3PrepareSleepingImpacts( stepContext, awakeBodyCount );
+
 	// Solve constraints using graph coloring
 	{
 		r3TracyCZoneNC( solver_setup, "Solver Setup", r3_colorDarkOrange, true );
@@ -1815,7 +1816,7 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 		bool hasStaticTargets =
 			world->enableContinuous && world->broadPhase.trees[r3_staticBody].proxyCount > 0;
 		if ( world->relativityMode == r3_relativitySpecial &&
-			 ( awakeBodyCount > 1 || hasStaticTargets ) )
+			 ( awakeBodyCount > 1 || hasStaticTargets || stepContext->sleepingImpacts != NULL ) )
 		{
 			size_t size = awakeBodyCount * sizeof( r3ImpactDrift );
 			stepContext->impactDrifts =
@@ -2705,4 +2706,5 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 		world->profile.sleepIslands = r3GetMilliseconds( sleepTicks );
 		r3TracyCZoneEnd( sleep_islands );
 	}
+	r3FinishSleepingImpacts( stepContext );
 }

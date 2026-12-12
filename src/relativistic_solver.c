@@ -350,11 +350,200 @@ static const r3Shape* r3FirstImpactShape( const r3World* world, const r3Body* bo
 	return NULL;
 }
 
-static void r3AdvanceImpactBodies( r3StepContext* context, int count, double time )
+typedef struct r3ImpactSleeper
 {
-	for ( int i = 0; i < count; ++i )
+	r3BodySim sim;
+	r3BodyState state;
+	r3ImpactDrift drift;
+	r3EnergyBudget budget;
+	uint64_t queryStamp;
+	bool active;
+} r3ImpactSleeper;
+
+// CCD owns these records until the prepared solver batches are finished.
+typedef struct r3SleepingImpacts
+{
+	int awakeCount;
+	int count;
+	int activeCount;
+	int* active;
+	r3ImpactSleeper* bodies;
+	int* bodyIndices;
+	uint64_t queryStamp;
+} r3SleepingImpacts;
+
+static r3ImpactSleeper* r3GetImpactSleeper( r3StepContext* context, int index )
+{
+	r3SleepingImpacts* sleeping = context->sleepingImpacts;
+	return sleeping != NULL && index >= sleeping->awakeCount
+			   ? sleeping->bodies + index - sleeping->awakeCount
+			   : NULL;
+}
+
+r3BodySim* r3ImpactSim( r3StepContext* context, int index )
+{
+	r3ImpactSleeper* sleeper = r3GetImpactSleeper( context, index );
+	return sleeper != NULL ? &sleeper->sim : context->sims + index;
+}
+
+r3BodyState* r3ImpactState( r3StepContext* context, int index )
+{
+	r3ImpactSleeper* sleeper = r3GetImpactSleeper( context, index );
+	return sleeper != NULL ? &sleeper->state : context->states + index;
+}
+
+static r3ImpactDrift* r3GetImpactDrift( r3StepContext* context, int index )
+{
+	r3ImpactSleeper* sleeper = r3GetImpactSleeper( context, index );
+	return sleeper != NULL ? &sleeper->drift : context->impactDrifts + index;
+}
+
+static r3EnergyBudget* r3ImpactBudget( r3StepContext* context, int index )
+{
+	r3ImpactSleeper* sleeper = r3GetImpactSleeper( context, index );
+	return sleeper != NULL ? &sleeper->budget : context->energyBudgets + index;
+}
+
+static int r3ImpactActiveCount( r3StepContext* context, int awakeCount )
+{
+	return awakeCount +
+		   ( context->sleepingImpacts != NULL ? context->sleepingImpacts->activeCount : 0 );
+}
+
+static int r3ImpactActiveIndex( r3StepContext* context, int awakeCount, int i )
+{
+	return i < awakeCount ? i : context->sleepingImpacts->active[i - awakeCount];
+}
+
+static r3AABB r3ImpactDriftBounds( const r3BodySim* sim, const r3ImpactDrift* drift,
+								   double horizon );
+
+void r3PrepareSleepingImpacts( r3StepContext* context, int awakeCount )
+{
+	r3World* world = context->world;
+	if ( world->relativityMode != r3_relativitySpecial )
 	{
-		r3ImpactDrift* drift = context->impactDrifts + i;
+		return;
+	}
+	int capacity = 0;
+	for ( int i = r3_firstSleepingSet; i < world->solverSets.count; ++i )
+	{
+		capacity += world->solverSets.data[i].bodySims.count;
+	}
+	if ( capacity == 0 )
+	{
+		return;
+	}
+	r3SleepingImpacts* sleeping =
+		r3StackAlloc( &world->stack, sizeof( r3SleepingImpacts ), "sleeping CCD" );
+	*sleeping = (r3SleepingImpacts){ .awakeCount = awakeCount };
+	sleeping->bodies =
+		r3StackAlloc( &world->stack, capacity * sizeof( r3ImpactSleeper ), "sleeping CCD bodies" );
+	sleeping->active =
+		r3StackAlloc( &world->stack, capacity * sizeof( int ), "activated CCD bodies" );
+	sleeping->bodyIndices = r3StackAlloc( &world->stack, world->bodies.count * sizeof( int ),
+										  "sleeping proxy body indices" );
+	for ( int id = 0; id < world->bodies.count; ++id )
+	{
+		sleeping->bodyIndices[id] = R3_NULL_INDEX;
+	}
+	// The drift reads sleeping proxies from the existing dynamic tree.
+	if ( world->userTreeTask != NULL )
+	{
+		world->finishTaskFcn( world->userTreeTask, world->userTaskContext );
+		world->userTreeTask = NULL;
+		--world->activeTaskCount;
+		r3ValidateNoMoved( &world->broadPhase );
+	}
+	context->sleepingImpacts = sleeping;
+
+	for ( int id = 0; id < world->bodies.count; ++id )
+	{
+		r3Body* body = world->bodies.data + id;
+		if ( body->setIndex < r3_firstSleepingSet )
+		{
+			continue;
+		}
+		const r3BodySim* sim = r3GetBodySim( world, body );
+		const r3Shape* shape = r3FirstImpactShape( world, body );
+		bool sphere = shape != NULL && r3IsRelativisticSphereBody( body, sim, shape );
+		if ( shape == NULL || ( !world->enableContinuous && !sphere ) )
+		{
+			continue;
+		}
+		r3ImpactSleeper* sleeper = sleeping->bodies + sleeping->count;
+		*sleeper = (r3ImpactSleeper){ .sim = *sim, .state = r3_identityBodyState };
+		sleeper->state.flags = body->flags;
+		sleeper->drift = (r3ImpactDrift){
+			.shape = shape,
+			.analyticSphere = sphere,
+			.beforeKick = sim->momentum,
+			.positionRoundoff = r3SpherePositionRoundoff( sim->center, (r3Vec3d){ 0 } ),
+			.radius = r3Length3d( r3ToVec3d( sim->maxExtent ) ) * ( 1.0 + 4.0 * FLT_EPSILON ) +
+					  R3_LINEAR_SLOP };
+		r3UpdateImpactMotion( world, body, sim, &sleeper->drift );
+		sleeping->bodyIndices[id] = sleeping->count;
+		++sleeping->count;
+	}
+}
+
+void r3FinishSleepingImpacts( r3StepContext* context )
+{
+	r3SleepingImpacts* sleeping = context->sleepingImpacts;
+	if ( sleeping == NULL )
+	{
+		return;
+	}
+	r3World* world = context->world;
+	for ( int i = 0; i < sleeping->activeCount; ++i )
+	{
+		r3ImpactSleeper* sleeper = r3GetImpactSleeper( context, sleeping->active[i] );
+		r3Body* body = world->bodies.data + sleeper->sim.bodyId;
+		r3WakeBody( world, body );
+		r3BodySim* sim = r3GetBodySim( world, body );
+		r3BodyState* state = world->solverSets.data[r3_awakeSet].bodyStates.data + body->localIndex;
+		*sim = sleeper->sim;
+		state->linearVelocity = sleeper->state.linearVelocity;
+		sim->center = r3OffsetPos( sim->center, sleeper->state.deltaPosition );
+		sim->transform.p = r3OffsetPos(
+			sim->center, r3Neg( r3RotateVector( sim->transform.q, sim->localCenter ) ) );
+		sim->center0 = sim->center;
+		sim->rotation0 = sim->transform.q;
+		sim->force = r3Vec3_zero;
+		sim->torque = r3Vec3_zero;
+		body->flags =
+			( body->flags & ~r3_isSpeedCapped ) | ( sleeper->state.flags & r3_isSpeedCapped );
+		sim->flags |= r3_hadTimeOfImpact;
+		for ( int id = body->headShapeId; id != R3_NULL_INDEX; )
+		{
+			r3Shape* shape = world->shapes.data + id;
+			shape->aabb = r3ComputeFatShapeAABB( shape, sim->transform, R3_SPECULATIVE_DISTANCE );
+			id = shape->nextShapeId;
+		}
+		r3RefreshBodyQueryBounds( world, body, sim );
+		body->bodyMoveIndex = world->bodyMoveEvents.count;
+		r3BodyMoveEvent event = { .userData = body->userData,
+								  .transform = sim->transform,
+								  .bodyId = { body->id + 1, world->worldId, body->generation } };
+		r3Array_Push( world->bodyMoveEvents, event );
+		world->energyBudget.externalWork += sleeper->budget.externalWork;
+		world->energyBudget.speedCapLoss += sleeper->budget.speedCapLoss;
+		world->energyBudget.heatAdded += sleeper->budget.heatAdded;
+	}
+	r3StackFree( &world->stack, sleeping->bodyIndices );
+	r3StackFree( &world->stack, sleeping->active );
+	r3StackFree( &world->stack, sleeping->bodies );
+	r3StackFree( &world->stack, sleeping );
+	context->sleepingImpacts = NULL;
+}
+
+static void r3AdvanceImpactBodies( r3StepContext* context, double time )
+{
+	int awakeCount = context->world->solverSets.data[r3_awakeSet].bodySims.count;
+	for ( int k = 0; k < r3ImpactActiveCount( context, awakeCount ); ++k )
+	{
+		int i = r3ImpactActiveIndex( context, awakeCount, k );
+		r3ImpactDrift* drift = r3GetImpactDrift( context, i );
 		if ( drift->shape != NULL )
 		{
 			if ( !drift->staticBlocked )
@@ -362,7 +551,15 @@ static void r3AdvanceImpactBodies( r3StepContext* context, int count, double tim
 				drift->displacement =
 					r3Add3d( drift->displacement, r3Scale3d( time, drift->motion.velocity ) );
 			}
-			context->sims[i].properTime += time * drift->inverseGamma;
+			r3ImpactSleeper* sleeper = r3GetImpactSleeper( context, i );
+			if ( sleeper == NULL )
+			{
+				r3ImpactSim( context, i )->properTime += time * drift->inverseGamma;
+			}
+			else if ( sleeper->active )
+			{
+				sleeper->sim.properTime += time * ( drift->inverseGamma - 1.0 );
+			}
 		}
 	}
 }
@@ -370,8 +567,8 @@ static void r3AdvanceImpactBodies( r3StepContext* context, int count, double tim
 static void r3SetImpactMomentum( r3StepContext* context, int index, r3Vec4d outgoing, double heat )
 {
 	r3World* world = context->world;
-	r3BodySim* sim = context->sims + index;
-	r3BodyState* state = context->states + index;
+	r3BodySim* sim = r3ImpactSim( context, index );
+	r3BodyState* state = r3ImpactState( context, index );
 	r3Body* body = world->bodies.data + sim->bodyId;
 	if ( heat != 0.0 )
 	{
@@ -389,7 +586,7 @@ static void r3SetImpactMomentum( r3StepContext* context, int index, r3Vec4d outg
 									 world->maxLinearSpeed );
 	if ( context->energyBudgets != NULL )
 	{
-		r3EnergyBudget* budget = context->energyBudgets + index;
+		r3EnergyBudget* budget = r3ImpactBudget( context, index );
 		budget->heatAdded += heat;
 		budget->speedCapLoss +=
 			r3EnergyChangeAtFixedMass( sim->momentum, outgoing, world->speedOfLight );
@@ -400,7 +597,14 @@ static void r3SetImpactMomentum( r3StepContext* context, int index, r3Vec4d outg
 	}
 	state->flags |= r3_hadTimeOfImpact;
 	state->linearVelocity = r3SolverVelocityFromMomentum( sim->momentum, world->speedOfLight );
-	r3ImpactDrift* drift = context->impactDrifts + index;
+	r3ImpactSleeper* sleeper = r3GetImpactSleeper( context, index );
+	if ( sleeper != NULL && !sleeper->active )
+	{
+		r3SleepingImpacts* sleeping = context->sleepingImpacts;
+		sleeper->active = true;
+		sleeping->active[sleeping->activeCount++] = index;
+	}
+	r3ImpactDrift* drift = r3GetImpactDrift( context, index );
 	drift->hadSphereImpact = true;
 	r3UpdateImpactMotion( world, body, sim, drift );
 }
@@ -418,8 +622,8 @@ static void r3ReportRelativisticHit( r3StepContext* context, int index,
 		return;
 	}
 
-	r3Vec3d point = r3Add3d( context->impactDrifts[index].displacement, impact->cast.point );
-	r3Pos center = context->sims[index].center;
+	r3Vec3d point = r3Add3d( r3GetImpactDrift( context, index )->displacement, impact->cast.point );
+	r3Pos center = r3ImpactSim( context, index )->center;
 	r3Vec3 normal = r3Vec3From3d( impact->cast.normal );
 	uint64_t materialA = a->material.userMaterialId;
 	if ( a->id > b->id )
@@ -616,315 +820,14 @@ static r3KinematicImpact r3CastKinematicImpact( r3World* world, const r3BodySim*
 	return best;
 }
 
-typedef struct r3ImpactWakePrediction
-{
-	r3Vec4d momentum;
-	double heat;
-	double horizon;
-	r3Vec3d displacement;
-	int bodyId;
-} r3ImpactWakePrediction;
-
-typedef struct r3WakeTarget
-{
-	int bodyId;
-	double time;
-} r3WakeTarget;
-
-static r3ConvexImpact r3PredictDynamicImpact( r3World* world, const r3BodySim* source,
-											  const r3ImpactDrift* a, const r3BodySim* targetSim,
-											  const r3Body* target, r3Vec3d offset, double horizon )
-{
-	const r3Shape* targetShape = r3FirstImpactShape( world, target );
-	if ( targetShape == NULL )
-	{
-		return (r3ConvexImpact){ 0 };
-	}
-
-	bool analyticSphere = r3IsRelativisticSphereBody( target, targetSim, targetShape );
-
-	if ( !a->analyticSphere || !analyticSphere )
-	{
-		return world->enableContinuous
-				   ? r3FindConvexImpact( world, source, targetSim, source->transform.q,
-										 targetSim->transform.q, offset,
-										 r3Sub3d( r3VelocityFromMomentum( targetSim->momentum,
-																		  world->speedOfLight ),
-												  a->motion.velocity ),
-										 horizon, NULL )
-				   : (r3ConvexImpact){ 0 };
-	}
-	if ( !r3ShouldShapesCollide( a->shape->filter, targetShape->filter ) )
-	{
-		return (r3ConvexImpact){ 0 };
-	}
-
-	r3ImpactDrift b = { .shape = targetShape, .analyticSphere = true };
-	r3UpdateImpactMotion( world, target, targetSim, &b );
-	b.positionRoundoff = r3SpherePositionRoundoff( targetSim->center, b.displacement );
-	b.motion.center = offset;
-	r3RelativisticSphereSweep sweep =
-		r3ComputeRelativisticSphereSweep( a->motion, b.motion, horizon );
-	if ( !r3IsSphereImpactCandidate( sweep, world->enableContinuous, a, &b ) ||
-		 r3Dot3d( r3Sub3d( a->motion.velocity, b.motion.velocity ), sweep.normal ) <= 0.0 )
-	{
-		return (r3ConvexImpact){ 0 };
-	}
-	double restitution =
-		r3GetRelativisticImpactRestitution( world, a->shape, source, targetShape, targetSim );
-	if ( restitution < 0.0 || !r3FilterRelativisticImpactPair( world, a->shape, targetShape ) )
-	{
-		return (r3ConvexImpact){ 0 };
-	}
-	return (r3ConvexImpact){ { .normal = sweep.normal, .time = sweep.time, .hit = true },
-							 a->shape,
-							 targetShape,
-							 restitution };
-}
-
-static r3StaticImpact r3PredictStaticImpact( r3World* world, const r3Body* body, r3BodySim* source,
-											 r3StaticFlight flight, r3Vec4d* outgoing,
-											 double* heat )
-{
-	r3StaticImpact best = { 0 };
-	for ( int id = body->headShapeId; id != R3_NULL_INDEX; )
-	{
-		const r3Shape* shape = world->shapes.data + id;
-		id = shape->nextShapeId;
-		if ( !r3IsRelativisticImpactShape( body, shape ) )
-		{
-			continue;
-		}
-		r3StaticImpact hit = r3SweepImpactAgainstStatics( world, source, shape->id, flight );
-		if ( hit.shape == NULL || ( best.shape != NULL && hit.time >= flight.horizon ) )
-		{
-			continue;
-		}
-		best = hit;
-		flight.horizon = hit.time;
-		const r3SurfaceMaterial* target =
-			r3GetShapeSurfaceMaterial( hit.shape, hit.childIndex, hit.triangleIndex );
-		r3Vec3d normal = r3ToVec3d( hit.normal );
-		double length = r3Length3d( normal );
-		double mass = r3BodyMomentumMass( body, source, world->speedOfLight );
-		bool reflected =
-			length > 0.0 &&
-			r3ReflectLabWallMomentum( world, &shape->material, target, shape->id < hit.shape->id,
-									  r3Scale3d( 1.0 / length, normal ), 0.0, mass,
-									  source->momentum, outgoing, heat );
-		if ( !reflected )
-		{
-			*outgoing = (r3Vec4d){ 0 };
-			*heat = 0.0;
-		}
-	}
-	return best;
-}
-
-static void r3QueueImpactWakePrediction( r3World* world, r3ImpactWakePrediction* predictions,
-										 int* count, bool* queued, const r3Body* body,
-										 const r3BodySim* sim, r3ImpactWakePrediction prediction )
-{
-	if ( queued[body->id] || prediction.horizon <= 0.0 || prediction.momentum.w == 0.0 )
-	{
-		return;
-	}
-	double c = world->speedOfLight;
-	double mass = r3BodyMomentumMass( body, sim, c ) + prediction.heat / ( c * c );
-	prediction.momentum =
-		r3ClampMomentum( prediction.momentum, mass, c, world->maxGamma, world->maxLinearSpeed );
-	prediction.bodyId = body->id;
-	predictions[( *count )++] = prediction;
-	queued[body->id] = true;
-}
-
-void r3WakeRelativisticImpactTargets( r3World* world, float timeStep )
-{
-	// Follow incoming sweeps and the predicted outgoing trajectories of
-	// receivers before gathering the awake set. This estimates which
-	// dormant bodies need to participate without changing their momentum.
-	int awakeCount = world->solverSets.data[r3_awakeSet].bodySims.count;
-	double c = world->speedOfLight;
-	int capacity = world->bodies.count;
-	r3ImpactWakePrediction* predictions = r3StackAlloc(
-		&world->stack, capacity * sizeof( r3ImpactWakePrediction ), "impact wake predictions" );
-	bool* queued = r3StackAlloc( &world->stack, capacity * sizeof( bool ), "queued wake bodies" );
-	r3WakeTarget* wakeTargets =
-		r3StackAlloc( &world->stack, capacity * sizeof( r3WakeTarget ), "candidate wake targets" );
-	memset( queued, 0, capacity * sizeof( bool ) );
-	int predictionCount = 0;
-	for ( int i = 0; i < awakeCount + predictionCount; ++i )
-	{
-		r3BodySim source;
-		double horizon = world->enableContinuous ? timeStep : 0.0;
-		r3Vec3d displacement = { 0 };
-		if ( i < awakeCount )
-		{
-			source = world->solverSets.data[r3_awakeSet].bodySims.data[i];
-		}
-		else
-		{
-			const r3ImpactWakePrediction* prediction = predictions + i - awakeCount;
-			source = *r3GetBodySim( world, world->bodies.data + prediction->bodyId );
-			source.internalEnergy += prediction->heat;
-			source.momentum = prediction->momentum;
-			horizon = prediction->horizon;
-			displacement = prediction->displacement;
-		}
-
-		r3Body* body = world->bodies.data + source.bodyId;
-		r3Vec3d velocity = r3VelocityFromMomentum( source.momentum, c );
-		if ( r3Dot3d( velocity, velocity ) == 0.0 )
-		{
-			continue;
-		}
-		bool kinematic = body->type == r3_kinematicBody && world->enableContinuous;
-		const r3Shape* shape = r3FirstImpactShape( world, body );
-		if ( !kinematic && shape == NULL )
-		{
-			continue;
-		}
-
-		r3ImpactDrift a = { .displacement = displacement };
-		double earliest = horizon;
-		double timeTolerance =
-			world->enableContinuous ? 1.0e-4 * R3_LINEAR_SLOP / r3Length3d( velocity ) : 0.0;
-		int wakeTargetCount = 0;
-		r3Vec4d outgoingSource = { 0 }, outgoingTarget = { 0 };
-		double sourceHeat = 0.0, targetHeat = 0.0;
-		int targetId = R3_NULL_INDEX;
-		r3Vec3d targetDisplacement = { 0 };
-		bool found = false;
-		if ( !kinematic )
-		{
-			a.shape = shape;
-			a.analyticSphere = r3IsRelativisticSphereBody( body, &source, shape );
-			r3UpdateImpactMotion( world, body, &source, &a );
-			a.positionRoundoff = r3SpherePositionRoundoff( source.center, displacement );
-			if ( world->enableContinuous )
-			{
-				r3StaticFlight flight = {
-					source.transform.q, displacement, velocity, horizon, NULL, true };
-				r3StaticImpact hit = r3PredictStaticImpact( world, body, &source, flight,
-															&outgoingSource, &sourceHeat );
-				found = hit.shape != NULL;
-				if ( found )
-				{
-					earliest = hit.time;
-				}
-			}
-		}
-
-		double elapsed = world->enableContinuous ? timeStep - horizon : 0.0;
-		for ( int j = 0; j < capacity; ++j )
-		{
-			r3Body* target = world->bodies.data + j;
-			if ( j == body->id || target->setIndex < r3_awakeSet ||
-				 target->type != r3_dynamicBody || r3FirstImpactShape( world, target ) == NULL ||
-				 ( target->setIndex == r3_awakeSet && ( queued[j] || !world->enableContinuous ) ) )
-			{
-				continue;
-			}
-			const r3BodySim* targetSim = r3GetBodySim( world, target );
-			r3Vec3d targetVelocity = r3VelocityFromMomentum( targetSim->momentum, c );
-			r3Vec3d offset =
-				r3Add3d( r3BodyCenterDifference( &source, targetSim ),
-						 r3Sub3d( r3Scale3d( elapsed, targetVelocity ), displacement ) );
-			if ( kinematic )
-			{
-				// The wall keeps its trajectory after each impact.
-				r3KinematicImpact hit = r3CastKinematicImpact(
-					world, targetSim, &source, targetSim->transform.q, source.transform.q, offset,
-					r3Sub3d( targetVelocity, velocity ), horizon, NULL );
-				if ( hit.contact.cast.hit )
-				{
-					double time = hit.contact.cast.time;
-					r3WakeBody( world, target );
-					targetSim = r3GetBodySim( world, target );
-					r3QueueImpactWakePrediction(
-						world, predictions, &predictionCount, queued, target, targetSim,
-						(r3ImpactWakePrediction){ hit.outgoing, hit.heat, horizon - time,
-												  r3Scale3d( elapsed + time, targetVelocity ),
-												  j } );
-				}
-				continue;
-			}
-
-			double heat[2];
-			r3Vec4d outA, outB;
-			double searchHorizon = fmin( horizon, earliest + timeTolerance );
-			r3ConvexImpact hit = r3PredictDynamicImpact( world, &source, &a, targetSim, target,
-														 offset, searchHorizon );
-			if ( !hit.cast.hit )
-			{
-				continue;
-			}
-			double time = hit.cast.time;
-			wakeTargets[wakeTargetCount++] = (r3WakeTarget){ j, time };
-			if ( found && time >= earliest )
-			{
-				continue;
-			}
-			outA = source.momentum;
-			outB = targetSim->momentum;
-			if ( !r3ResolveRelativisticSphereImpact( &outA, r3BodyMomentumMass( body, &source, c ),
-													 &outB,
-													 r3BodyMomentumMass( target, targetSim, c ), c,
-													 hit.cast.normal, hit.restitution, heat ) )
-			{
-				continue;
-			}
-			found = true;
-			earliest = time;
-			targetId = j;
-			outgoingSource = outA;
-			outgoingTarget = outB;
-			sourceHeat = heat[0];
-			targetHeat = heat[1];
-			targetDisplacement = r3Scale3d( elapsed + time, targetVelocity );
-		}
-
-		int simultaneous = 0;
-		for ( int j = 0; j < wakeTargetCount; ++j )
-		{
-			if ( wakeTargets[j].time <= earliest + timeTolerance )
-			{
-				r3WakeBody( world, world->bodies.data + wakeTargets[j].bodyId );
-				++simultaneous;
-			}
-		}
-
-		// A tied group gets its coupled response in the actual solver.
-		if ( targetId != R3_NULL_INDEX && simultaneous == 1 )
-		{
-			r3Body* target = world->bodies.data + targetId;
-			const r3BodySim* targetSim = r3GetBodySim( world, target );
-			r3QueueImpactWakePrediction(
-				world, predictions, &predictionCount, queued, target, targetSim,
-				(r3ImpactWakePrediction){ outgoingTarget, targetHeat, horizon - earliest,
-										  targetDisplacement, targetId } );
-		}
-		if ( found && !kinematic && simultaneous <= ( targetId == R3_NULL_INDEX ? 0 : 1 ) )
-		{
-			r3Vec3d start = r3Add3d( displacement, r3Scale3d( earliest, velocity ) );
-			r3QueueImpactWakePrediction(
-				world, predictions, &predictionCount, queued, body, &source,
-				(r3ImpactWakePrediction){ outgoingSource, sourceHeat, horizon - earliest, start,
-										  body->id } );
-		}
-	}
-	r3StackFree( &world->stack, wakeTargets );
-	r3StackFree( &world->stack, queued );
-	r3StackFree( &world->stack, predictions );
-}
-
-static r3ConvexImpact r3FindKinematicWallImpact( r3StepContext* context, int movingIndex, int count,
-												 double elapsed, double horizon, r3Vec4d* outgoing,
-												 double* heat, double* approachSpeed )
+static r3KinematicImpact r3FindKinematicWallImpact( r3StepContext* context, int movingIndex,
+													int wallIndex, r3Vec3d wallDisplacement,
+													r3Vec3d wallVelocity, double elapsed,
+													double horizon )
 {
 	r3World* world = context->world;
-	r3BodySim* movingSim = context->sims + movingIndex;
-	const r3ImpactDrift* drift = context->impactDrifts + movingIndex;
+	r3BodySim* movingSim = r3ImpactSim( context, movingIndex );
+	const r3ImpactDrift* drift = r3GetImpactDrift( context, movingIndex );
 	r3Contraction previous;
 	const r3Contraction* beforeKick = NULL;
 	if ( world->contractShapes && elapsed == 0.0 && !drift->hadSphereImpact &&
@@ -934,48 +837,24 @@ static r3ConvexImpact r3FindKinematicWallImpact( r3StepContext* context, int mov
 		beforeKick = &previous;
 	}
 	r3Quat movingRotation = r3NormalizeQuat(
-		r3MulQuat( context->states[movingIndex].deltaRotation, movingSim->transform.q ) );
-	r3ConvexImpact best = { 0 };
-	for ( int j = 0; j < count; ++j )
-	{
-		r3BodySim* targetSim = context->sims + j;
-		r3Body* target = world->bodies.data + targetSim->bodyId;
-		if ( target->type != r3_kinematicBody )
-		{
-			continue;
-		}
+		r3MulQuat( r3ImpactState( context, movingIndex )->deltaRotation, movingSim->transform.q ) );
+	r3BodySim* targetSim = r3ImpactSim( context, wallIndex );
+	r3Vec3d start = r3Add3d( r3BodyCenterDifference( targetSim, movingSim ),
+							 r3Sub3d( drift->displacement, wallDisplacement ) );
+	r3Vec3d velocity = r3Sub3d( drift->motion.velocity, wallVelocity );
+	r3Quat targetRotation = r3NormalizeQuat(
+		r3MulQuat( r3ImpactState( context, wallIndex )->deltaRotation, targetSim->transform.q ) );
 
-		r3Vec3d wallVelocity = r3VelocityFromMomentum( targetSim->momentum, world->speedOfLight );
-		r3Vec3d wallDisplacement = r3Add3d( r3ToVec3d( context->states[j].deltaPosition ),
-											r3Scale3d( elapsed, wallVelocity ) );
-		r3Vec3d start = r3Add3d( r3BodyCenterDifference( targetSim, movingSim ),
-								 r3Sub3d( drift->displacement, wallDisplacement ) );
-		r3Vec3d velocity = r3Sub3d( drift->motion.velocity, wallVelocity );
-		r3Quat targetRotation = r3NormalizeQuat(
-			r3MulQuat( context->states[j].deltaRotation, targetSim->transform.q ) );
-
-		r3KinematicImpact candidate =
-			r3CastKinematicImpact( world, movingSim, targetSim, movingRotation, targetRotation,
-								   start, velocity, horizon, beforeKick );
-		if ( candidate.contact.cast.hit &&
-			 ( !best.cast.hit || candidate.contact.cast.time < horizon ) )
-		{
-			best = candidate.contact;
-			horizon = best.cast.time;
-			*outgoing = candidate.outgoing;
-			*heat = candidate.heat;
-			*approachSpeed = candidate.approachSpeed;
-		}
-	}
-	return best;
+	return r3CastKinematicImpact( world, movingSim, targetSim, movingRotation, targetRotation,
+								  start, velocity, horizon, beforeKick );
 }
 
 static r3ConvexImpact r3EvaluateDriftPair( r3StepContext* context, int i, int j, double horizon,
 										   bool atSubstepStart )
 {
 	r3World* world = context->world;
-	const r3ImpactDrift* a = context->impactDrifts + i;
-	const r3ImpactDrift* b = context->impactDrifts + j;
+	const r3ImpactDrift* a = r3GetImpactDrift( context, i );
+	const r3ImpactDrift* b = r3GetImpactDrift( context, j );
 	if ( a->shape == NULL || b->shape == NULL || ( a->staticBlocked && b->staticBlocked ) )
 	{
 		return (r3ConvexImpact){ 0 };
@@ -985,8 +864,8 @@ static r3ConvexImpact r3EvaluateDriftPair( r3StepContext* context, int i, int j,
 	{
 		motionA.velocity = (r3Vec3d){ 0 };
 	}
-	r3BodySim* simA = context->sims + i;
-	r3BodySim* simB = context->sims + j;
+	r3BodySim* simA = r3ImpactSim( context, i );
+	r3BodySim* simB = r3ImpactSim( context, j );
 	r3RelativisticSphereMotion motionB = b->motion;
 	motionB.center = r3Add3d( r3BodyCenterDifference( simA, simB ),
 							  r3Sub3d( b->displacement, a->displacement ) );
@@ -1034,10 +913,10 @@ static r3ConvexImpact r3EvaluateDriftPair( r3StepContext* context, int i, int j,
 		{
 			return (r3ConvexImpact){ 0 };
 		}
-		r3Quat rotationA =
-			r3NormalizeQuat( r3MulQuat( context->states[i].deltaRotation, simA->transform.q ) );
-		r3Quat rotationB =
-			r3NormalizeQuat( r3MulQuat( context->states[j].deltaRotation, simB->transform.q ) );
+		r3Quat rotationA = r3NormalizeQuat(
+			r3MulQuat( r3ImpactState( context, i )->deltaRotation, simA->transform.q ) );
+		r3Quat rotationB = r3NormalizeQuat(
+			r3MulQuat( r3ImpactState( context, j )->deltaRotation, simB->transform.q ) );
 		r3Contraction beforeKick[2];
 		const r3Contraction* previous = NULL;
 		if ( world->contractShapes && atSubstepStart && !a->hadSphereImpact &&
@@ -1058,6 +937,111 @@ static r3ConvexImpact r3EvaluateDriftPair( r3StepContext* context, int i, int j,
 	return candidate;
 }
 
+typedef struct r3ImpactPairQuery
+{
+	int first;
+	int count;
+	int* candidates;
+} r3ImpactPairQuery;
+
+static bool r3GatherImpactPairs( int proxyId, uint64_t userData, void* data )
+{
+	R3_UNUSED( proxyId );
+	r3ImpactPairQuery* query = data;
+	int index = (int)userData;
+	if ( index > query->first )
+	{
+		query->candidates[query->count++] = index;
+	}
+	return true;
+}
+
+typedef struct r3DormantImpactQuery
+{
+	r3StepContext* context;
+	r3ImpactPairQuery* pairs;
+} r3DormantImpactQuery;
+
+static bool r3GatherDormantImpacts( int proxyId, uint64_t userData, void* data )
+{
+	R3_UNUSED( proxyId );
+	r3DormantImpactQuery* query = data;
+	r3StepContext* context = query->context;
+	r3SleepingImpacts* sleeping = context->sleepingImpacts;
+	const r3Shape* shape = context->world->shapes.data + userData;
+	int index = sleeping->bodyIndices[shape->bodyId];
+	if ( index != R3_NULL_INDEX )
+	{
+		r3ImpactSleeper* sleeper = sleeping->bodies + index;
+		if ( !sleeper->active && sleeper->queryStamp != sleeping->queryStamp )
+		{
+			sleeper->queryStamp = sleeping->queryStamp;
+			query->pairs->candidates[query->pairs->count++] = sleeping->awakeCount + index;
+		}
+	}
+	return true;
+}
+
+static void r3QueryDormantImpacts( r3StepContext* context, r3AABB bounds, r3ImpactPairQuery* pairs )
+{
+	++context->sleepingImpacts->queryStamp;
+	r3DormantImpactQuery query = { context, pairs };
+	const r3DynamicTree* tree = context->world->broadPhase.trees + r3_dynamicBody;
+	// Collision groups can match shapes whose category bits are zero.
+	r3DynamicTree_Query( tree, bounds, 0, true, r3GatherDormantImpacts, &query );
+}
+
+static int r3CompareImpactIndices( const void* a, const void* b )
+{
+	int indexA = *(const int*)a;
+	int indexB = *(const int*)b;
+	return ( indexA > indexB ) - ( indexA < indexB );
+}
+
+typedef struct r3ImpactBroadPhase
+{
+	r3DynamicTree tree;
+	int* proxies;
+	int* candidates;
+	int* groupSlots;
+} r3ImpactBroadPhase;
+
+static void r3UpdateImpactProxy( r3StepContext* context, r3ImpactBroadPhase* broadPhase, int index,
+								 double horizon )
+{
+	r3AABB bounds = r3ImpactDriftBounds( r3ImpactSim( context, index ),
+										 r3GetImpactDrift( context, index ), horizon );
+	int proxy = broadPhase->proxies[index];
+	if ( proxy == R3_NULL_INDEX )
+	{
+		broadPhase->proxies[index] = r3DynamicTree_CreateProxy(
+			&broadPhase->tree, bounds, R3_DEFAULT_CATEGORY_BITS, (uint64_t)index );
+	}
+	else
+	{
+		r3DynamicTree_MoveProxy( &broadPhase->tree, proxy, bounds );
+	}
+}
+
+static int r3QueryImpactPairs( r3StepContext* context, r3ImpactBroadPhase* broadPhase, int index,
+							   int first, double horizon )
+{
+	r3AABB bounds = r3ImpactDriftBounds( r3ImpactSim( context, index ),
+										 r3GetImpactDrift( context, index ), horizon );
+	r3ImpactPairQuery query = { first, 0, broadPhase->candidates };
+	r3DynamicTree_Query( &broadPhase->tree, bounds, R3_DEFAULT_MASK_BITS, false,
+						 r3GatherImpactPairs, &query );
+	if ( context->sleepingImpacts != NULL )
+	{
+		r3QueryDormantImpacts( context, bounds, &query );
+	}
+	if ( query.count > 1 )
+	{
+		qsort( broadPhase->candidates, query.count, sizeof( int ), r3CompareImpactIndices );
+	}
+	return query.count;
+}
+
 typedef struct r3GroupedHit
 {
 	r3ConvexImpact impact;
@@ -1065,9 +1049,9 @@ typedef struct r3GroupedHit
 	double approachSpeed;
 } r3GroupedHit;
 
-static bool r3TryElasticImpactGroup( r3StepContext* context, int count, int firstA, int firstB,
-									 const r3ConvexImpact* first, double approachSpeed,
-									 double remaining, bool atSubstepStart )
+static bool r3TryElasticImpactGroup( r3StepContext* context, r3ImpactBroadPhase* broadPhase,
+									 int count, int firstA, int firstB, const r3ConvexImpact* first,
+									 double approachSpeed, double remaining, bool atSubstepStart )
 {
 	if ( count < 3 || first->restitution != 1.0 )
 	{
@@ -1081,7 +1065,7 @@ static bool r3TryElasticImpactGroup( r3StepContext* context, int count, int firs
 	double distanceTolerance = 1.0e-4 * R3_LINEAR_SLOP;
 	double horizon = fmin( remaining, time + distanceTolerance / approachSpeed );
 	int capacity = r3MaxInt( 64, 4 * count );
-	int* slots = r3StackAlloc( &world->stack, count * sizeof( int ), "impact group slots" );
+	int* slots = broadPhase->groupSlots;
 	int* indices = r3StackAlloc( &world->stack, count * sizeof( int ), "impact group indices" );
 	r3ImpactNormal* normals =
 		r3StackAlloc( &world->stack, capacity * sizeof( r3ImpactNormal ), "impact group normals" );
@@ -1089,10 +1073,6 @@ static bool r3TryElasticImpactGroup( r3StepContext* context, int count, int firs
 		r3StackAlloc( &world->stack, capacity * sizeof( r3GroupedHit ), "impact group events" );
 	r3Vec4d* outgoing =
 		r3StackAlloc( &world->stack, count * sizeof( r3Vec4d ), "impact group outgoing" );
-	for ( int i = 0; i < count; ++i )
-	{
-		slots[i] = R3_NULL_INDEX;
-	}
 	indices[0] = firstA;
 	indices[1] = firstB;
 	slots[firstA] = 0;
@@ -1102,16 +1082,19 @@ static bool r3TryElasticImpactGroup( r3StepContext* context, int count, int firs
 	int bodyCount = 2;
 	int normalCount = 1;
 	bool supported = true;
-	const r3ImpactDrift* drifts = context->impactDrifts;
 
 	for ( int k = 0; supported && k < bodyCount; ++k )
 	{
 		int index = indices[k];
-		for ( int other = 0; other < count; ++other )
+		int candidateCount =
+			r3QueryImpactPairs( context, broadPhase, index, R3_NULL_INDEX, horizon );
+		for ( int p = 0; p < candidateCount; ++p )
 		{
+			int other = broadPhase->candidates[p];
 			if ( other == index || ( slots[other] != R3_NULL_INDEX && slots[other] < k ) ||
-				 ( k == 0 && other == firstB ) || drifts[other].shape == NULL ||
-				 drifts[other].staticBlocked )
+				 ( k == 0 && other == firstB ) ||
+				 r3GetImpactDrift( context, other )->shape == NULL ||
+				 r3GetImpactDrift( context, other )->staticBlocked )
 			{
 				continue;
 			}
@@ -1122,7 +1105,8 @@ static bool r3TryElasticImpactGroup( r3StepContext* context, int count, int firs
 			{
 				continue;
 			}
-			r3Vec3d velocity = r3Sub3d( drifts[a].motion.velocity, drifts[b].motion.velocity );
+			r3Vec3d velocity = r3Sub3d( r3GetImpactDrift( context, a )->motion.velocity,
+										r3GetImpactDrift( context, b )->motion.velocity );
 			double closing = r3Dot3d( velocity, impact.cast.normal );
 			if ( closing <= 0.0 ||
 				 fabs( impact.cast.time - time ) * fmax( approachSpeed, closing ) >
@@ -1150,7 +1134,7 @@ static bool r3TryElasticImpactGroup( r3StepContext* context, int count, int firs
 		r3SolveElasticImpactGroup( context, normals, normalCount, indices, bodyCount, outgoing );
 	if ( solved )
 	{
-		r3AdvanceImpactBodies( context, count, time );
+		r3AdvanceImpactBodies( context, time );
 		for ( int i = 0; i < normalCount; ++i )
 		{
 			const r3GroupedHit* hit = events + i;
@@ -1160,14 +1144,19 @@ static bool r3TryElasticImpactGroup( r3StepContext* context, int count, int firs
 		for ( int i = 0; i < bodyCount; ++i )
 		{
 			r3SetImpactMomentum( context, indices[i], outgoing[i], 0.0 );
+			r3UpdateImpactProxy( context, broadPhase, indices[i], remaining - time );
 		}
 	}
 
+	for ( int i = 0; i < bodyCount; ++i )
+	{
+		slots[indices[i]] = R3_NULL_INDEX;
+	}
 	r3StackFree( &world->stack, outgoing );
 	r3StackFree( &world->stack, events );
 	r3StackFree( &world->stack, normals );
 	r3StackFree( &world->stack, indices );
-	r3StackFree( &world->stack, slots );
+
 	return solved;
 }
 
@@ -1189,55 +1178,48 @@ static r3AABB r3ImpactDriftBounds( const r3BodySim* sim, const r3ImpactDrift* dr
 	return r3OffsetAABB( bounds, sim->center );
 }
 
-typedef struct r3ImpactPairQuery
-{
-	int first;
-	int count;
-	int* candidates;
-} r3ImpactPairQuery;
-
-static bool r3GatherImpactPairs( int proxyId, uint64_t userData, void* data )
-{
-	R3_UNUSED( proxyId );
-	r3ImpactPairQuery* query = data;
-	int index = (int)userData;
-	if ( index > query->first )
-	{
-		query->candidates[query->count++] = index;
-	}
-	return true;
-}
-
-static int r3CompareImpactIndices( const void* a, const void* b )
-{
-	int indexA = *(const int*)a;
-	int indexB = *(const int*)b;
-	return ( indexA > indexB ) - ( indexA < indexB );
-}
-
 void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
 {
 	r3World* world = context->world;
-	int count = world->solverSets.data[r3_awakeSet].bodySims.count;
-	r3ImpactDrift* drifts = context->impactDrifts;
-	for ( int i = 0; i < count; ++i )
+	int awakeCount = world->solverSets.data[r3_awakeSet].bodySims.count;
+	r3SleepingImpacts* sleeping = context->sleepingImpacts;
+	int count = awakeCount + ( sleeping != NULL ? sleeping->count : 0 );
+
+	for ( int i = 0; i < awakeCount; ++i )
 	{
-		r3BodySim* sim = context->sims + i;
+		r3BodySim* sim = r3ImpactSim( context, i );
 		const r3Body* body = world->bodies.data + sim->bodyId;
 		const r3Shape* shape = r3FirstImpactShape( world, body );
-		r3ImpactDrift* drift = drifts + i;
+		r3ImpactDrift* drift = r3GetImpactDrift( context, i );
 		drift->analyticSphere = shape != NULL && r3IsRelativisticSphereBody( body, sim, shape );
 		drift->shape = world->enableContinuous || drift->analyticSphere ? shape : NULL;
 		drift->hadSphereImpact = false;
 		if ( drift->shape != NULL )
 		{
-			r3SyncRelativisticSolverVelocity( world, body, sim, context->states + i );
-			drift->displacement = r3ToVec3d( context->states[i].deltaPosition );
+			r3SyncRelativisticSolverVelocity( world, body, sim, r3ImpactState( context, i ) );
+			drift->displacement = r3ToVec3d( r3ImpactState( context, i )->deltaPosition );
 			drift->positionRoundoff = r3SpherePositionRoundoff( sim->center, drift->displacement );
 			drift->radius =
 				r3Length3d( r3ToVec3d( sim->maxExtent ) ) * ( 1.0 + 4.0 * FLT_EPSILON ) +
 				R3_LINEAR_SLOP;
 			r3UpdateImpactMotion( world, body, sim, drift );
+		}
+	}
+
+	if ( sleeping != NULL )
+	{
+		for ( int k = 0; k < sleeping->activeCount; ++k )
+		{
+			r3ImpactSleeper* sleeper = r3GetImpactSleeper( context, sleeping->active[k] );
+			r3BodySim* sim = &sleeper->sim;
+			const r3Body* body = world->bodies.data + sim->bodyId;
+			sleeper->drift.beforeKick = sim->momentum;
+			sleeper->drift.hadSphereImpact = false;
+			r3KickRelativisticBody( world, body, sim, &sleeper->state, context->h,
+									context->energyBudgets != NULL ? &sleeper->budget : NULL );
+			sleeper->state.linearVelocity =
+				r3SolverVelocityFromMomentum( sim->momentum, world->speedOfLight );
+			r3UpdateImpactMotion( world, body, sim, &sleeper->drift );
 		}
 	}
 
@@ -1248,6 +1230,25 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
 	// The event limit bounds the cost of dense collision cascades.
 	const int maxImpacts = r3MaxInt( 64, 4 * count );
 	int* candidates = r3StackAlloc( &world->stack, count * sizeof( int ), "drift pair candidates" );
+	int* proxyIds = r3StackAlloc( &world->stack, count * sizeof( int ), "drift proxies" );
+	int* groupSlots = r3StackAlloc( &world->stack, count * sizeof( int ), "impact group slots" );
+	for ( int i = 0; i < count; ++i )
+	{
+		proxyIds[i] = R3_NULL_INDEX;
+		groupSlots[i] = R3_NULL_INDEX;
+	}
+	r3ImpactBroadPhase broadPhase = {
+		r3DynamicTree_Create( r3MaxInt( 16, r3ImpactActiveCount( context, awakeCount ) ) ),
+		proxyIds, candidates, groupSlots };
+	for ( int k = 0; k < r3ImpactActiveCount( context, awakeCount ); ++k )
+	{
+		int i = r3ImpactActiveIndex( context, awakeCount, k );
+		if ( r3GetImpactDrift( context, i )->shape != NULL )
+		{
+			r3UpdateImpactProxy( context, &broadPhase, i, remaining );
+		}
+	}
+
 	for ( int event = 0; event < maxImpacts; ++event )
 	{
 		int hitA = R3_NULL_INDEX;
@@ -1264,18 +1265,19 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
 		// or unsupported wall contacts stop the drift for constraint handoff.
 		if ( world->enableContinuous )
 		{
-			for ( int i = 0; i < count; ++i )
+			for ( int k = 0; k < r3ImpactActiveCount( context, awakeCount ); ++k )
 			{
-				const r3ImpactDrift* drift = drifts + i;
+				int i = r3ImpactActiveIndex( context, awakeCount, k );
+				const r3ImpactDrift* drift = r3GetImpactDrift( context, i );
 				if ( drift->shape == NULL || drift->staticBlocked ||
 					 r3Dot3d( drift->motion.velocity, drift->motion.velocity ) == 0.0 )
 				{
 					continue;
 				}
-				r3BodySim* sim = context->sims + i;
+				r3BodySim* sim = r3ImpactSim( context, i );
 				const r3Body* body = world->bodies.data + sim->bodyId;
 				r3Quat rotation = r3NormalizeQuat(
-					r3MulQuat( context->states[i].deltaRotation, sim->transform.q ) );
+					r3MulQuat( r3ImpactState( context, i )->deltaRotation, sim->transform.q ) );
 				bool generic = !drift->analyticSphere;
 				if ( !generic )
 				{
@@ -1348,62 +1350,71 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
 
 		if ( world->enableContinuous && world->broadPhase.trees[r3_kinematicBody].proxyCount > 0 )
 		{
-			for ( int i = 0; i < count; ++i )
+			double elapsed = substepTime - remaining;
+			int activeCount = r3ImpactActiveCount( context, awakeCount );
+			for ( int wallIndex = 0; wallIndex < awakeCount; ++wallIndex )
 			{
-				if ( drifts[i].shape == NULL || drifts[i].staticBlocked )
+				r3BodySim* wall = r3ImpactSim( context, wallIndex );
+				if ( world->bodies.data[wall->bodyId].type != r3_kinematicBody )
 				{
 					continue;
 				}
-				r3Vec4d reflected;
-				double heat, closingSpeed;
-				r3ConvexImpact candidate =
-					r3FindKinematicWallImpact( context, i, count, substepTime - remaining, earliest,
-											   &reflected, &heat, &closingSpeed );
-				if ( candidate.cast.hit &&
-					 ( hitA == R3_NULL_INDEX || candidate.cast.time < earliest ) )
+				r3Vec3d wallVelocity =
+					r3VelocityFromMomentum( wall->momentum, world->speedOfLight );
+				r3Vec3d wallDisplacement =
+					r3Add3d( r3ToVec3d( r3ImpactState( context, wallIndex )->deltaPosition ),
+							 r3Scale3d( elapsed, wallVelocity ) );
+				r3ImpactPairQuery query = { R3_NULL_INDEX, 0, candidates };
+				if ( sleeping != NULL )
 				{
-					outgoingA = reflected;
-					heatA = heat;
-					approachSpeed = closingSpeed;
-					impact = candidate;
-					earliest = candidate.cast.time;
-					hitA = i;
-					reflectStatic = true;
-					staticMaterialId = candidate.shapeB->material.userMaterialId;
+					r3ImpactDrift wallDrift = {
+						.displacement = wallDisplacement,
+						.motion.velocity = wallVelocity,
+						.radius = r3Length3d( r3ToVec3d( wall->maxExtent ) ) + R3_LINEAR_SLOP };
+					r3AABB bounds = r3ImpactDriftBounds( wall, &wallDrift, earliest );
+					r3QueryDormantImpacts( context, bounds, &query );
+					qsort( candidates, query.count, sizeof( int ), r3CompareImpactIndices );
+				}
+				for ( int k = 0; k < activeCount + query.count; ++k )
+				{
+					int i = k < activeCount ? r3ImpactActiveIndex( context, awakeCount, k )
+											: candidates[k - activeCount];
+					const r3ImpactDrift* drift = r3GetImpactDrift( context, i );
+					if ( drift->shape == NULL || drift->staticBlocked )
+					{
+						continue;
+					}
+					r3KinematicImpact candidate = r3FindKinematicWallImpact(
+						context, i, wallIndex, wallDisplacement, wallVelocity, elapsed, earliest );
+					if ( candidate.contact.cast.hit &&
+						 ( hitA == R3_NULL_INDEX || candidate.contact.cast.time < earliest ) )
+					{
+						outgoingA = candidate.outgoing;
+						heatA = candidate.heat;
+						approachSpeed = candidate.approachSpeed;
+						impact = candidate.contact;
+						earliest = impact.cast.time;
+						hitA = i;
+						reflectStatic = true;
+						staticMaterialId = impact.shapeB->material.userMaterialId;
+					}
 				}
 			}
 		}
 
-		double horizon = earliest;
-		r3DynamicTree tree = r3DynamicTree_Create( r3MaxInt( 16, count ) );
-		for ( int i = 0; i < count; ++i )
+		for ( int k = 0; k < r3ImpactActiveCount( context, awakeCount ); ++k )
 		{
-			if ( drifts[i].shape != NULL )
-			{
-				r3AABB bounds = r3ImpactDriftBounds( context->sims + i, drifts + i, horizon );
-				r3DynamicTree_CreateProxy( &tree, bounds, R3_DEFAULT_CATEGORY_BITS, (uint64_t)i );
-			}
-		}
-		for ( int i = 0; i < count; ++i )
-		{
-			const r3ImpactDrift* a = drifts + i;
+			int i = r3ImpactActiveIndex( context, awakeCount, k );
+			const r3ImpactDrift* a = r3GetImpactDrift( context, i );
 			if ( a->shape == NULL )
 			{
 				continue;
 			}
-			r3ImpactPairQuery query = { i, 0, candidates };
-			r3AABB bounds = r3ImpactDriftBounds( context->sims + i, a, horizon );
-			r3DynamicTree_Query( &tree, bounds, R3_DEFAULT_MASK_BITS, false, r3GatherImpactPairs,
-								 &query );
-			// Preserve the pair ordering used to select equal-time events.
-			if ( query.count > 1 )
-			{
-				qsort( candidates, query.count, sizeof( int ), r3CompareImpactIndices );
-			}
-			for ( int k = 0; k < query.count; ++k )
+			int candidateCount = r3QueryImpactPairs( context, &broadPhase, i, i, earliest );
+			for ( int k = 0; k < candidateCount; ++k )
 			{
 				int j = candidates[k];
-				const r3ImpactDrift* b = drifts + j;
+				const r3ImpactDrift* b = r3GetImpactDrift( context, j );
 
 				r3ConvexImpact candidate =
 					r3EvaluateDriftPair( context, i, j, earliest, atSubstepStart );
@@ -1415,8 +1426,8 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
 				r3Vec3d velocityA = a->staticBlocked ? (r3Vec3d){ 0 } : a->motion.velocity;
 				r3Vec3d velocityB = b->staticBlocked ? (r3Vec3d){ 0 } : b->motion.velocity;
 				r3Vec3d relativeVelocity = r3Sub3d( velocityB, velocityA );
-				r3BodySim* simA = context->sims + i;
-				r3BodySim* simB = context->sims + j;
+				r3BodySim* simA = r3ImpactSim( context, i );
+				r3BodySim* simB = r3ImpactSim( context, j );
 				r3LabConvexCast cast = candidate.cast;
 				double closingSpeed = -r3Dot3d( relativeVelocity, cast.normal );
 				// A clipped sphere's response depends on the wall constraint. Keep
@@ -1455,7 +1466,6 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
 			}
 		}
 
-		r3DynamicTree_Destroy( &tree );
 
 		if ( hitA == R3_NULL_INDEX )
 		{
@@ -1463,19 +1473,20 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
 		}
 
 		bool grouped = hitB != R3_NULL_INDEX &&
-					   r3TryElasticImpactGroup( context, count, hitA, hitB, &impact, approachSpeed,
-												remaining, atSubstepStart );
+					   r3TryElasticImpactGroup( context, &broadPhase, count, hitA, hitB, &impact,
+												approachSpeed, remaining, atSubstepStart );
 		remaining -= earliest;
 		atSubstepStart = atSubstepStart && earliest == 0.0;
 		if ( grouped )
 		{
 			continue;
 		}
-		r3AdvanceImpactBodies( context, count, earliest );
+		r3AdvanceImpactBodies( context, earliest );
 		if ( hitB == R3_NULL_INDEX && !reflectStatic )
 		{
-			drifts[hitA].staticBlocked = true;
-			context->states[hitA].flags |= r3_hadTimeOfImpact;
+			r3GetImpactDrift( context, hitA )->staticBlocked = true;
+			r3ImpactState( context, hitA )->flags |= r3_hadTimeOfImpact;
+			r3UpdateImpactProxy( context, &broadPhase, hitA, remaining );
 		}
 		else
 		{
@@ -1491,27 +1502,34 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context )
 					const r3BodySim* wallSim = r3GetBodySim( world, wall );
 					r3Vec3d velocity =
 						r3VelocityFromMomentum( wallSim->momentum, world->speedOfLight );
-					r3Vec3d impulse = r3Sub3d( r3SpatialMomentum( outgoingA ),
-											   r3SpatialMomentum( context->sims[hitA].momentum ) );
-					context->energyBudgets[hitA].externalWork += r3Dot3d( impulse, velocity );
+					r3Vec3d impulse =
+						r3Sub3d( r3SpatialMomentum( outgoingA ),
+								 r3SpatialMomentum( r3ImpactSim( context, hitA )->momentum ) );
+					r3ImpactBudget( context, hitA )->externalWork += r3Dot3d( impulse, velocity );
 				}
 			}
 			r3SetImpactMomentum( context, hitA, outgoingA, heatA );
+			r3UpdateImpactProxy( context, &broadPhase, hitA, remaining );
 			if ( hitB != R3_NULL_INDEX )
 			{
 				r3SetImpactMomentum( context, hitB, outgoingB, heatB );
+				r3UpdateImpactProxy( context, &broadPhase, hitB, remaining );
 			}
 		}
 	}
+	r3DynamicTree_Destroy( &broadPhase.tree );
+	r3StackFree( &world->stack, groupSlots );
+	r3StackFree( &world->stack, proxyIds );
 	r3StackFree( &world->stack, candidates );
-	r3AdvanceImpactBodies( context, count, remaining );
+	r3AdvanceImpactBodies( context, remaining );
 
-	for ( int i = 0; i < count; ++i )
+	for ( int k = 0; k < r3ImpactActiveCount( context, awakeCount ); ++k )
 	{
-		if ( drifts[i].shape != NULL )
+		int i = r3ImpactActiveIndex( context, awakeCount, k );
+		if ( r3GetImpactDrift( context, i )->shape != NULL )
 		{
-			r3BodyState* state = context->states + i;
-			state->deltaPosition = r3Vec3From3d( drifts[i].displacement );
+			r3BodyState* state = r3ImpactState( context, i );
+			state->deltaPosition = r3Vec3From3d( r3GetImpactDrift( context, i )->displacement );
 		}
 	}
 }

@@ -1164,11 +1164,6 @@ void r3World_Step( r3WorldId worldId, float timeStep, int subStepCount )
 	{
 		uint64_t pairTicks = r3GetTicks();
 		r3UpdateBroadPhasePairs( world );
-		if ( world->relativityMode == r3_relativitySpecial && timeStep > 0.0f &&
-			 r3GetIdCount( &world->solverSetIdPool ) > r3_firstSleepingSet )
-		{
-			r3WakeRelativisticImpactTargets( world, timeStep );
-		}
 		world->profile.pairs = r3GetMilliseconds( pairTicks );
 	}
 

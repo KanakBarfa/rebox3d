@@ -208,6 +208,7 @@ typedef struct r3StepContext
 	r3BodySim* sims;
 
 	struct r3ImpactDrift* impactDrifts;
+	struct r3SleepingImpacts* sleepingImpacts;
 	struct r3RelativisticNormalConstraint* relativisticNormals;
 	int relativisticNormalCount;
 	struct r3EnergyBudget* energyBudgets;

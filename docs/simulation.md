@@ -314,11 +314,12 @@ events per substep.
 
 Continuous collision accepts small approaching sphere overlaps from roundoff
 and handles force or damping kicks that expand previously separated convex
-shapes into contact. Sleeping-target detection starts from the incoming
-velocities and can follow one predicted outgoing trajectory per dynamic body.
-A prescribed kinematic sweep can wake multiple receivers. Keep prospective
-targets awake for impacts driven by acceleration within the step or for more
-complex cascades that the wake prediction may miss.
+shapes into contact. CCD checks dormant bodies on each actual flight segment.
+A hit activates the recipient at the time of impact, so subsequent rebounds
+and transfers can reach other sleepers during the same step. The solver
+updates swept bounds when an impact changes motion. Newly active bodies
+participate in CCD immediately and join the persistent contact and joint
+solver at the next world step.
 
 Smooth static convex surfaces, meshes, height fields, baked static compounds,
 and translating kinematic convex targets support swept normal reflection.

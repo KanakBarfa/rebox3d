@@ -2042,6 +2042,81 @@ static int SimultaneousSleepingTargetsTest( void )
 	return 0;
 }
 
+static int SleepingTargetAfterTwoWallReflectionsTest( void )
+{
+	const int substeps[] = { 1, 4 };
+	for ( int n = 0; n < ARRAY_COUNT( substeps ); ++n )
+	{
+		r3Pos referencePosition = r3Pos_zero;
+		double referenceSpeed = 0.0;
+		for ( int sleeping = 0; sleeping < 2; ++sleeping )
+		{
+			r3WorldDef def = ImpactWorldDef();
+			def.enableSleep = true;
+			def.workerCount = sleeping ? 4 : 1;
+			r3WorldId world = r3CreateWorld( &def );
+			r3ShapeDef shapeDef = r3DefaultShapeDef();
+			shapeDef.density = 1.0f;
+			shapeDef.baseMaterial.friction = 0.0f;
+			shapeDef.baseMaterial.restitution = 1.0f;
+			shapeDef.enableHitEvents = true;
+			r3BoxHull box = r3MakeBoxHull( 0.25f, 8.0f, 2.0f );
+			r3BodyDef wallDef = r3DefaultBodyDef();
+			wallDef.position.x = 2.25;
+			r3BodyId right = r3CreateBody( world, &wallDef );
+			r3CreateHullShape( right, &shapeDef, &box.base );
+			wallDef.position.x = -2.25;
+			r3BodyId left = r3CreateBody( world, &wallDef );
+			r3CreateHullShape( left, &shapeDef, &box.base );
+
+			r3BodyDef bodyDef = r3DefaultBodyDef();
+			bodyDef.type = r3_dynamicBody;
+			bodyDef.linearVelocity = (r3Vec3){ 20.0f, 8.0f, 0.0f };
+			r3Sphere sphere = { .radius = 0.25f };
+			r3BodyId incoming = r3CreateBody( world, &bodyDef );
+			r3CreateSphereShape( incoming, &shapeDef, &sphere );
+			bodyDef.linearVelocity = r3Vec3_zero;
+			bodyDef.isAwake = sleeping == 0;
+			bodyDef.position = (r3Pos){ 0.0, 2.808, 0.0 };
+			r3BodyId target = r3CreateBody( world, &bodyDef );
+			r3ShapeId targetShape = r3CreateSphereShape( target, &shapeDef, &sphere );
+			ENSURE( r3Body_IsAwake( target ) == !sleeping );
+
+			const float dt = 0.4f;
+			double energy = r3Body_GetTotalEnergy( incoming ) + r3Body_GetTotalEnergy( target );
+			r3World_Step( world, dt, substeps[n] );
+			ENSURE( r3World_GetContactEvents( world ).hitCount == 3 );
+			ENSURE( r3Body_IsAwake( target ) );
+			ENSURE( r3Body_GetSpeed( target ) > 20.0 );
+			ENSURE( r3Body_GetProperTime( target ) < dt );
+			ENSURE_SMALL( r3Body_GetTotalEnergy( incoming ) + r3Body_GetTotalEnergy( target ) -
+							  energy,
+						  1e-8 );
+
+			r3Pos position = r3Body_GetPosition( target );
+			r3RayResult hit =
+				r3World_CastRayClosest( world, (r3Pos){ position.x, position.y, position.z + 1.0 },
+										(r3Vec3){ 0, 0, -2 }, r3DefaultQueryFilter() );
+			ENSURE( hit.hit && R3_ID_EQUALS( hit.shapeId, targetShape ) );
+			r3BodyEvents moves = r3World_GetBodyEvents( world );
+			ENSURE( moves.moveCount == 2 );
+			if ( sleeping )
+			{
+				ENSURE_SMALL( position.x - referencePosition.x, 2e-6 );
+				ENSURE_SMALL( position.y - referencePosition.y, 2e-6 );
+				ENSURE_SMALL( r3Body_GetSpeed( target ) - referenceSpeed, 2e-6 );
+			}
+			else
+			{
+				referencePosition = position;
+				referenceSpeed = r3Body_GetSpeed( target );
+			}
+			r3DestroyWorld( world );
+		}
+	}
+	return 0;
+}
+
 int RelativisticImpactTest( void )
 {
 	RUN_SUBTEST( ScalarBoostedObliqueTest );
@@ -2078,6 +2153,7 @@ int RelativisticImpactTest( void )
 	RUN_SUBTEST( SleepingImpactCascadeTest );
 	RUN_SUBTEST( SimultaneousSleepingTargetsTest );
 	RUN_SUBTEST( StaticWallRedirectsToSleepingTargetTest );
+	RUN_SUBTEST( SleepingTargetAfterTwoWallReflectionsTest );
 	RUN_SUBTEST( KinematicMeshContactHandoffTest );
 	RUN_SUBTEST( BakedCompoundImpactTest );
 	RUN_SUBTEST( BoostedObliqueInelasticWorldTest );

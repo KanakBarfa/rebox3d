@@ -477,8 +477,11 @@ bool r3SolveElasticImpactGroup( r3StepContext* context, const r3ImpactNormal* no
 					  "impact group normals" );
 	for ( int i = 0; i < bodyCount; ++i )
 	{
-		int bodyId = context->sims[indices[i]].bodyId;
-		r3NormalBody body = r3MakeNormalBody( context, bodyId );
+		int index = indices[i];
+		r3BodySim* sim = r3ImpactSim( context, index );
+		r3NormalBody body = { .body = world->bodies.data + sim->bodyId,
+							  .sim = sim,
+							  .state = r3ImpactState( context, index ) };
 		body.restMomentum = r3BodyMomentumMass( body.body, body.sim, c ) * c;
 		bodies[i] = (r3GroupMomentum){ .body = body, .incoming = body.sim->momentum };
 	}
