@@ -168,7 +168,11 @@ The **A · 3D elastic bar** establishes a discrete causality test in the materia
 
 The **A · relativistic prism contact reference** provides a full material stress-energy evaluator and exact face contact between finite coextensive rectangular prisms. `CausalPrismTest` checks local traction and front flux, reflected release, transformed material states, and conservation on tilted inertial slices. [Prism contact scope](docs/simulation.md#relativistic-prism-contact)
 
-Extend contact to a tracked system with repeated interactions and local attachments. General 3D geometry and off-axis loading still need a numerical material update, collision boundaries, and tests under refinement and boosts. Boundary motion, remapping, and joint interfaces must preserve the numerical domain of dependence before the integrated world can offer the corresponding causal guarantees.
+The **A · event-driven prism world** advances deformable prisms through repeated face collisions, reflections, and local attachments. The engine-owned mode runs through `r3World_Step`. It checks conserved four-momentum and independently evolved material events under a longitudinal boost. [Event-driven prism world](docs/simulation.md#event-driven-prism-world)
+
+The **A · numerical 3D material update** advances an elastic medium with conservative energy and momentum fluxes and a causal spatial stencil. It checks oblique compression and shear, light-cone support, and small-amplitude convergence in moving frames. [Numerical 3D material](docs/simulation.md#numerical-three-dimensional-elastic-material)
+
+The numerical solver still needs free and moving surfaces and contact between general 3D bodies. Once those work, integrate that solver into the world and extend local attachments beyond aligned faces. Boundary motion, remapping, and joint interfaces must preserve the numerical domain of dependence. Validate those paths under refinement, boosts, and energy-momentum exchange.
 
 ## Stage 7 · SR release and default transition
 

@@ -134,37 +134,13 @@ bool r3SamplePrismImpact( const r3PrismImpactDef* def, const double labEvent[4],
 						  const double boost[3], r3PrismSample* sample )
 {
 	r3PrismImpact impact;
-	if ( sample == NULL || labEvent == NULL || boost == NULL ||
-		 !r3PreparePrismImpact( def, &impact ) )
+	r3CausalBoost frame;
+	double reference[4];
+	if ( sample == NULL || !r3PreparePrismImpact( def, &impact ) ||
+		 !r3MakeCausalBoost( boost, &frame ) ||
+		 !r3GetCausalReferenceEvent( &frame, labEvent, reference ) )
 	{
 		return false;
-	}
-
-	double betaSquared = 0.0;
-	double projection = 0.0;
-	for ( int i = 0; i < 3; ++i )
-	{
-		betaSquared += boost[i] * boost[i];
-		projection += boost[i] * labEvent[i + 1];
-	}
-	if ( !( betaSquared < 1.0 ) )
-	{
-		return false;
-	}
-	double gamma = 1.0 / sqrt( 1.0 - betaSquared );
-	double longitudinalFactor = gamma * ( gamma / ( gamma + 1.0 ) );
-	double reference[4] = { gamma * ( labEvent[0] - projection ) };
-	for ( int i = 0; i < 3; ++i )
-	{
-		reference[i + 1] =
-			labEvent[i + 1] + ( longitudinalFactor * projection - gamma * labEvent[0] ) * boost[i];
-	}
-	for ( int mu = 0; mu < 4; ++mu )
-	{
-		if ( !isfinite( reference[mu] ) )
-		{
-			return false;
-		}
 	}
 
 	double ct = reference[0];
@@ -192,18 +168,7 @@ bool r3SamplePrismImpact( const r3PrismImpactDef* def, const double labEvent[4],
 			beta *= sign;
 			double axial = compression / sqrt( ( 1.0 - beta ) * ( 1.0 + beta ) );
 			double gradients[3][4] = { { -axial * beta, axial }, { 0, 0, 1 }, { 0, 0, 0, 1 } };
-			for ( int j = 0; j < 3; ++j )
-			{
-				double temporal = gradients[j][0];
-				double spatial = boost[0] * gradients[j][1] + boost[1] * gradients[j][2] +
-								 boost[2] * gradients[j][3];
-				gradients[j][0] = gamma * ( temporal - spatial );
-				for ( int k = 0; k < 3; ++k )
-				{
-					gradients[j][k + 1] +=
-						( longitudinalFactor * spatial - gamma * temporal ) * boost[k];
-				}
-			}
+			r3BoostLabelGradients( &frame, gradients );
 			if ( !r3EvaluateElasticState( def->relaxedEnergyDensity[i],
 										  (const double ( * )[4])gradients, &result.material ) )
 			{

@@ -15,9 +15,11 @@ set(RBOX3D_SOURCE_FILES
 	broad_phase.c
 	broad_phase.h
 	capsule.c
+	causal_grid.c
 	causal_material.c
 	causal_material.h
 	causal_prism.c
+	causal_prism_world.c
 	compound.c
 	compound.h
 	constraint_graph.c

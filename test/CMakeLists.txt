@@ -12,7 +12,9 @@ set(RBOX3D_TEST_FILES
 	test_body_query.c
 	test_broad_phase.c
     test_causal_bar.c
+    test_causal_grid.c
     test_causal_prism.c
+    test_causal_prism_world.c
     test_causal_rod.c
     test_collision.c
     test_compat.c

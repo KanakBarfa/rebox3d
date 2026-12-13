@@ -648,9 +648,70 @@ The collision sampler takes point events and a three-component Lorentz
 boost. `CausalPrismTest` checks the energy-momentum flux across the
 contact and each compression front, free lateral traction, release and
 separation, and equal-time four-momentum integrals in boosted frames.
-The exact solution is a reference for planar contact. General contact
-geometry, repeated interactions, and the world solver use their own
-implementation milestones.
+The exact solution is a reference for planar contact.
+
+### Event-driven prism world
+
+`r3CreatePrismWorld` creates a system of coextensive rectangular prisms
+ordered along their common axis. Each starts relaxed and moves along that
+axis. At each gap closure or incoming wave arrival, the solver matches
+local traction and normal velocity or imposes zero traction on a free
+face. An optional permanent face attachment can carry tension as well as
+compression. New data travels on outgoing null characteristics. Two
+fronts traveling in opposite directions pass through one another in the
+interior without scheduling a global solve.
+
+`r3PrismWorld_StepTo` advances to a target `ct` in this world's frame.
+Pass an event limit to cap the work in a call. An event-limit result can
+be resumed to the same target. Repeated reflection and transmission can
+create many wavefronts, so long simulations may need multiple calls and
+retain more characteristic history. `r3PrismWorld_GetBounds`,
+`r3PrismWorld_Sample`, and `r3PrismWorld_GetEnergyMomentum` query the
+current state. `r3PrismWorld_SampleEvent` can also recover material
+states from past events seen by a transversely or obliquely boosted
+observer.
+
+`CausalPrismWorldTest` compares collision and separation with the exact
+reference, checks finite-speed transmission across two attachments and
+through heterogeneous material, and compares independently advanced
+worlds under a longitudinal boost after multiple face events.
+
+Use `r3CreateWorldWithPrisms` to run this mode through `r3World_Step` and
+`r3DestroyWorld`. The constructor sets the speed of light and the event
+budget per call. `r3World_GetPrismStepResult` reports a partial advance
+due to that budget, and a zero-duration step consumes more events toward
+the outstanding target. The standard substep count has no effect. Use
+the prism query functions for the bodies in this mode. The supported
+geometry is full, aligned faces. Rigid body creation and recording are
+disabled for prism worlds.
+
+### Numerical three-dimensional elastic material
+
+`r3CreateElasticGrid` advances smooth near-relaxed material in a
+three-dimensional periodic domain. It evolves the material-label
+gradients and all four densities `T0μ` in conservative flux form. The
+constitutive law mixes Brotas elastic energy and pressureless material
+with the same material labels. In the relaxed state its longitudinal
+speed is `c/8` and its shear speed is `c/(8 sqrt(2))`. The pressureless
+contribution is reconstructed locally from the conserved energy and
+momentum, so the numerical flux's dissipation changes the material
+state while preserving the total energy and momentum.
+
+With grid spacing `h`, the fixed timestep is `h/c`. Each output
+depends on the previous cell state and its six axial neighbors.
+These dependencies lie in the discrete light cone, including at
+periodic edges where distance uses the periodic topology. All cells
+read the same previous slice. A rejected step leaves that slice
+available. The supported regime limits material gradients and observed
+velocities to a neighborhood of the relaxed state.
+
+`CausalGridTest` checks three-dimensional propagation after a
+localized impulse, conservation of the periodic energy-momentum
+integral, and the constitutive tensor against the material formula.
+It also checks convergence of oblique shear and longitudinal waves
+and moving-frame longitudinal waves under mesh refinement. Free
+surfaces and contact between separate bodies remain to be implemented
+in this numerical solver.
 
 ### Cross-frame validation
 

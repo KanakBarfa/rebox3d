@@ -11,6 +11,7 @@
 #include "id_pool.h"
 #include "name_cache.h"
 
+#include "rebox3d/causal.h"
 #include "rebox3d/types.h"
 
 #define R3_DEBUG_POINT_CAPACITY 64
@@ -308,6 +309,11 @@ typedef struct r3World
 	struct r3Scheduler* scheduler;
 
 	void* userData;
+
+	r3PrismWorld* prismWorld;
+	double prismTargetCT;
+	int prismEventLimit;
+	r3PrismStepResult prismStepResult;
 
 	// Non-NULL while a recording session is active. Set by r3World_StartRecording,
 	// cleared by r3World_StopRecording. Hooks in mutators check this before writing.

@@ -60,3 +60,94 @@ typedef struct r3PrismSample
 /// Returns false for invalid inputs or events outside the supported interval.
 R3_API bool r3SamplePrismImpact( const r3PrismImpactDef* def, const double labEvent[4],
 								 const double boost[3], r3PrismSample* sample );
+
+/// An event-driven world of coextensive rectangular elastic prisms, ordered
+/// along the x axis. Positions, velocities, and material samples use the
+/// world's reference frame and the same units as r3PrismImpactDef.
+typedef struct r3PrismWorld r3PrismWorld;
+
+typedef struct r3PrismBodyDef
+{
+	double left; ///< Left face x coordinate at ct=0.
+	double properLength;
+	double beta; ///< Initial axial velocity v/c.
+	double relaxedEnergyDensity;
+	bool attachRight; ///< Permanently weld to the next initially touching prism.
+} r3PrismBodyDef;
+
+/// Copy the initial bodies. All bodies have the same centered cross section.
+/// Input prisms must be relaxed, sorted, and disjoint except at touching faces.
+/// Welded neighbors must initially touch and have the same velocity.
+R3_API r3PrismWorld* r3CreatePrismWorld( const r3PrismBodyDef* bodies, int bodyCount, double width,
+										 double height );
+R3_API void r3DestroyPrismWorld( r3PrismWorld* world );
+
+typedef enum r3PrismStepResult
+{
+	r3_prismStepComplete,
+	r3_prismStepEventLimit,
+	r3_prismStepInvalid,
+} r3PrismStepResult;
+
+/// Advance to an absolute ct. A positive eventLimit bounds the number of
+/// face interactions per call. Event-limit results can be resumed directly.
+/// Invalid inputs leave the world at its last valid event or step time.
+R3_API r3PrismStepResult r3PrismWorld_StepTo( r3PrismWorld* world, double targetCT,
+											  int eventLimit );
+R3_API double r3PrismWorld_GetTime( const r3PrismWorld* world );
+
+typedef struct r3PrismBodyBounds
+{
+	double left, right;
+	double leftBeta, rightBeta;
+	bool rightInContact; ///< Includes permanent attachments.
+} r3PrismBodyBounds;
+
+R3_API bool r3PrismWorld_GetBounds( const r3PrismWorld* world, int bodyIndex,
+									r3PrismBodyBounds* bounds );
+
+/// Sample the indicated body on the current slice. Interfaces may be sampled
+/// independently from each incident body. Returns false outside the body.
+R3_API bool r3PrismWorld_Sample( const r3PrismWorld* world, int bodyIndex, const double position[3],
+								 r3ElasticState* state );
+
+/// Sample a body on a boosted spacetime event in the computed history.
+/// The boost convention matches r3SamplePrismImpact. The reference time of
+/// the event must be between initialization and the world's current time.
+R3_API bool r3PrismWorld_SampleEvent( const r3PrismWorld* world, int bodyIndex,
+									  const double labEvent[4], const double boost[3],
+									  r3ElasticState* state );
+
+/// Total energy and axial momentum times c on the current reference slice.
+R3_API void r3PrismWorld_GetEnergyMomentum( const r3PrismWorld* world, double* energy,
+											double* momentumTimesC );
+
+/// Periodic three-dimensional grid for smooth, near-relaxed relativistic
+/// elastic material. Each step has duration spacing in ct units.
+typedef struct r3ElasticGrid r3ElasticGrid;
+
+typedef struct r3ElasticGridCell
+{
+	/// Spatial derivative of material label A with respect to coordinate x_i.
+	double labelGradient[3][3];
+	double beta[3];
+} r3ElasticGridCell;
+
+/// The grid uses a mixture of Brotas solid and pressureless material. At
+/// rest, the longitudinal and transverse wave speeds are c/8 and c/(8 sqrt(2)).
+R3_API r3ElasticGrid* r3CreateElasticGrid( int nx, int ny, int nz, double spacing,
+										   double relaxedEnergyDensity );
+R3_API void r3DestroyElasticGrid( r3ElasticGrid* grid );
+
+/// Set initial data before the first step. The caller supplies compatible
+/// material gradients. Conditions must remain close to relaxed: each
+/// entry must be within 1/8 of the identity and |v/c| <= 1/8.
+R3_API bool r3ElasticGrid_SetCell( r3ElasticGrid* grid, int x, int y, int z,
+								   const r3ElasticGridCell* cell );
+R3_API bool r3ElasticGrid_GetCell( const r3ElasticGrid* grid, int x, int y, int z,
+								   r3ElasticGridCell* cell, r3ElasticState* material );
+
+/// Advances one grid spacing in ct. If a candidate state leaves the
+/// supported numerical range, returns false and keeps the previous slice.
+R3_API bool r3ElasticGrid_Step( r3ElasticGrid* grid );
+R3_API double r3ElasticGrid_GetTime( const r3ElasticGrid* grid );

@@ -165,3 +165,59 @@ double r3MatchElasticTraction( double leftEta, double rightEta, double leftRho, 
 	}
 	return minEta + 0.5 * ( maxEta - minEta );
 }
+
+bool r3MakeCausalBoost( const double beta[3], r3CausalBoost* boost )
+{
+	if ( beta == NULL )
+	{
+		return false;
+	}
+	double squared = beta[0] * beta[0] + beta[1] * beta[1] + beta[2] * beta[2];
+	if ( !( squared < 1.0 ) )
+	{
+		return false;
+	}
+	double gamma = 1.0 / sqrt( 1.0 - squared );
+	*boost = (r3CausalBoost){
+		gamma, gamma * ( gamma / ( gamma + 1.0 ) ), { beta[0], beta[1], beta[2] } };
+	return true;
+}
+
+bool r3GetCausalReferenceEvent( const r3CausalBoost* boost, const double lab[4],
+								double reference[4] )
+{
+	if ( lab == NULL )
+	{
+		return false;
+	}
+	double projection = 0.0;
+	for ( int i = 0; i < 3; ++i )
+	{
+		projection += boost->beta[i] * lab[i + 1];
+	}
+	reference[0] = boost->gamma * ( lab[0] - projection );
+	for ( int i = 0; i < 3; ++i )
+	{
+		reference[i + 1] =
+			lab[i + 1] +
+			( boost->longitudinalFactor * projection - boost->gamma * lab[0] ) * boost->beta[i];
+	}
+	return isfinite( reference[0] ) && isfinite( reference[1] ) && isfinite( reference[2] ) &&
+		   isfinite( reference[3] );
+}
+
+void r3BoostLabelGradients( const r3CausalBoost* boost, double gradients[3][4] )
+{
+	for ( int j = 0; j < 3; ++j )
+	{
+		double temporal = gradients[j][0];
+		double spatial = boost->beta[0] * gradients[j][1] + boost->beta[1] * gradients[j][2] +
+						 boost->beta[2] * gradients[j][3];
+		gradients[j][0] = boost->gamma * ( temporal - spatial );
+		for ( int k = 0; k < 3; ++k )
+		{
+			gradients[j][k + 1] +=
+				( boost->longitudinalFactor * spatial - boost->gamma * temporal ) * boost->beta[k];
+		}
+	}
+}

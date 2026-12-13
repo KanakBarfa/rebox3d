@@ -36,6 +36,20 @@
 /// @return the world id.
 R3_API r3WorldId r3CreateWorld( const r3WorldDef* def );
 
+/// Create an engine-owned causal prism simulation. Body definitions are
+/// copied. This world supports aligned deformable prisms and face attachments,
+/// with rigid body creation and recording unavailable. The light speed
+/// converts r3World_Step's seconds to the prism solver's ct units.
+R3_API r3WorldId r3CreateWorldWithPrisms( const r3PrismBodyDef* bodies, int bodyCount, double width, double height,
+										double speedOfLight, int eventLimit );
+
+/// Borrow the prism state for read-only queries until the engine world is destroyed.
+R3_API const r3PrismWorld* r3World_GetPrismWorld( r3WorldId worldId );
+
+/// Status of the last r3World_Step in a prism world. After an event-limit
+/// result, a zero-duration step continues toward the outstanding target.
+R3_API r3PrismStepResult r3World_GetPrismStepResult( r3WorldId worldId );
+
 /// Destroy a world
 R3_API void r3DestroyWorld( r3WorldId worldId );
 
