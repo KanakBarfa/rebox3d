@@ -168,6 +168,7 @@ static int ChangingMeshContactSupportTest( void )
 	r3WorldId world = r3CreateWorld( &def );
 	r3BodyDef bodyDef = r3DefaultBodyDef();
 	r3BodyId ground = r3CreateBody( world, &bodyDef );
+	r3BodyId unrelated = r3CreateBody( world, &bodyDef );
 	r3MeshData* mesh = r3CreateBoxMesh( (r3Vec3){ 0, -0.5f, 0 }, (r3Vec3){ 4, 0.5f, 4 }, false );
 	ENSURE( mesh != NULL );
 	r3ShapeDef shapeDef = r3DefaultShapeDef();
@@ -179,7 +180,7 @@ static int ChangingMeshContactSupportTest( void )
 	r3Sphere sphere = { .radius = 0.5f };
 	r3ShapeId sphereShape = r3CreateSphereShape( body, &shapeDef, &sphere );
 
-	for ( int pass = 0; pass < 3; ++pass )
+	for ( int pass = 0; pass < 4; ++pass )
 	{
 		r3JointId jointId = r3_nullJointId;
 		if ( pass == 1 )
@@ -191,6 +192,13 @@ static int ChangingMeshContactSupportTest( void )
 			joint.length = 2.0f;
 			joint.base.collideConnected = true;
 			jointId = r3CreateDistanceJoint( world, &joint );
+		}
+		else if ( pass == 2 )
+		{
+			r3FilterJointDef joint = r3DefaultFilterJointDef();
+			joint.base.bodyIdA = unrelated;
+			joint.base.bodyIdB = body;
+			jointId = r3CreateFilterJoint( world, &joint );
 		}
 		r3Body_SetTransform( body, (r3Pos){ 0, 0.5, 0 }, r3Quat_identity );
 		r3Body_SetLinearVelocity( body, (r3Vec3){ 0, -4, 0 } );
@@ -210,6 +218,10 @@ static int ChangingMeshContactSupportTest( void )
 		else
 		{
 			ENSURE( vy > -0.5f );
+			if ( pass == 2 )
+			{
+				r3DestroyJoint( jointId, true );
+			}
 		}
 	}
 
@@ -275,12 +287,13 @@ static int ContinuousFallbackTest( void )
 			r3BodyDef bodyDef = r3DefaultBodyDef();
 			bodyDef.position.y = 4.0 * i;
 			bodyDef.type = r3_kinematicBody;
+			bodyDef.linearVelocity.x = 0.5f;
 			r3BodyId target = r3CreateBody( world, &bodyDef );
 			r3ShapeId a = r3CreateSphereShape( target, &shapeDef, &sphere );
 			bodyDef.type = r3_dynamicBody;
 			bodyDef.position.x = -4.0;
 			bodyDef.linearVelocity.x = 40.0f;
-			bodyDef.isBullet = true;
+			bodyDef.isBullet = ( i & 1 ) == 0;
 			movers[i] = r3CreateBody( world, &bodyDef );
 			r3ShapeId b = r3CreateSphereShape( movers[i], &shapeDef, &sphere );
 			if ( i == 0 )

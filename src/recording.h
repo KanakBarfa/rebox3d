@@ -51,8 +51,8 @@ typedef struct r3World r3World;
 #define R3_REC_VERSION_MAJOR 6
 
 // Minor tracks op-stream additions that keep the 48 byte header shape.
-// Minor version 7 made the contact body sim locators persistent
-#define R3_REC_VERSION_MINOR 10
+// Minor version 11 adds SR world and body mutators and snapshot v12.
+#define R3_REC_VERSION_MINOR 11
 
 // File header, fixed 48 bytes. Contains the registry locator so the player
 // can load geometry before replaying any ops.

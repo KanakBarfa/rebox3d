@@ -167,6 +167,7 @@ creates an SR world with a scaled speed of light and no gravity.
 ```c
 r3WorldDef worldDef = r3DefaultWorldDef();
 worldDef.relativityMode = r3_relativitySpecial;
+worldDef.relativityFallbackPolicy = r3_relativityFallbackStrict;
 worldDef.speedOfLight = 100.0;
 worldDef.gravityModel = r3_gravityModelOff;
 worldDef.contractShapes = true;
@@ -177,6 +178,8 @@ Use the same length and time units for `speedOfLight` and body velocities. The
 default speed of light is 299,792,458 meters per second, scaled by the configured
 length units per meter. Set the mode and speed of light before the first step
 that advances time. The `timeStep` argument to `r3World_Step` is lab time in seconds.
+Set `worldDef.relativityMode = r3_relativityOff` to explicitly select classical behavior.
+In strict SR, read the [solver fallback report](#unsupported-solver-responses) after stepping.
 
 Dynamic-body mass is rest mass, including stored internal energy divided by
 the squared speed of light. The force APIs apply lab-frame three-force, with
@@ -222,8 +225,10 @@ queries see velocity and mass-center edits immediately. In double-precision
 SR worlds, ray and shape-cast traversal retain the full world origin to avoid
 dropping candidates at large coordinates. Convex sensors and lab-static mesh
 and height-field sensors test contracted overlaps and observe supported linear
-visitor sweeps. Character mover casts,
-planes, and translation-only body time of impact use contracted convex targets.
+visitor sweeps. Character mover casts and planes use contracted convex targets.
+`r3Body_TimeOfImpactMover` also accounts for contraction during a supplied body
+rotation. It interpolates orientation and holds the contraction map fixed from
+the body's current lab velocity throughout the query.
 
 ### Rest-frame spin
 
@@ -410,7 +415,10 @@ swept broad phase to select potential dynamic pairs for each flight segment.
 
 Initially separated, smooth dynamic convex pairs use contracted CCD and the
 isolated momentum response described above. Runtime compound shapes participate
-through their attached convex shapes. When three or more dynamic bodies meet at
+through their attached convex shapes. A frictional dynamic sweep can hold both
+bodies at the contact boundary for the persistent solver on the next step.
+The sweep preserves their momenta during the handoff. An eligible sleeping
+target wakes at the boundary. When three or more dynamic bodies meet at
 the same time in an elastic group, the solver first stops closure along the
 group's active normals. It scales the resulting impulses to restore incoming
 lab energy, checking that the outgoing bodies separate along those normals.
@@ -439,11 +447,15 @@ ID, and an `impactTime` measured in seconds from the start of the latest
 `r3World_Step`. A simultaneous elastic group shares its solver event time.
 Persistent and speculative hits have `hasImpactTime == false`.
 
+For eligible dynamic and kinematic convex sweeps, `preSolve` receives the
+lab-frame witness and normal and can veto the impact. Filter-only joints apply
+their pair exclusions without affecting eligibility of unrelated collisions.
+
 Persistent contacts apply unilateral momentum impulses along lab-space
 normals. Each solver row uses the velocity of the contact point and applies
 the corresponding torque around the center of mass. Its spin response uses
 the boost frozen at the start of that substep. The scalar solver
-handles massive, joint-free dynamic bodies with free translation, and
+handles massive dynamic bodies with free translation and no active mechanical joints, and
 prescribed or static supports. Position correction recovers from overlap
 independently of momentum. Hull pairs can use
 multipoint clipping on the affine geometry, and support-based contacts
@@ -541,11 +553,13 @@ A zero-duration step clears the diagnostics. Classical worlds leave the report
 empty.
 
 The policy applies at velocity-constraint and legacy CCD response dispatch.
-Sensor queries, collision filtering, and the SR static sweep's geometric
+Fast non-bullets also check kinematic targets in SR mode. The compatibility
+policy can apply a legacy clamp there, and strict mode reports the skipped
+clamp. Sensor queries, collision filtering, and the SR sweep's geometric
 handoff to persistent contact are part of collision detection and scheduling.
 A handoff preserves the protected pose until persistent dispatch can evaluate
-the contact policy. Recording and replay of SR world settings are tracked in
-Stage 7.
+the contact policy. [SR recording and replay](recording.md#special-relativity-recordings)
+restore the solver policy with the world settings.
 
 ### One-dimensional causal rod prototype
 
@@ -2686,3 +2700,18 @@ A unit test for determinism is run for every pull request. Determinism is easy t
 > **Caution**:
 > ReBox3d determinism does not mean your application will be deterministic. Consider using similar strategies to make your
 > application deterministic as have been used for ReBox3d.
+
+### Special relativity worker determinism
+
+`RelativisticDeterminismTest` runs the same quasi-rigid SR scenes with 1, 2, 4, and 5 workers.
+It compares the SR state hash, contact and sensor events in delivery order, body and joint
+events, closest-ray results, the energy audit, and fallback counts and representative IDs at
+every step. The supported scene includes mesh contacts against compound bodies, swept
+dynamic and static impacts, sleeping and waking, sensors, joints, and runtime geometry
+and material edits. It requires both swept and persistent hits and zero classical or skipped
+responses. A separate scene tests contact, joint and CCD fallback under both policies.
+
+Each build compares against its own serial run. Scalar, SIMD, and double-position builds
+exercise the same fixtures independently. The matrix establishes worker-count agreement for
+these scenarios within a build. Cross-platform and cross-precision bitwise agreement are
+separate validation targets.

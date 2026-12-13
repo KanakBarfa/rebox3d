@@ -939,12 +939,15 @@ r3BodyTOIResult r3Body_TimeOfImpactMover( r3BodyId bodyId, r3Pos origin, const r
 	input.sweepB.localCenter = r3Vec3_zero;
 
 	input.maxFraction = 1.0f;
-	bool useContractedSweep =
-		r3GetBodyContraction( world, body, bodySim ).inverseGamma != 1.0 &&
-		fabsf( r3DotQuat( bodyTransform1.q, bodyTransform2.q ) ) >= 1.0f - FLT_EPSILON;
+	bool useContractedSweep = r3GetBodyContraction( world, body, bodySim ).inverseGamma != 1.0;
+	bool rotating = fabsf( r3DotQuat( bodyTransform1.q, bodyTransform2.q ) ) < 1.0f - FLT_EPSILON;
 	r3Vec3d bodyTranslation = { (double)bodyTransform2.p.x - bodyTransform1.p.x,
 								(double)bodyTransform2.p.y - bodyTransform1.p.y,
 								(double)bodyTransform2.p.z - bodyTransform1.p.z };
+	if ( useContractedSweep && rotating )
+	{
+		bodyTranslation = r3Sub3d( r3ToVec3d( input.sweepA.c2 ), r3ToVec3d( input.sweepA.c1 ) );
+	}
 
 	int shapeId = body->headShapeId;
 	while ( shapeId != R3_NULL_INDEX )
@@ -972,8 +975,16 @@ r3BodyTOIResult r3Body_TimeOfImpactMover( r3BodyId bodyId, r3Pos origin, const r
 									.rotation = r3Mat3_identity };
 			r3Vec3d start = r3ToVec3d( input.sweepA.c1 );
 			r3Vec3d relative = r3Sub3d( r3ToVec3d( moverTranslation ), bodyTranslation );
-			r3LabConvexCast cast = r3SweepLabConvexPair(
-				&target, &capsule, r3Scale3d( -1.0, start ), relative, input.maxFraction );
+			r3LabConvexCast cast;
+			if ( rotating )
+			{
+				double radius = r3Length3d( r3ToVec3d( r3ComputeShapeExtent( shape, localCenter ).maxExtent ) );
+				cast = r3SweepRotatingLabConvex( target, &capsule, &input.sweepA, relative, radius, input.maxFraction );
+			}
+			else
+			{
+				cast = r3SweepLabConvexPair( &target, &capsule, r3Scale3d( -1.0, start ), relative, input.maxFraction );
+			}
 			r3Vec3d point =
 				r3Add3d( r3Add3d( start, r3Scale3d( cast.time, bodyTranslation ) ), cast.point );
 			output = (r3TOIOutput){ .fraction = cast.hit ? (float)cast.time : 1.0f,
@@ -1704,6 +1715,17 @@ void r3Body_ApplyTorque( r3BodyId bodyId, r3Vec3 torque, bool wake )
 	}
 }
 
+void r3ApplyRelativisticBodyImpulse( const r3World* world, const r3Body* body, r3BodySim* sim,
+									 r3BodyState* state, r3Vec3 impulse )
+{
+	double c = world->speedOfLight;
+	double mass = r3BodyMomentumMass( body, sim, c );
+	r3Vec3d linearImpulse = r3ApplyLinearMotionLocks( state->flags, r3ToVec3d( impulse ) );
+	r3Vec4d momentum = r3AddImpulseToMomentum( sim->momentum, linearImpulse, mass, c );
+	sim->momentum = r3ClampMomentum( momentum, mass, c, world->maxGamma, world->maxLinearSpeed );
+	state->linearVelocity = r3SolverVelocityFromMomentum( sim->momentum, c );
+}
+
 void r3Body_ApplyLinearImpulse( r3BodyId bodyId, r3Vec3 impulse, r3Pos point, bool wake )
 {
 	R3_ASSERT( r3IsValidVec3( impulse ) );
@@ -1729,14 +1751,7 @@ void r3Body_ApplyLinearImpulse( r3BodyId bodyId, r3Vec3 impulse, r3Pos point, bo
 
 		if ( world->relativityMode == r3_relativitySpecial && bodySim->invMass > 0.0f )
 		{
-			double mass = r3BodyMomentumMass( body, bodySim, world->speedOfLight );
-			r3Vec3d linearImpulse = r3ApplyLinearMotionLocks( state->flags, r3ToVec3d( impulse ) );
-			bodySim->momentum = r3AddImpulseToMomentum( bodySim->momentum, linearImpulse, mass,
-														world->speedOfLight );
-			bodySim->momentum = r3ClampMomentum( bodySim->momentum, mass, world->speedOfLight,
-												 world->maxGamma, world->maxLinearSpeed );
-			state->linearVelocity =
-				r3SolverVelocityFromMomentum( bodySim->momentum, world->speedOfLight );
+			r3ApplyRelativisticBodyImpulse( world, body, bodySim, state, impulse );
 		}
 		else
 		{
@@ -1778,14 +1793,7 @@ void r3Body_ApplyLinearImpulseToCenter( r3BodyId bodyId, r3Vec3 impulse, bool wa
 
 		if ( world->relativityMode == r3_relativitySpecial && bodySim->invMass > 0.0f )
 		{
-			double mass = r3BodyMomentumMass( body, bodySim, world->speedOfLight );
-			r3Vec3d linearImpulse = r3ApplyLinearMotionLocks( state->flags, r3ToVec3d( impulse ) );
-			bodySim->momentum = r3AddImpulseToMomentum( bodySim->momentum, linearImpulse, mass,
-														world->speedOfLight );
-			bodySim->momentum = r3ClampMomentum( bodySim->momentum, mass, world->speedOfLight,
-												 world->maxGamma, world->maxLinearSpeed );
-			state->linearVelocity =
-				r3SolverVelocityFromMomentum( bodySim->momentum, world->speedOfLight );
+			r3ApplyRelativisticBodyImpulse( world, body, bodySim, state, impulse );
 		}
 		else
 		{
@@ -2461,6 +2469,8 @@ void r3Body_SetInternalEnergy( r3BodyId bodyId, double internalEnergy )
 	{
 		sim->internalEnergy = internalEnergy;
 	}
+
+	R3_REC( world, BodySetInternalEnergy, bodyId, internalEnergy );
 }
 
 r3Matrix3 r3Body_GetRestRotationalInertia( r3BodyId bodyId )
@@ -3235,6 +3245,20 @@ int r3Body_GetJoints( r3BodyId bodyId, r3JointId* jointArray, int capacity )
 	}
 
 	return jointCount;
+}
+
+bool r3BodyHasMechanicalJoint( const r3World* world, const r3Body* body )
+{
+	for ( int key = body->headJointKey; key != R3_NULL_INDEX; )
+	{
+		const r3Joint* joint = world->joints.data + ( key >> 1 );
+		if ( joint->type != r3_filterJoint && joint->setIndex != r3_disabledSet )
+		{
+			return true;
+		}
+		key = joint->edges[key & 1].nextKey;
+	}
+	return false;
 }
 
 bool r3ShouldBodiesCollide( r3World* world, r3Body* bodyA, r3Body* bodyB )

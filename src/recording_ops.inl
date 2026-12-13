@@ -14,6 +14,7 @@
 //   0x20-0x3F  body mutators
 //   0x40-0x4F  shape create/destroy
 //   0x50-0x6F  shape mutators
+//   0x70-0x7F  additional world and body mutators
 //   0x80       step
 //   0x81-0x8F  mover and pogo joints
 //   0x90-0xE7  joints (create, generic, per-type)
@@ -42,6 +43,13 @@ R3_REC_OP( 0x0D, WorldEnableSpeculative, RET_NONE, ARG( WORLDID, world ) ARG( BO
 R3_REC_OP( 0x0E, WorldSetRestitutionIterations, RET_NONE, ARG( WORLDID, world ) ARG( I32, iterations ) )
 R3_REC_OP( 0x0F, WorldEnableRestitutionPropagation, RET_NONE, ARG( WORLDID, world ) ARG( BOOL, flag ) )
 R3_REC_OP( 0x70, WorldSetIsotropicInertiaTolerance, RET_NONE, ARG( WORLDID, world ) ARG( F32, tolerance ) )
+R3_REC_OP( 0x71, WorldSetRelativityMode, RET_NONE, ARG( WORLDID, world ) ARG( I32, mode ) )
+R3_REC_OP( 0x72, WorldSetGravityModel, RET_NONE, ARG( WORLDID, world ) ARG( I32, model ) )
+R3_REC_OP( 0x73, WorldSetSpeedOfLight, RET_NONE, ARG( WORLDID, world ) ARG( F64, speedOfLight ) )
+R3_REC_OP( 0x74, WorldSetMaxGamma, RET_NONE, ARG( WORLDID, world ) ARG( F64, maxGamma ) )
+R3_REC_OP( 0x75, WorldSetContractShapes, RET_NONE, ARG( WORLDID, world ) ARG( BOOL, flag ) )
+R3_REC_OP( 0x76, WorldSetEnergyAccounting, RET_NONE, ARG( WORLDID, world ) ARG( BOOL, flag ) )
+R3_REC_OP( 0x77, BodySetInternalEnergy, RET_NONE, ARG( BODYID, body ) ARG( F64, internalEnergy ) )
 
 // Body
 R3_REC_OP( 0x10, CreateBody, RET_BODYID, ARG( WORLDID, world ) ARG( BODYDEF, def ) )

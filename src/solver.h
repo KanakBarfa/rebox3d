@@ -220,9 +220,9 @@ typedef struct r3StepContext
 	int* enlargedShapes;
 	int enlargedShapeCount;
 
-	// Array of bullet bodies that need continuous collision handling
-	int* bulletBodies;
-	r3AtomicInt bulletBodyCount;
+	// Fast bodies that require continuous collision after kinematic finalization or tree refitting.
+	int* deferredCcdBodies;
+	r3AtomicInt deferredCcdBodyCount;
 
 	r3AtomicInt anyRestitution;
 

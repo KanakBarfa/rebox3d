@@ -755,17 +755,17 @@ static bool r3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 		return true;
 	}
 
-	r3BodySim* bodySim = r3GetBodySim( world, body );
-	R3_ASSERT( body->type == r3_staticBody || ( fastBodySim->flags & r3_isBullet ) );
-
-	if ( !isSensor && r3GetRelativisticImpactRestitution( world, fastShape, fastBodySim, shape,
-														  bodySim ) >= 0.0 )
+	// Bullet targets may be updated by another worker in this pass.
+	if ( body->flags & r3_isBullet )
 	{
 		return true;
 	}
 
-	// Skip bullets
-	if ( body->flags & r3_isBullet )
+	r3BodySim* bodySim = r3GetBodySim( world, body );
+	R3_ASSERT( body->type != r3_dynamicBody || ( fastBodySim->flags & r3_isBullet ) );
+
+	if ( !isSensor && r3GetRelativisticImpactRestitution( world, fastShape, fastBodySim, shape,
+														  bodySim ) != r3_impactUnsupported )
 	{
 		return true;
 	}
@@ -799,7 +799,8 @@ static bool r3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 
 	bool useContractedSweep =
 		world->relativityMode == r3_relativitySpecial && r3IsConvex( fastShape->type ) &&
-		( body->type == r3_staticBody || ( isSensor && r3IsConvex( shape->type ) ) );
+		( body->type == r3_staticBody ||
+		  ( ( body->type == r3_kinematicBody || isSensor ) && r3IsConvex( shape->type ) ) );
 	int triangleIndex = R3_NULL_INDEX;
 	int childIndex = R3_NULL_INDEX;
 	double impactTime = DBL_MAX;
@@ -951,9 +952,8 @@ static bool r3IsShapeFast( const r3Shape* shape, r3Vec3 centroid1, r3Vec3 centro
 	return maxMotion > safetyFactor * minExtent;
 }
 
-// Continuous collision of dynamic versus static
 static void r3SolveContinuous( r3StepContext* stepContext, int bodySimIndex,
-							   r3TaskContext* taskContext )
+							   r3TaskContext* taskContext, bool queryKinematics )
 {
 	r3TracyCZoneNC( ccd, "CCD", r3_colorDarkGoldenRod, true );
 
@@ -1051,10 +1051,13 @@ static void r3SolveContinuous( r3StepContext* stepContext, int bodySimIndex,
 		r3DynamicTree_Query( staticTree, sweptBox, mask, groupOverride, r3ContinuousQueryCallback,
 							 &context );
 
-		if ( isBullet )
+		if ( queryKinematics )
 		{
 			r3DynamicTree_Query( kinematicTree, sweptBox, mask, groupOverride,
 								 r3ContinuousQueryCallback, &context );
+		}
+		if ( isBullet )
+		{
 			r3DynamicTree_Query( dynamicTree, sweptBox, mask, groupOverride,
 								 r3ContinuousQueryCallback, &context );
 		}
@@ -1195,6 +1198,12 @@ static void r3SolveContinuous( r3StepContext* stepContext, int bodySimIndex,
 	r3TracyCZoneEnd( ccd );
 }
 
+static bool r3NeedsKinematicCcdPass( const r3World* world )
+{
+	return world->relativityMode == r3_relativitySpecial && world->enableContinuous &&
+		   world->broadPhase.trees[r3_kinematicBody].proxyCount > 0;
+}
+
 // Implements r3ParallelForCallback
 static void r3FinalizeBodiesTask( int startIndex, int endIndex, int workerIndex, void* context )
 {
@@ -1202,6 +1211,7 @@ static void r3FinalizeBodiesTask( int startIndex, int endIndex, int workerIndex,
 
 	r3StepContext* stepContext = (r3StepContext*)context;
 	r3World* world = stepContext->world;
+	bool deferKinematicCcd = r3NeedsKinematicCcdPass( world );
 	r3Body* bodies = world->bodies.data;
 	r3BodySim* sims = stepContext->sims;
 	r3BodyState* states = stepContext->states;
@@ -1319,28 +1329,30 @@ static void r3FinalizeBodiesTask( int startIndex, int endIndex, int workerIndex,
 
 				// Store in fast array for the continuous collision stage
 				// This is deterministic because the order of TOI sweeps doesn't matter
-				if ( sim->flags & r3_isBullet )
+				if ( ( sim->flags & r3_isBullet ) || deferKinematicCcd )
 				{
-					int bulletIndex = r3AtomicFetchAddInt( &stepContext->bulletBodyCount, 1 );
-					stepContext->bulletBodies[bulletIndex] = simIndex;
+					int deferredIndex = r3AtomicFetchAddInt( &stepContext->deferredCcdBodyCount, 1 );
+					stepContext->deferredCcdBodies[deferredIndex] = simIndex;
 				}
 				else
 				{
-					r3SolveContinuous( stepContext, simIndex, taskContext );
+					r3SolveContinuous( stepContext, simIndex, taskContext, false );
 				}
 			}
-			else
+			else if ( body->type != r3_kinematicBody || !deferKinematicCcd )
 			{
-				// Body is safe to advance
+				// Do not discard a kinematic target's start pose before the deferred sweep.
 				sim->center0 = sim->center;
 				sim->rotation0 = sim->transform.q;
 			}
 		}
 		else
 		{
-			// Body is safe to advance and is falling asleep
-			sim->center0 = sim->center;
-			sim->rotation0 = sim->transform.q;
+			if ( body->type != r3_kinematicBody || !deferKinematicCcd )
+			{
+				sim->center0 = sim->center;
+				sim->rotation0 = sim->transform.q;
+			}
 			body->sleepTime += timeStep;
 		}
 
@@ -1371,8 +1383,7 @@ static void r3FinalizeBodiesTask( int startIndex, int endIndex, int workerIndex,
 		}
 
 		// Update shapes AABBs
-		// For fast non-bullet bodies the AABB has already been updated in r3SolveContinuous
-		// For fast bullet bodies the AABB will be updated at a later stage
+		// Fast bodies update their AABB in immediate or deferred CCD.
 		if ( ( sim->flags & r3_isFast ) == 0 )
 		{
 			r3WorldTransform transform = sim->transform;
@@ -1958,22 +1969,30 @@ static void r3SolverTask( void* taskContext )
 	}
 }
 
-static void r3BulletBodyTask( int startIndex, int endIndex, int workerIndex, void* context )
+typedef struct r3DeferredCcdTask
 {
-	r3TracyCZoneNC( bullet_body_task, "Bullet Body Task", r3_colorLightSkyBlue, true );
+	r3StepContext* step;
+	bool bullets;
+} r3DeferredCcdTask;
 
-	r3StepContext* stepContext = (r3StepContext*)context;
+static void r3DeferredCcdBodyTask( int startIndex, int endIndex, int workerIndex, void* context )
+{
+	r3TracyCZoneNC( ccd_body_task, "Deferred CCD Body Task", r3_colorLightSkyBlue, true );
+	r3DeferredCcdTask* task = context;
+	r3StepContext* stepContext = task->step;
 	r3TaskContext* taskContext = r3Array_Get( stepContext->world->taskContexts, workerIndex );
-
-	R3_ASSERT( startIndex <= endIndex );
 
 	for ( int i = startIndex; i < endIndex; ++i )
 	{
-		int simIndex = stepContext->bulletBodies[i];
-		r3SolveContinuous( stepContext, simIndex, taskContext );
+		int simIndex = stepContext->deferredCcdBodies[i];
+		bool bullet = ( stepContext->sims[simIndex].flags & r3_isBullet ) != 0;
+		if ( bullet == task->bullets )
+		{
+			r3SolveContinuous( stepContext, simIndex, taskContext, true );
+		}
 	}
 
-	r3TracyCZoneEnd( bullet_body_task );
+	r3TracyCZoneEnd( ccd_body_task );
 }
 
 static void r3PrepareJointFallbacks( r3World* world )
@@ -2049,8 +2068,8 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 		uint64_t setupTicks = r3GetTicks();
 
 		// Prepare buffers for continuous collision (fast bodies)
-		r3AtomicStoreInt( &stepContext->bulletBodyCount, 0 );
-		stepContext->bulletBodies = r3StackAlloc( &world->stack, awakeBodyCount * sizeof( int ), "bullet bodies" );
+		r3AtomicStoreInt( &stepContext->deferredCcdBodyCount, 0 );
+		stepContext->deferredCcdBodies = r3StackAlloc( &world->stack, awakeBodyCount * sizeof( int ), "deferred CCD bodies" );
 		if ( world->relativityMode == r3_relativitySpecial && world->enableEnergyAccounting )
 		{
 			size_t size = awakeBodyCount * sizeof( r3EnergyStepWork );
@@ -2785,16 +2804,24 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 		r3TracyCZoneEnd( refit_bvh );
 	}
 
-	int bulletBodyCount = r3AtomicLoadInt( &stepContext->bulletBodyCount );
-	if ( bulletBodyCount > 0 )
+	bool deferKinematicCcd = r3NeedsKinematicCcdPass( world );
+	int deferredCcdBodyCount = r3AtomicLoadInt( &stepContext->deferredCcdBodyCount );
+	if ( deferredCcdBodyCount > 0 )
 	{
 		r3TracyCZoneNC( bullets, "Bullets", r3_colorDarkGoldenRod, true );
 		uint64_t bulletTicks = r3GetTicks();
 
-		// Fast bullet bodies
-		// Note: a bullet body may be moving slow
 		int minRange = 8;
-		r3ParallelFor( world, &r3BulletBodyTask, bulletBodyCount, minRange, stepContext, "bullets" );
+		if ( deferKinematicCcd )
+		{
+			// Non-bullets read static and finalized kinematic targets. Finish their writes
+			// before bullets read them as dynamic targets.
+			r3DeferredCcdTask task = { stepContext, false };
+			r3ParallelFor( world, &r3DeferredCcdBodyTask, deferredCcdBodyCount, minRange, &task, "kinematic CCD" );
+			r3DynamicTree_Refit( world->broadPhase.trees + r3_dynamicBody );
+		}
+		r3DeferredCcdTask task = { stepContext, true };
+		r3ParallelFor( world, &r3DeferredCcdBodyTask, deferredCcdBodyCount, minRange, &task, "bullets" );
 
 		// Serially enlarge broad-phase proxies for bullet shapes
 		r3BroadPhase* broadPhase = &world->broadPhase;
@@ -2805,13 +2832,12 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 		r3BodySim* bodySimArray = awakeSet->bodySims.data;
 		r3Shape* shapeArray = world->shapes.data;
 
-		// Serially enlarge broad-phase proxies for bullet shapes
-		int* bulletBodySimIndices = stepContext->bulletBodies;
+		int* deferredCcdIndices = stepContext->deferredCcdBodies;
 
 		// This loop has non-deterministic order but it shouldn't affect the result
-		for ( int i = 0; i < bulletBodyCount; ++i )
+		for ( int i = 0; i < deferredCcdBodyCount; ++i )
 		{
-			r3BodySim* bulletBodySim = bodySimArray + bulletBodySimIndices[i];
+			r3BodySim* bulletBodySim = bodySimArray + deferredCcdIndices[i];
 			if ( ( bulletBodySim->flags & r3_enlargeBulletBounds ) == 0 )
 			{
 				continue;
@@ -2848,6 +2874,18 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 		world->profile.bullets = r3GetMilliseconds( bulletTicks );
 		r3TracyCZoneEnd( bullets );
 	}
+	if ( deferKinematicCcd )
+	{
+		for ( int i = 0; i < awakeBodyCount; ++i )
+		{
+			r3BodySim* sim = awakeSet->bodySims.data + i;
+			if ( world->bodies.data[sim->bodyId].type == r3_kinematicBody )
+			{
+				sim->center0 = sim->center;
+				sim->rotation0 = sim->transform.q;
+			}
+		}
+	}
 
 	if ( stepContext->impactDrifts != NULL )
 	{
@@ -2857,9 +2895,9 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 	{
 		r3StackFree( &world->stack, stepContext->energyBudgets );
 	}
-	r3StackFree( &world->stack, stepContext->bulletBodies );
-	stepContext->bulletBodies = NULL;
-	r3AtomicStoreInt( &stepContext->bulletBodyCount, 0 );
+	r3StackFree( &world->stack, stepContext->deferredCcdBodies );
+	stepContext->deferredCcdBodies = NULL;
+	r3AtomicStoreInt( &stepContext->deferredCcdBodyCount, 0 );
 
 	if ( world->relativityMode == r3_relativitySpecial )
 	{

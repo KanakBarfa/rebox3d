@@ -15,6 +15,7 @@
 
 #include <inttypes.h>
 #include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -834,6 +835,71 @@ static void r3RecDispatch_WorldSetIsotropicInertiaTolerance( const r3RecArgs_Wor
 															 r3RecReader* rdr )
 {
 	r3World_SetIsotropicInertiaTolerance( rdr->replayWorldId, a->tolerance );
+}
+
+static void r3RecDispatch_WorldSetRelativityMode( const r3RecArgs_WorldSetRelativityMode* a, r3RecReader* rdr )
+{
+	r3World* world = r3GetWorldFromId( rdr->replayWorldId );
+	if ( world->stepIndex != 0 || ( a->mode != r3_relativityOff && a->mode != r3_relativitySpecial ) )
+	{
+		rdr->ok = false;
+		return;
+	}
+	r3World_SetRelativityMode( rdr->replayWorldId, (r3RelativityMode)a->mode );
+}
+
+static void r3RecDispatch_WorldSetGravityModel( const r3RecArgs_WorldSetGravityModel* a, r3RecReader* rdr )
+{
+	r3World* world = r3GetWorldFromId( rdr->replayWorldId );
+	if ( a->model < r3_gravityModelDefault || a->model > r3_gravityModelOff ||
+		 ( a->model == r3_gravityModelClassical && world->relativityMode == r3_relativitySpecial ) )
+	{
+		rdr->ok = false;
+		return;
+	}
+	r3World_SetGravityModel( rdr->replayWorldId, (r3GravityModel)a->model );
+}
+
+static void r3RecDispatch_WorldSetSpeedOfLight( const r3RecArgs_WorldSetSpeedOfLight* a, r3RecReader* rdr )
+{
+	r3World* world = r3GetWorldFromId( rdr->replayWorldId );
+	if ( world->stepIndex != 0 || !( a->speedOfLight > 0.0 ) )
+	{
+		rdr->ok = false;
+		return;
+	}
+	r3World_SetSpeedOfLight( rdr->replayWorldId, a->speedOfLight );
+}
+
+static void r3RecDispatch_WorldSetMaxGamma( const r3RecArgs_WorldSetMaxGamma* a, r3RecReader* rdr )
+{
+	if ( !( a->maxGamma >= 1.0 ) )
+	{
+		rdr->ok = false;
+		return;
+	}
+	r3World_SetMaxGamma( rdr->replayWorldId, a->maxGamma );
+}
+
+static void r3RecDispatch_WorldSetContractShapes( const r3RecArgs_WorldSetContractShapes* a, r3RecReader* rdr )
+{
+	r3World_SetContractShapes( rdr->replayWorldId, a->flag );
+}
+
+static void r3RecDispatch_WorldSetEnergyAccounting( const r3RecArgs_WorldSetEnergyAccounting* a, r3RecReader* rdr )
+{
+	r3World_SetEnergyAccounting( rdr->replayWorldId, a->flag );
+}
+
+static void r3RecDispatch_BodySetInternalEnergy( const r3RecArgs_BodySetInternalEnergy* a, r3RecReader* rdr )
+{
+	r3BodyId bodyId = r3RecMakeBodyId( rdr, a->body );
+	if ( !r3Body_IsValid( bodyId ) || !isfinite( a->internalEnergy ) || a->internalEnergy < 0.0 )
+	{
+		rdr->ok = false;
+		return;
+	}
+	r3Body_SetInternalEnergy( bodyId, a->internalEnergy );
 }
 
 static void r3RecDispatch_CreateBody( const r3RecArgs_CreateBody* a, r3RecReader* rdr )
@@ -2782,6 +2848,7 @@ static void r3RecPlayerRestoreKeyframe( r3RecPlayer* player, const r3RecKeyframe
 static r3WorldId r3RecPlayerCreateWorld( const r3RecPlayer* player )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.createDebugShape = player->createDebugShape;
 	worldDef.destroyDebugShape = player->destroyDebugShape;
 	worldDef.userDebugShapeContext = player->debugShapeContext;

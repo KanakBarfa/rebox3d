@@ -5,6 +5,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #endif
 
+#include "body.h"
 #include "physics_world.h"
 #include "recording.h"
 #include "simd.h"
@@ -2480,6 +2481,176 @@ static int GeometryMutatorReplay( void )
 	return 0;
 }
 
+static int RelativisticReplayCheckpoints( void )
+{
+	enum
+	{
+		frameCount = 24
+	};
+	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativitySpecial;
+	worldDef.relativityFallbackPolicy = r3_relativityFallbackStrict;
+	worldDef.speedOfLight = 64.1250000001;
+	worldDef.maxGamma = 4.2500000001;
+	worldDef.maximumLinearSpeed = 30.0f;
+	worldDef.gravityModel = r3_gravityModelOff;
+	worldDef.contractShapes = false;
+	worldDef.enableEnergyAccounting = true;
+	worldDef.workerCount = 1;
+	r3WorldId worldId = r3CreateWorld( &worldDef );
+
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	shapeDef.density = 1.0f;
+	shapeDef.baseMaterial.friction = 0.0f;
+	shapeDef.baseMaterial.restitution = 0.5f;
+	r3Sphere sphere = { .radius = 0.5f };
+
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	r3BodyId wall = r3CreateBody( worldId, &bodyDef );
+	r3CreateSphereShape( wall, &shapeDef, &sphere );
+	bodyDef.type = r3_dynamicBody;
+	bodyDef.position.x = -3.0;
+	bodyDef.linearVelocity.x = 20.0f;
+	bodyDef.angularVelocity.z = 2.0f;
+	r3BodyId mover = r3CreateBody( worldId, &bodyDef );
+	r3CreateSphereShape( mover, &shapeDef, &sphere );
+	r3Body_SetInternalEnergy( mover, 16.1250000001 );
+	r3World_Step( worldId, 1.0f / 64.0f, 2 );
+	ENSURE( r3Body_GetProperTime( mover ) > 0.0 );
+
+	uint64_t hashes[frameCount + 1];
+	double heat[frameCount + 1];
+	double properTime[frameCount + 1];
+	double spinEnergy[frameCount + 1];
+	r3World* world = r3GetWorldFromId( worldId );
+	r3Recording* rec = r3CreateRecording( 0 );
+	r3World_StartRecording( worldId, rec );
+	for ( int frame = 0; frame <= frameCount; ++frame )
+	{
+		if ( frame == 10 )
+		{
+			r3World_SetGravityModel( worldId, r3_gravityModelUniformForce );
+			r3World_SetMaxGamma( worldId, 2.3300000001 );
+			r3World_SetMaximumLinearSpeed( worldId, 25.0f );
+			r3World_SetContractShapes( worldId, true );
+			r3World_SetEnergyAccounting( worldId, false );
+			r3Body_SetInternalEnergy( mover, 8.2500000001 );
+			r3Body_ApplyAngularImpulse( mover, (r3Vec3){ 0.0f, 0.0f, 0.1f }, true );
+		}
+		if ( frame > 0 )
+		{
+			r3World_Step( worldId, 1.0f / 64.0f, 2 );
+		}
+		hashes[frame] = r3HashWorldState( world );
+		heat[frame] = r3Body_GetInternalEnergy( mover );
+		properTime[frame] = r3Body_GetProperTime( mover );
+		spinEnergy[frame] = r3Body_GetEnergyBreakdown( mover ).restFrameSpinEnergy;
+	}
+	// The recorded inelastic collision itself must heat the mover, independently of the edit.
+	ENSURE( heat[9] > heat[0] );
+	ENSURE( heat[10] == 8.2500000001 );
+	ENSURE( spinEnergy[10] > spinEnergy[0] );
+	r3World_StopRecording( worldId );
+	r3DestroyWorld( worldId );
+
+	const uint8_t* data = r3Recording_GetData( rec );
+	int size = r3Recording_GetSize( rec );
+	ENSURE( r3ValidateReplay( data, size, 4 ) );
+	r3RecPlayer* player = r3CreatePlayer( data, size, 1 );
+	ENSURE( player != NULL );
+	r3RecPlayer_SetKeyframePolicy( player, 32 * 1024 * 1024, 2 );
+	r3WorldId replayId = r3RecPlayer_GetWorldId( player );
+	r3World* replay = r3GetWorldFromId( replayId );
+	ENSURE( replay->relativityMode == r3_relativitySpecial );
+	ENSURE( replay->relativityFallbackPolicy == r3_relativityFallbackStrict );
+	ENSURE( replay->speedOfLight == worldDef.speedOfLight );
+	ENSURE( replay->automaticLinearSpeedLimit == false );
+	ENSURE( replay->gravityModel == r3_gravityModelOff );
+	ENSURE( replay->contractShapes == false );
+	ENSURE( r3HashWorldState( replay ) == hashes[0] );
+	for ( int frame = 1; frame <= frameCount; ++frame )
+	{
+		ENSURE( r3RecPlayer_StepFrame( player ) );
+		ENSURE( r3HashWorldState( replay ) == hashes[frame] );
+	}
+	ENSURE( !r3RecPlayer_HasDiverged( player ) );
+	ENSURE( r3RecPlayer_GetKeyframeBytes( player ) > 0 );
+
+	// Choose targets one step past a keyframe, on both sides of the settings change.
+	const int targets[] = { 7, 21, 0, 7, frameCount };
+	for ( int i = 0; i < ARRAY_COUNT( targets ); ++i )
+	{
+		int frame = targets[i];
+		r3RecPlayer_SeekFrame( player, frame );
+		ENSURE( r3RecPlayer_GetFrame( player ) == frame );
+		ENSURE( !r3RecPlayer_HasDiverged( player ) );
+		r3BodyId replayBody = r3RecPlayer_GetBodyId( player, 1 );
+		ENSURE( r3Body_IsValid( replayBody ) );
+		ENSURE( r3HashWorldState( replay ) == hashes[frame] );
+		ENSURE( r3Body_GetProperTime( replayBody ) == properTime[frame] );
+		ENSURE( r3Body_GetInternalEnergy( replayBody ) == heat[frame] );
+		ENSURE( r3Body_GetEnergyBreakdown( replayBody ).restFrameSpinEnergy == spinEnergy[frame] );
+		ENSURE( r3World_GetMaxGamma( replayId ) == ( frame < 10 ? worldDef.maxGamma : 2.3300000001 ) );
+		ENSURE( r3World_GetEnergyAccounting( replayId ) == ( frame < 10 ) );
+	}
+
+	// A clock-only divergence leaves pose and velocity intact yet fails the frame-0 hash.
+	r3RecPlayer_Restart( player );
+	r3BodyId replayBody = r3RecPlayer_GetBodyId( player, 1 );
+	r3BodySim* sim = r3GetBodySim( replay, r3GetBodyFullId( replay, replayBody ) );
+	sim->properTime += 1.0;
+	ENSURE( r3RecPlayer_StepFrame( player ) );
+	ENSURE( r3RecPlayer_HasDiverged( player ) );
+	ENSURE( r3RecPlayer_GetDivergeFrame( player ) == 0 );
+
+	r3DestroyPlayer( player );
+	r3DestroyRecording( rec );
+	return 0;
+}
+
+static int ReplayEnableRelativityBeforeFirstStep( void )
+{
+	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
+	worldDef.gravity = r3Vec3_zero;
+	r3WorldId worldId = r3CreateWorld( &worldDef );
+	r3Recording* rec = r3CreateRecording( 0 );
+	r3World_StartRecording( worldId, rec );
+	r3World_SetSpeedOfLight( worldId, 1250.1250000001 );
+	r3World_SetRelativityMode( worldId, r3_relativitySpecial );
+	r3World_SetGravityModel( worldId, r3_gravityModelOff );
+
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	bodyDef.type = r3_dynamicBody;
+	bodyDef.linearVelocity.x = 600.0f;
+	r3BodyId body = r3CreateBody( worldId, &bodyDef );
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	r3Sphere sphere = { .radius = 0.5f };
+	r3CreateSphereShape( body, &shapeDef, &sphere );
+	r3World_Step( worldId, 1.0f / 64.0f, 1 );
+	r3World_StopRecording( worldId );
+	ENSURE( r3Body_GetLinearVelocity( body ).x > 400.0f );
+
+	r3RecPlayer* player = r3CreatePlayer( r3Recording_GetData( rec ), r3Recording_GetSize( rec ), 1 );
+	ENSURE( player != NULL );
+	r3WorldId replay = r3RecPlayer_GetWorldId( player );
+	ENSURE( r3World_GetRelativityMode( replay ) == r3_relativityOff );
+	ENSURE( r3RecPlayer_StepFrame( player ) );
+	ENSURE( !r3RecPlayer_HasDiverged( player ) );
+	ENSURE( r3World_GetRelativityMode( replay ) == r3_relativitySpecial );
+	ENSURE( r3World_GetSpeedOfLight( replay ) == 1250.1250000001 );
+	ENSURE( r3World_GetMaximumLinearSpeed( replay ) == r3World_GetMaximumLinearSpeed( worldId ) );
+	r3RecPlayer_Restart( player );
+	ENSURE( r3World_GetRelativityMode( replay ) == r3_relativityOff );
+	ENSURE( r3RecPlayer_StepFrame( player ) );
+	ENSURE( !r3RecPlayer_HasDiverged( player ) );
+
+	r3DestroyPlayer( player );
+	r3DestroyRecording( rec );
+	r3DestroyWorld( worldId );
+	return 0;
+}
+
 int RecordingTest( void )
 {
 	RUN_SUBTEST( GeometryHashCollision );
@@ -2489,6 +2660,8 @@ int RecordingTest( void )
 	RUN_SUBTEST( HullDedup );
 	RUN_SUBTEST( MidStreamNoContacts );
 	RUN_SUBTEST( MidStreamContacts );
+	RUN_SUBTEST( RelativisticReplayCheckpoints );
+	RUN_SUBTEST( ReplayEnableRelativityBeforeFirstStep );
 	RUN_SUBTEST( CrossWidthReplay );
 	RUN_SUBTEST( StagedStepCreationPose );
 	RUN_SUBTEST( ScrubBackward );

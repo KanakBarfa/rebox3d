@@ -12,6 +12,12 @@ typedef struct r3BodySim r3BodySim;
 typedef struct r3BodyState r3BodyState;
 typedef struct r3StepContext r3StepContext;
 
+enum
+{
+	r3_impactUnsupported = -1,
+	r3_impactContactHandoff = -2,
+};
+
 typedef struct r3ImpactDrift
 {
 	const r3Shape* shape;
@@ -25,10 +31,11 @@ typedef struct r3ImpactDrift
 	double radius;
 	bool hadSphereImpact;
 	bool analyticSphere;
-	bool staticBlocked;
+	bool blockedForContact;
 } r3ImpactDrift;
 
-// A negative result denotes a pair handled by the classical solver.
+// A nonnegative result supplies swept restitution. Handoff protects the approach pose
+// for persistent contact. Unsupported pairs are eligible for the legacy CCD policy.
 double r3GetRelativisticImpactRestitution( r3World* world, const r3Shape* a, const r3BodySim* simA,
 										   const r3Shape* b, const r3BodySim* simB );
 bool r3PairUsesPersistentContact( const r3World* world, const r3Shape* a, const r3BodySim* simA,

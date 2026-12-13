@@ -2526,6 +2526,152 @@ static int SleepingTargetAfterTwoWallReflectionsTest( void )
 	return 0;
 }
 
+static int SweptFrictionHandoffTest( void )
+{
+	for ( int sleeping = 0; sleeping < 2; ++sleeping )
+	{
+		for ( int bullet = 0; bullet < 2; ++bullet )
+		{
+			r3WorldDef def = ImpactWorldDef();
+			def.enableSleep = true;
+			def.relativityFallbackPolicy = r3_relativityFallbackStrict;
+			r3WorldId world = r3CreateWorld( &def );
+			r3ShapeDef shapeDef = r3DefaultShapeDef();
+			shapeDef.density = 1.0f;
+			shapeDef.baseMaterial.friction = 0.5f;
+			r3Sphere sphere = { .radius = 0.5f };
+			r3BodyDef bodyDef = r3DefaultBodyDef();
+			bodyDef.type = r3_dynamicBody;
+			bodyDef.position.x = -4.0;
+			bodyDef.linearVelocity = (r3Vec3){ 40.0f, 1.0f, 0.0f };
+			bodyDef.isBullet = bullet != 0;
+			r3BodyId a = r3CreateBody( world, &bodyDef );
+			r3CreateSphereShape( a, &shapeDef, &sphere );
+			bodyDef.position = r3Pos_zero;
+			bodyDef.linearVelocity = r3Vec3_zero;
+			bodyDef.isBullet = false;
+			bodyDef.isAwake = sleeping == 0;
+			r3BodyId b = r3CreateBody( world, &bodyDef );
+			r3CreateSphereShape( b, &shapeDef, &sphere );
+
+			double px = r3Body_GetEnergyMomentumV1( a ).momentum[0];
+			r3World_Step( world, 0.2f, 4 );
+			ENSURE( r3Body_IsAwake( b ) );
+			ENSURE( r3Body_GetPosition( a ).x < -0.8 );
+			ENSURE( r3Body_GetEnergyMomentumV1( a ).momentum[0] == px );
+			ENSURE( r3Body_GetEnergyMomentumV1( b ).momentum[0] == 0.0 );
+			r3RelativityFallbackReport report = r3World_GetRelativityFallbackReport( world );
+			ENSURE( report.entries[r3_fallbackContinuousPoseClamp].skippedCount == 0 );
+
+			r3World_Step( world, 1.0f / 60.0f, 4 );
+			ENSURE( r3Body_GetLinearVelocity( b ).x > 1.0f );
+			ENSURE_SMALL( r3Body_GetEnergyMomentumV1( a ).momentum[0] +
+							  r3Body_GetEnergyMomentumV1( b ).momentum[0] - px, 1e-9 );
+			ENSURE( r3Body_GetInternalEnergy( a ) + r3Body_GetInternalEnergy( b ) > 0.0 );
+			r3DestroyWorld( world );
+		}
+	}
+	return 0;
+}
+
+typedef struct SweptPreSolve
+{
+	bool allow;
+	bool sawImpact;
+} SweptPreSolve;
+
+static bool TestSweptPreSolve( r3ShapeId a, r3ShapeId b, r3Pos point, r3Vec3 normal, void* context )
+{
+	(void)a;
+	(void)b;
+	SweptPreSolve* test = context;
+	test->sawImpact = test->sawImpact || ( point.x > -0.6 && point.x < -0.4 && fabsf( normal.x ) > 0.99f );
+	return test->allow;
+}
+
+static int PreSolveSweptImpactTest( void )
+{
+	for ( int kinematic = 0; kinematic < 2; ++kinematic )
+	{
+		for ( int allow = 0; allow < 2; ++allow )
+		{
+			r3WorldDef def = ImpactWorldDef();
+			def.relativityFallbackPolicy = r3_relativityFallbackStrict;
+			r3WorldId world = r3CreateWorld( &def );
+			SweptPreSolve callback = { .allow = allow != 0 };
+			r3World_SetPreSolveCallback( world, TestSweptPreSolve, &callback );
+			r3ShapeDef shapeDef = r3DefaultShapeDef();
+			shapeDef.density = 1.0f;
+			shapeDef.baseMaterial.friction = 0.0f;
+			shapeDef.baseMaterial.restitution = 1.0f;
+			shapeDef.enablePreSolveEvents = true;
+			shapeDef.enableHitEvents = true;
+			r3Sphere sphere = { .radius = 0.5f };
+			r3BodyDef bodyDef = r3DefaultBodyDef();
+			bodyDef.type = kinematic ? r3_kinematicBody : r3_dynamicBody;
+			r3BodyId target = r3CreateBody( world, &bodyDef );
+			r3CreateSphereShape( target, &shapeDef, &sphere );
+			bodyDef.type = r3_dynamicBody;
+			bodyDef.position.x = -4.0;
+			bodyDef.linearVelocity.x = 40.0f;
+			r3BodyId incoming = r3CreateBody( world, &bodyDef );
+			r3CreateSphereShape( incoming, &shapeDef, &sphere );
+
+			r3World_Step( world, 0.2f, 4 );
+			ENSURE( callback.sawImpact );
+			r3ContactEvents hits = r3World_GetContactEvents( world );
+			ENSURE( hits.hitCount == allow );
+			if ( allow )
+			{
+				ENSURE( hits.hitEvents[0].hasImpactTime );
+				ENSURE( kinematic ? r3Body_GetLinearVelocity( incoming ).x < -39.0f : r3Body_GetLinearVelocity( target ).x > 39.0f );
+			}
+			else
+			{
+				ENSURE( r3Body_GetPosition( incoming ).x > 3.9 );
+			}
+			r3RelativityFallbackReport report = r3World_GetRelativityFallbackReport( world );
+			ENSURE( report.entries[r3_fallbackContinuousPoseClamp].skippedCount == 0 );
+			r3DestroyWorld( world );
+		}
+	}
+	return 0;
+}
+
+static int FilterJointSweptImpactTest( void )
+{
+	for ( int filterTarget = 0; filterTarget < 2; ++filterTarget )
+	{
+		r3WorldDef def = ImpactWorldDef();
+		def.relativityFallbackPolicy = r3_relativityFallbackStrict;
+		r3WorldId world = r3CreateWorld( &def );
+		r3ShapeDef shapeDef = r3DefaultShapeDef();
+		shapeDef.density = 1.0f;
+		shapeDef.baseMaterial.friction = 0.0f;
+		shapeDef.baseMaterial.restitution = 1.0f;
+		shapeDef.enableHitEvents = true;
+		r3Sphere sphere = { .radius = 0.5f };
+		r3BodyDef bodyDef = r3DefaultBodyDef();
+		r3BodyId unrelated = r3CreateBody( world, &bodyDef );
+		bodyDef.type = r3_dynamicBody;
+		r3BodyId target = r3CreateBody( world, &bodyDef );
+		r3CreateSphereShape( target, &shapeDef, &sphere );
+		bodyDef.position.x = -4.0;
+		bodyDef.linearVelocity.x = 40.0f;
+		r3BodyId incoming = r3CreateBody( world, &bodyDef );
+		r3CreateSphereShape( incoming, &shapeDef, &sphere );
+		r3FilterJointDef joint = r3DefaultFilterJointDef();
+		joint.base.bodyIdA = incoming;
+		joint.base.bodyIdB = filterTarget ? target : unrelated;
+		r3CreateFilterJoint( world, &joint );
+		r3World_Step( world, 0.2f, 4 );
+		ENSURE( r3World_GetContactEvents( world ).hitCount == ( filterTarget ? 0 : 1 ) );
+		ENSURE( filterTarget ? r3Body_GetLinearVelocity( target ).x == 0.0f : r3Body_GetLinearVelocity( target ).x > 39.0f );
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
 int RelativisticImpactTest( void )
 {
 	RUN_SUBTEST( ScalarBoostedObliqueTest );
@@ -2574,5 +2720,8 @@ int RelativisticImpactTest( void )
 	RUN_SUBTEST( BoostedObliqueInelasticWorldTest );
 	RUN_SUBTEST( SequentialInelasticSphereImpactTest );
 	RUN_SUBTEST( EnergyAccountingCollisionToggleTest );
+	RUN_SUBTEST( SweptFrictionHandoffTest );
+	RUN_SUBTEST( PreSolveSweptImpactTest );
+	RUN_SUBTEST( FilterJointSweptImpactTest );
 	return 0;
 }

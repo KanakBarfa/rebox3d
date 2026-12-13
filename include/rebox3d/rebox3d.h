@@ -236,6 +236,8 @@ R3_API void r3World_SetGravity( r3WorldId worldId, r3Vec3 gravity );
 R3_API r3Vec3 r3World_GetGravity( r3WorldId worldId );
 
 /// Apply a radial explosion
+/// Uses a prescribed lab-slice impulse distribution based on rest-shape projected area.
+/// In special relativity mode the impulse changes canonical lab momentum.
 /// @param worldId The world id
 /// @param explosionDef The explosion definition
 R3_API void r3World_Explode( r3WorldId worldId, const r3ExplosionDef* explosionDef );
@@ -422,7 +424,7 @@ R3_API r3Recording* r3LoadRecordingFromFile( const char* path );
 /// StateHash record. Returns true if replay completed without id mismatches or hash divergences.
 /// @param data pointer to recording bytes
 /// @param size byte count of the recording
-/// @param workerCount reserved for future multithreaded replay; pass 1 for now
+/// @param workerCount worker count for the replay world; pass 1 for serial replay
 R3_API bool r3ValidateReplay( const void* data, int size, int workerCount );
 
 /// Opaque incremental replay player with a keyframe ring for O(interval) backward seek.
@@ -530,7 +532,7 @@ R3_API r3BodyId r3RecPlayer_GetBodyId( const r3RecPlayer* player, int index );
 /// Wire host debug-shape callbacks into the player's replay world so a renderer can build
 /// per-shape draw resources (the 3D sample needs this or the replay world draws nothing).
 /// Rebuilds the current world under the new callbacks and rewinds to frame 0, so call it
-/// once right after r3RecPlayer_Create and re-read the world id afterward. The callbacks
+/// once right after r3CreatePlayer and re-read the world id afterward. The callbacks
 /// persist across Restart and backward seeks, which recreate the world internally.
 /// @param player the player to configure
 /// @param createDebugShape called when a replayed shape is added; returns a user draw handle
@@ -1269,6 +1271,7 @@ R3_API r3Vec3 r3Shape_GetClosestPoint( r3ShapeId shapeId, r3Vec3 target );
 /// Apply a wind force to the body for this shape using the density of air. This considers
 /// the projected area of the shape in the wind direction. This also considers
 /// the relative velocity of the shape.
+/// This is a prescribed lab-frame load using the same aerodynamic formula in every rigid-body mode.
 /// @param shapeId the shape id
 /// @param wind the wind velocity in world space
 /// @param drag the drag coefficient, the force that opposes the relative velocity

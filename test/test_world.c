@@ -1384,6 +1384,46 @@ static int TestExplosion( void )
 	return 0;
 }
 
+static int TestRelativisticExplosion( void )
+{
+	r3WorldDef def = r3DefaultWorldDef();
+	def.relativityMode = r3_relativitySpecial;
+	def.relativityFallbackPolicy = r3_relativityFallbackStrict;
+	def.speedOfLight = 100.0;
+	def.gravity = r3Vec3_zero;
+	r3WorldId world = r3CreateWorld( &def );
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	bodyDef.type = r3_dynamicBody;
+	bodyDef.position.x = 1.0;
+	bodyDef.linearVelocity.x = 40.0f;
+	r3BodyId body = r3CreateBody( world, &bodyDef );
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	shapeDef.density = 1.0f;
+	r3Sphere sphere = { .radius = 0.5f };
+	r3CreateSphereShape( body, &shapeDef, &sphere );
+
+	r3ExplosionDef blast = r3DefaultExplosionDef();
+	blast.radius = 3.0f;
+	blast.impulsePerArea = 8.0f;
+	double initialPx = r3Body_GetEnergyMomentumV1( body ).momentum[0];
+	r3World_Explode( world, &blast );
+	double px = r3Body_GetEnergyMomentumV1( body ).momentum[0];
+	ENSURE_SMALL( px - initialPx - 8.0 * R3_PI * 0.25, 1e-6 );
+	double restMomentum = (double)r3Body_GetRestMass( body ) * def.speedOfLight;
+	ENSURE_SMALL( r3Body_GetLinearVelocity( body ).x - def.speedOfLight * px / hypot( restMomentum, px ), 4e-6 );
+
+	r3World_SetMaximumLinearSpeed( world, 45.0f );
+	blast.impulsePerArea = 1.0e5f;
+	r3World_Explode( world, &blast );
+	ENSURE_SMALL( r3Body_GetLinearVelocity( body ).x - 45.0, 4e-6 );
+	px = r3Body_GetEnergyMomentumV1( body ).momentum[0];
+	ENSURE_SMALL( px - restMomentum * 0.45 / sqrt( 1.0 - 0.45 * 0.45 ), 1e-6 );
+	r3World_Step( world, 0.01f, 1 );
+	ENSURE_SMALL( r3Body_GetEnergyMomentumV1( body ).momentum[0] - px, 1e-9 );
+	r3DestroyWorld( world );
+	return 0;
+}
+
 // Ensure correct move events from bodies involved in CCD.
 static int TestContinuousMoveEvent( void )
 {
@@ -1806,6 +1846,7 @@ int WorldTest( void )
 	RUN_SUBTEST( TestWorldRecycle );
 	RUN_SUBTEST( TestWorldCoverage );
 	RUN_SUBTEST( TestExplosion );
+	RUN_SUBTEST( TestRelativisticExplosion );
 	RUN_SUBTEST( TestSensor );
 	RUN_SUBTEST( TestContinuousMoveEvent );
 	RUN_SUBTEST( TestContactEvents );

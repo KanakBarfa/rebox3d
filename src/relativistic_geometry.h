@@ -107,6 +107,10 @@ int r3CollideMoverBodyShape( r3PlaneResult* planes, int capacity, const r3World*
 r3LabConvexCast r3SweepLabConvexPair( const r3LabConvex* a, const r3LabConvex* b,
 									  r3Vec3d centerDifference, r3Vec3d relativeVelocity,
 									  double horizon );
+// Rotate A about its center along the supplied sweep, using its fixed lab contraction.
+// The hit point is measured from A's center at the hit, as in the linear sweep.
+r3LabConvexCast r3SweepRotatingLabConvex( r3LabConvex a, const r3LabConvex* b, const r3Sweep* sweep,
+										 r3Vec3d relativeVelocity, double radius, double horizon );
 
 // Conservative broad-phase envelope for all contraction axes and speeds. Keep
 // rigid bounds inside the envelope for geometry paths that still use them.

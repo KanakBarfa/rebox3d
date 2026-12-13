@@ -53,7 +53,7 @@ static uint32_t r3MomentumContactFallbackReasons( const r3World* world, const r3
 		{
 			reasons |= 1u << r3_fallbackContactUnsupportedPair;
 		}
-		if ( body->jointCount > 0 )
+		if ( r3BodyHasMechanicalJoint( world, body ) )
 		{
 			reasons |= 1u << r3_fallbackContactJointedBody;
 		}

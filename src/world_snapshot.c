@@ -33,7 +33,8 @@
 
 // Snapshot image magic 'BNS3' and version
 #define R3_SNAP_MAGIC 0x33534E42u
-#define R3_SNAP_VERSION 11u // isotropic inertia tolerance
+#define R3_SNAP_VERSION_CLASSICAL 11u // world config without relativity fields
+#define R3_SNAP_VERSION 12u
 
 #define R3_SNAP_FLAG_VALIDATION 0x1u
 #define R3_SNAP_FLAG_DOUBLE_PRECISION 0x2u
@@ -511,9 +512,20 @@ static void r3SerWorldConfig( r3RecBuffer* buf, const r3World* world )
 	flags |= world->enableSpeculative ? 0x08u : 0u;
 	flags |= world->enableRestitutionPropagation ? 0x10u : 0u;
 	r3RecBufAppend( buf, &flags, 1 );
+
+	r3SnapW_I32( buf, world->relativityMode );
+	r3SnapW_I32( buf, world->relativityFallbackPolicy );
+	r3SnapW_I32( buf, world->gravityModel );
+	r3SnapW_Bytes( buf, &world->speedOfLight, sizeof( double ) );
+	r3SnapW_Bytes( buf, &world->maxGamma, sizeof( double ) );
+	uint8_t relativityFlags = 0;
+	relativityFlags |= world->contractShapes ? 0x01u : 0u;
+	relativityFlags |= world->enableEnergyAccounting ? 0x02u : 0u;
+	relativityFlags |= world->automaticLinearSpeedLimit ? 0x04u : 0u;
+	r3RecBufAppend( buf, &relativityFlags, 1 );
 }
 
-static void r3DesWorldConfig( r3SnapReader* r, r3World* world )
+static void r3DesWorldConfig( r3SnapReader* r, r3World* world, uint32_t version )
 {
 	r3SnapR_Bytes( r, &world->gravity, sizeof( r3Vec3 ) );
 	r3SnapR_Bytes( r, &world->hitEventThreshold, sizeof( float ) );
@@ -539,6 +551,55 @@ static void r3DesWorldConfig( r3SnapReader* r, r3World* world )
 	world->enableContinuous = ( flags & 0x04u ) != 0;
 	world->enableSpeculative = ( flags & 0x08u ) != 0;
 	world->enableRestitutionPropagation = ( flags & 0x10u ) != 0;
+
+	// These diagnostics describe a step executed in the current timeline.
+	world->relativityFallbackReport = (r3RelativityFallbackReport){ 0 };
+	world->energyBudget = (r3EnergyBudget){ 0 };
+	world->energyAudit = (r3EnergyAuditV1){ 0 };
+
+	if ( version == R3_SNAP_VERSION_CLASSICAL )
+	{
+		r3WorldDef def = r3DefaultWorldDef();
+		world->relativityMode = r3_relativityOff;
+		world->relativityFallbackPolicy = r3_relativityFallbackCompatibility;
+		world->gravityModel = r3_gravityModelClassical;
+		world->speedOfLight = def.speedOfLight;
+		world->maxGamma = def.maxGamma;
+		world->contractShapes = def.contractShapes;
+		world->enableEnergyAccounting = def.enableEnergyAccounting;
+		world->automaticLinearSpeedLimit = true;
+		return;
+	}
+
+	int mode = r3SnapR_I32( r );
+	int policy = r3SnapR_I32( r );
+	int gravityModel = r3SnapR_I32( r );
+	double speedOfLight = 0.0;
+	double maxGamma = 0.0;
+	uint8_t relativityFlags = 0;
+	r3SnapR_Bytes( r, &speedOfLight, sizeof( double ) );
+	r3SnapR_Bytes( r, &maxGamma, sizeof( double ) );
+	r3SnapR_Bytes( r, &relativityFlags, 1 );
+
+	if ( ( mode != r3_relativityOff && mode != r3_relativitySpecial ) ||
+		 ( policy != r3_relativityFallbackCompatibility && policy != r3_relativityFallbackStrict ) ||
+		 ( gravityModel != r3_gravityModelClassical && gravityModel != r3_gravityModelUniformForce &&
+		   gravityModel != r3_gravityModelOff ) ||
+		 ( mode == r3_relativitySpecial && gravityModel == r3_gravityModelClassical ) ||
+		 !( speedOfLight > 0.0 && maxGamma >= 1.0 ) || ( relativityFlags & ~0x07u ) != 0 )
+	{
+		r->ok = false;
+		return;
+	}
+
+	world->relativityMode = (r3RelativityMode)mode;
+	world->relativityFallbackPolicy = (r3RelativityFallbackPolicy)policy;
+	world->gravityModel = (r3GravityModel)gravityModel;
+	world->speedOfLight = speedOfLight;
+	world->maxGamma = maxGamma;
+	world->contractShapes = ( relativityFlags & 0x01u ) != 0;
+	world->enableEnergyAccounting = ( relativityFlags & 0x02u ) != 0;
+	world->automaticLinearSpeedLimit = ( relativityFlags & 0x04u ) != 0;
 }
 
 // Shapes carry pointer fields: materials, userData, userShape, and the geometry union.
@@ -1156,7 +1217,7 @@ bool r3DeserializeIntoShell( const uint8_t* data, int size, r3World* world, r3Re
 	// Validate header
 	r3SnapHeader hdr;
 	memcpy( &hdr, data, sizeof( hdr ) );
-	if ( hdr.magic != R3_SNAP_MAGIC || hdr.version != R3_SNAP_VERSION )
+	if ( hdr.magic != R3_SNAP_MAGIC || ( hdr.version != R3_SNAP_VERSION && hdr.version != R3_SNAP_VERSION_CLASSICAL ) )
 	{
 		printf( "r3DeserializeIntoShell: bad magic/version\n" );
 		return false;
@@ -1185,11 +1246,15 @@ bool r3DeserializeIntoShell( const uint8_t* data, int size, r3World* world, r3Re
 	r->size = size;
 	r->ok = true;
 
+	// 1. World scalars
+	r3DesWorldConfig( r, world, hdr.version );
+	if ( !r->ok )
+	{
+		return false;
+	}
+
 	// Free existing per-object heap before overwriting
 	r3FreeLiveSimElements( world );
-
-	// 1. World scalars
-	r3DesWorldConfig( r, world );
 
 	// 2. 6 id pools; destroy the pre-created sets' pool state first
 	r3DesIdPool( r, &world->bodyIdPool );

@@ -18,6 +18,8 @@
 
 #include <assert.h>
 #include <ctype.h>
+#include <inttypes.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,6 +47,55 @@ typedef struct Benchmark
 	int totalStepCount;
 } Benchmark;
 
+static void CreateSrImpactLanes( r3WorldId world )
+{
+	r3World_SetGravity( world, r3Vec3_zero );
+	r3World_EnableSleeping( world, false );
+	r3ShapeDef shape = r3DefaultShapeDef();
+	shape.density = 1.0f;
+	shape.baseMaterial.friction = 0.0f;
+	shape.baseMaterial.restitution = 1.0f;
+	r3Sphere wall = { .radius = 1.0f };
+	r3Sphere sphere = { .radius = 0.5f };
+	for ( int lane = 0; lane < 24; ++lane )
+	{
+		r3BodyDef body = r3DefaultBodyDef();
+		body.position = (r3Pos){ -6.0, 0.0, 4.0 * lane };
+		r3CreateSphereShape( r3CreateBody( world, &body ), &shape, &wall );
+		body.position.x = 6.0;
+		r3CreateSphereShape( r3CreateBody( world, &body ), &shape, &wall );
+		body.type = r3_dynamicBody;
+		body.position.x = -3.0;
+		body.linearVelocity.x = 40.0f;
+		r3CreateSphereShape( r3CreateBody( world, &body ), &shape, &sphere );
+		body.position.x = 2.0;
+		body.linearVelocity.x = -3.0f;
+		r3CreateSphereShape( r3CreateBody( world, &body ), &shape, &sphere );
+	}
+}
+
+static void CreateSrContactStacks( r3WorldId world )
+{
+	r3World_EnableSleeping( world, false );
+	r3ShapeDef shape = r3DefaultShapeDef();
+	shape.density = 1.0f;
+	r3BodyDef body = r3DefaultBodyDef();
+	body.position = (r3Pos){ 0.0, -1.0, 46.0 };
+	r3BoxHull ground = r3MakeBoxHull( 4.0f, 1.0f, 50.0f );
+	r3CreateHullShape( r3CreateBody( world, &body ), &shape, &ground.base );
+
+	r3BoxHull block = r3MakeBoxHull( 0.5f, 0.5f, 0.5f );
+	body.type = r3_dynamicBody;
+	for ( int lane = 0; lane < 24; ++lane )
+	{
+		for ( int level = 0; level < 4; ++level )
+		{
+			body.position = (r3Pos){ 0.03 * level, 0.75 + 1.01 * level, 4.0 * lane };
+			r3CreateHullShape( r3CreateBody( world, &body ), &shape, &block.base );
+		}
+	}
+}
+
 static void MinProfile( r3Profile* p1, const r3Profile* p2 )
 {
 	p1->step = r3MinFloat( p1->step, p2->step );
@@ -54,6 +105,16 @@ static void MinProfile( r3Profile* p1, const r3Profile* p2 )
 	p1->transforms = r3MinFloat( p1->transforms, p2->transforms );
 	p1->refit = r3MinFloat( p1->refit, p2->refit );
 	p1->sleepIslands = r3MinFloat( p1->sleepIslands, p2->sleepIslands );
+}
+
+static void CountSolverFallbacks( r3WorldId worldId, int64_t* classical, int64_t* skipped )
+{
+	r3RelativityFallbackReport report = r3World_GetRelativityFallbackReport( worldId );
+	for ( int i = 0; i < r3_relativityFallbackReasonCount; ++i )
+	{
+		*classical += report.entries[i].classicalCount;
+		*skipped += report.entries[i].skippedCount;
+	}
 }
 
 // Match a name=value option in either its short or long spelling. Returns the value or NULL.
@@ -232,6 +293,8 @@ int main( int argc, char** argv )
 		{ "rain", GetRainCapacity, CreateRain, DestroyRain, StepRain, 400 },
 		{ "sleep", GetSleepCapacity, CreateSleep, NULL, StepSleep, 300 },
 		{ "spinner", GetSpinnerCapacity, CreateSpinner, DestroySpinner, NULL, 800 },
+		{ "sr_contact_stacks", NULL, CreateSrContactStacks, NULL, NULL, 120 },
+		{ "sr_impact_lanes", NULL, CreateSrImpactLanes, NULL, NULL, 90 },
 		{ "trees100", NULL, CreateTrees100, DestroyTrees, NULL, 500 },
 		{ "trees50", NULL, CreateTrees50, DestroyTrees, NULL, 500 },
 		{ "trees25", NULL, CreateTrees25, DestroyTrees, NULL, 500 },
@@ -287,6 +350,8 @@ int main( int argc, char** argv )
 	bool recordStepTimes = false;
 	bool runSat = false;
 	int simdWidth = 0;
+	r3RelativityMode mode = r3_relativityOff;
+	double lightSpeed = 0.0;
 
 	assert( maxThreadCount <= R3_MAX_WORKERS );
 
@@ -324,6 +389,33 @@ int main( int argc, char** argv )
 		else if ( ( value = MatchValue( arg, "-r=", "--repeats=" ) ) != NULL )
 		{
 			runCount = r3ClampInt( atoi( value ), 1, 1000 );
+		}
+		else if ( strncmp( arg, "--solver=", 9 ) == 0 )
+		{
+			value = arg + 9;
+			if ( EqualsIgnoreCase( value, "sr" ) )
+			{
+				mode = r3_relativitySpecial;
+			}
+			else if ( EqualsIgnoreCase( value, "classical" ) )
+			{
+				mode = r3_relativityOff;
+			}
+			else
+			{
+				fprintf( stderr, "Solver must be classical or sr\n" );
+				exit( 1 );
+			}
+		}
+		else if ( strncmp( arg, "--light-speed=", 14 ) == 0 )
+		{
+			char* end;
+			lightSpeed = strtod( arg + 14, &end );
+			if ( *end != '\0' || !isfinite( lightSpeed ) || lightSpeed <= 0.0 )
+			{
+				fprintf( stderr, "Light speed must be a positive finite number\n" );
+				exit( 1 );
+			}
 		}
 		else if ( strcmp( arg, "-nc" ) == 0 || strcmp( arg, "--no-continuous" ) == 0 )
 		{
@@ -369,6 +461,8 @@ int main( int argc, char** argv )
 					"-b, --benchmark=<index|name>: run a single benchmark by index or name\n"
 					"-w, --workers=<integer>: run a single worker count\n"
 					"-r, --repeats=<integer>: number of repeats (default is 4)\n"
+					"--solver=<classical|sr>: select classical (default) or strict special relativity\n"
+					"--light-speed=<number>: set the SR speed of light in world units per second\n"
 					"-nc, --no-continuous: disable continuous collision\n"
 					"-s, --record-steps: record step times\n"
 					"-sat, --sat: compare GJK and SAT on hull pairs, then exit\n"
@@ -402,7 +496,18 @@ int main( int argc, char** argv )
 	}
 #endif
 
-	printf( "Starting benchmarks\n" );
+	bool useSr = mode == r3_relativitySpecial;
+	if ( !useSr && lightSpeed > 0.0 )
+	{
+		fprintf( stderr, "--light-speed requires --solver=sr\n" );
+		exit( 1 );
+	}
+	const char* suffix = useSr ? "_sr" : "";
+	printf( "Starting benchmarks, solver = %s\n", useSr ? "strict SR" : "classical" );
+	if ( useSr )
+	{
+		printf( "speed of light = %g\n", lightSpeed > 0.0 ? lightSpeed : r3DefaultWorldDef().speedOfLight );
+	}
 	printf( "======================================\n" );
 #ifdef RBOX3D_INTERNAL_BENCHMARKS
 	printf( "simd width = %d\n", GetSimdWidth() );
@@ -443,6 +548,15 @@ int main( int argc, char** argv )
 				r3WorldDef worldDef = r3DefaultWorldDef();
 				worldDef.enableContinuous = enableContinuous;
 				worldDef.workerCount = threadCount;
+				worldDef.relativityMode = mode;
+				if ( useSr )
+				{
+					worldDef.relativityFallbackPolicy = r3_relativityFallbackStrict;
+					if ( lightSpeed > 0.0 )
+					{
+						worldDef.speedOfLight = lightSpeed;
+					}
+				}
 
 				if (benchmark->capacityFcn != NULL)
 				{
@@ -465,9 +579,14 @@ int main( int argc, char** argv )
 				assert( stepCount <= maxSteps );
 
 				r3World_Step( worldId, timeStep, subStepCount );
-\
 				r3Profile profile = r3World_GetProfile( worldId );
 				MinProfile( profiles + 0, &profile );
+				int64_t classical = 0, skipped = 0;
+				double stepMilliseconds = 0.0;
+				if ( useSr )
+				{
+					CountSolverFallbacks( worldId, &classical, &skipped );
+				}
 
 				uint64_t ticks = r3GetTicks();
 
@@ -479,13 +598,22 @@ int main( int argc, char** argv )
 					}
 
 					r3World_Step( worldId, timeStep, subStepCount );
-\
 					profile = r3World_GetProfile( worldId );
+					stepMilliseconds += profile.step;
 					MinProfile( profiles + stepIndex, &profile );
+					if ( useSr )
+					{
+						CountSolverFallbacks( worldId, &classical, &skipped );
+					}
 				}
 
 				float ms = r3GetMilliseconds( ticks );
 				printf( "run %d : %g (ms)\n", runIndex, ms );
+				printf( "  simulation steps only: %g ms\n", stepMilliseconds );
+				if ( useSr )
+				{
+					printf( "  fallback counts summed across reasons: %" PRId64 " classical, %" PRId64 " skipped\n", classical, skipped );
+				}
 
 				if ( runIndex == 0 )
 				{
@@ -513,7 +641,7 @@ int main( int argc, char** argv )
 			if ( recordStepTimes )
 			{
 				char fileName[64] = { 0 };
-				snprintf( fileName, 64, "%s_t%d.dat", benchmarks[benchmarkIndex].name, threadCount );
+				snprintf( fileName, 64, "%s%s_t%d.dat", benchmarks[benchmarkIndex].name, suffix, threadCount );
 				FILE* file = fopen( fileName, "w" );
 				if ( file == NULL )
 				{
@@ -535,7 +663,7 @@ int main( int argc, char** argv )
 				counters.contactCount, counters.jointCount, counters.stackUsed );
 
 		char fileName[64] = { 0 };
-		snprintf( fileName, 64, "%s.csv", benchmarks[benchmarkIndex].name );
+		snprintf( fileName, 64, "%s%s.csv", benchmarks[benchmarkIndex].name, suffix );
 		FILE* file = fopen( fileName, "w" );
 		if ( file == NULL )
 		{

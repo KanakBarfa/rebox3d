@@ -178,9 +178,15 @@ The **A · causal elastic scene** supports separately oriented cuboids, discover
 
 ## Stage 7 · SR release and default transition
 
-Finish versioned recording and replay for the SR world configuration, canonical state, clocks, and internal energy. Add state hashes that include SR fields, exercise checkpoints, and run determinism across worker counts. Benchmark scalar and wide paths, document feature and precision limits, and finish migration guidance and representative samples.
+The [Stage 7 feature and release audit](docs/stage7-audit.md) covers the public API across classical, quasi-rigid SR, and causal modes. It records the candidate default scope, reproduced release blockers, remaining validation, and the order for clearing the release gates.
+
+[Versioned quasi-rigid SR replay](docs/recording.md#special-relativity-recordings) restores world configuration, canonical state, clocks, and internal energy across restart and checkpoints. The SR hash checks those fields. The [worker-count matrix](docs/simulation.md#special-relativity-worker-determinism) compares state, event order, queries, and diagnostics at 1, 2, 4, and 5 workers. Benchmark scalar and wide paths, document feature and precision limits, and finish migration guidance and representative samples.
 
 Complete the Box3D feature parity checklist for supported bodies, shapes, compounds, joints, queries, events, replay, and multithreading. Specify SR semantics wherever a compatible API name has different units or frame conventions.
+
+The [solver parity follow-up](docs/stage7-audit.md#solver-parity-follow-up) tracks the audited explosion, filter-joint, and swept-contact fixes and the configurations that still gate the default decision.
+
+The [local performance baseline](docs/stage7-audit.md#performance-baseline) covers scalar and AVX2 builds. Revisit the serial SR contact solver before deciding the performance gate for default workloads.
 
 Replay and determinism development for the documented quasi-rigid mode can proceed alongside the causal mechanics track. Use the verified SR dispatch behavior and energy and momentum V1 contract when versioning the replay format.
 

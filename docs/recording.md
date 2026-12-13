@@ -76,8 +76,8 @@ bool ok = r3ValidateReplay( data, size, 1 );
 // ok == false means replay diverged from the recording.
 ```
 
-`r3ValidateReplay` runs the replay on a single worker; pass `1` for the `workerCount`. To exercise
-multi-worker replay, use the player and `r3RecPlayer_SetWorkerCount` (see below).
+`r3ValidateReplay` runs the replay with the requested worker count. Pass `1` for a serial replay.
+For interactive replay, use the player and `r3RecPlayer_SetWorkerCount` (see below).
 
 To replay a recording from disk, load it into a buffer first:
 
@@ -92,7 +92,7 @@ world between steps, use the player handle. The player copies the bytes it is gi
 free the source buffer immediately after creating it.
 
 ```c
-r3RecPlayer* player = r3RecPlayer_Create( data, size, 1 );
+r3RecPlayer* player = r3CreatePlayer( data, size, 1 );
 r3WorldId worldId = r3RecPlayer_GetWorldId( player );
 
 while ( r3RecPlayer_StepFrame( player ) )
@@ -102,10 +102,10 @@ while ( r3RecPlayer_StepFrame( player ) )
 }
 
 r3RecPlayer_Restart( player );   // rewind to frame 0 in place; the world id stays the same
-r3RecPlayer_Destroy( player );
+r3DestroyPlayer( player );
 ```
 
-`r3RecPlayer_Create` returns `NULL` if the bytes are malformed or fail the layout gate (see the
+`r3CreatePlayer` returns `NULL` if the bytes are malformed or fail the layout gate (see the
 determinism contract below). `r3RecPlayer_IsAtEnd` reports when the recording is exhausted, and
 `r3RecPlayer_HasDiverged` reports whether a recorded state hash failed to reproduce.
 `r3RecPlayer_GetDivergeFrame` returns the first frame that diverged, or `-1`. Divergence is
@@ -126,7 +126,7 @@ the effective backward-seek granularity is reported by `r3RecPlayer_GetKeyframeI
 
 ### Worker count
 
-`r3RecPlayer_Create` takes a worker count for the replay world; pass `1` to match a serial
+`r3CreatePlayer` takes a worker count for the replay world; pass `1` to match a serial
 recording. `r3RecPlayer_SetWorkerCount` changes it on the live player and is reused whenever the
 player rebuilds its world on restart or a backward seek. Replaying at a different worker count
 than was recorded re-partitions the constraint graph, so the state-hash check becomes a
@@ -144,12 +144,30 @@ reinstalled at restore.
 This machinery is currently internal, used only to seed and replay recordings. ReBox3d does not yet
 expose a standalone save-state / restore API.
 
+### Special relativity recordings
+
+Format 6.11 and snapshot version 12 preserve quasi-rigid SR world settings and body state at the
+seed and at player keyframes. The snapshot restores the solver and fallback policy, gravity
+model, speed of light, gamma and linear speed limits, contraction and energy-accounting
+settings, four-momentum, rest-frame spin state, proper time, and stored heat. The stream records
+changes to those settings where public setters exist, including direct body heat edits. Set the
+solver mode and speed of light before the first advancing step, as in a live world.
+
+An SR frame hash checks the world settings used by the SR solver, translational four-momentum,
+proper time, stored heat, and spin state in addition to pose and velocity. It also checks the seed,
+so a file replayed in the wrong mode fails even when the poses match. Per-step energy and fallback
+reports describe the latest executed step and reset on snapshot restore.
+
+Snapshot version 11 recordings load in classical mode, using the classical hash and the existing
+layout check. Files written by earlier builds lacked the SR world settings required for SR replay.
+Dedicated causal material worlds still have no recording format.
+
 ## Debug shapes for replay
 
 The player's replay world is created internally, so a renderer has no chance to build per-shape
 draw resources as shapes appear. `r3RecPlayer_SetDebugShapeCallbacks` wires host callbacks into
 the replay world for exactly that: one is called when a replayed shape is added (returning a user
-draw handle), one when it is removed. Call it once right after `r3RecPlayer_Create` and re-read
+draw handle), one when it is removed. Call it once right after `r3CreatePlayer` and re-read
 the world id afterward, since installing the callbacks rebuilds the world and rewinds to frame 0.
 The callbacks persist across restart and backward seeks. The 3D sample needs this or the replay
 world draws nothing.
@@ -175,7 +193,7 @@ your responsibility:
 
 - **Struct layout** is enforced. A recording opens by deserializing a snapshot, which is a raw
   struct image, so the reader's build must have identical struct layouts. The image carries a
-  layout hash and `r3RecPlayer_Create` / `r3ValidateReplay` reject a recording whose hash differs
+  layout hash and `r3CreatePlayer` / `r3ValidateReplay` reject a recording whose hash differs
   rather than producing a silently wrong replay. A recording therefore does not replay across a
   build whose internal layout changed, including a change in SIMD width.
 - **Pointer width**, **endianness**, and the format version are enforced the same way.
@@ -205,7 +223,6 @@ the most recently replayed frame through `r3RecPlayer_GetFrameQueryCount`,
   replay process, so they are written as zero. Code that keys off user data during replay will
   not see the original pointers.
 - **Host callbacks are not captured.** The friction and restitution mixers, preSolve, and
-  custom-filter callbacks are host functions, so they are not part of the recording. The default
-  mixers are pure functions of their inputs and reproduce exactly. A session that installed a
-  custom mixer, or a preSolve or custom-filter callback that changes the simulation, will diverge
-  on replay because the internally created replay world runs without them.
+  custom-filter callbacks are host functions. Use the default mixers and filters for supported
+  deterministic replay. The player has no recorded decisions to substitute for callbacks that
+  change the simulation.

@@ -56,6 +56,7 @@ extern int MeshTest( void );
 extern int MoverTest( void );
 extern int NameCacheTest( void );
 extern int RecordingTest( void );
+extern int RelativisticDeterminismTest( void );
 extern int RelativisticFallbackTest( void );
 extern int RelativisticFramesTest( void );
 extern int RelativisticImpactTest( void );
@@ -148,6 +149,7 @@ int main( int argc, char** argv )
 	MAYBE_RUN_TEST( MoverTest );
 	MAYBE_RUN_TEST( NameCacheTest );
 	MAYBE_RUN_TEST( RecordingTest );
+	MAYBE_RUN_TEST( RelativisticDeterminismTest );
 	MAYBE_RUN_TEST( RelativisticFallbackTest );
 	MAYBE_RUN_TEST( RelativisticFramesTest );
 	MAYBE_RUN_TEST( RelativisticImpactTest );

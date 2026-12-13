@@ -249,6 +249,9 @@ r3WorldTransform r3GetBodyTransform( r3World* world, int bodyId );
 r3BodyId r3MakeBodyId( r3World* world, int bodyId );
 
 bool r3ShouldBodiesCollide( r3World* world, r3Body* bodyA, r3Body* bodyB );
+bool r3BodyHasMechanicalJoint( const r3World* world, const r3Body* body );
+void r3ApplyRelativisticBodyImpulse( const r3World* world, const r3Body* body, r3BodySim* sim,
+									 r3BodyState* state, r3Vec3 impulse );
 bool r3IsBodyAwake( r3World* world, r3Body* body );
 
 r3BodySim* r3GetBodySim( r3World* world, r3Body* body );

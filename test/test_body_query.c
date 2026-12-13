@@ -797,8 +797,41 @@ static int MoverTOIMoverOffset( void )
 	return 0;
 }
 
-// The body sweeps between the two supplied transforms. A bar spinning a quarter turn about Y
-// reaches a mover that its start pose clears.
+static int MoverTOIRotatingContractedBody( void )
+{
+	r3WorldDef def = r3DefaultWorldDef();
+	def.relativityMode = r3_relativitySpecial;
+	def.speedOfLight = 100.0;
+	r3WorldId world = r3CreateWorld( &def );
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	bodyDef.type = r3_kinematicBody;
+	bodyDef.linearVelocity.x = 80.0f;
+	r3BodyId body = r3CreateBody( world, &bodyDef );
+	r3BoxHull bar = r3MakeBoxHull( 2.0f, 0.1f, 0.1f );
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	r3ShapeId shape = r3CreateHullShape( body, &shapeDef, &bar.base );
+	r3WorldTransform start = IdentityAt( 0.0f, 0.0f, 0.0f );
+	r3WorldTransform end = start;
+	start.q = r3MakeQuatFromAxisAngle( (r3Vec3){ 0, 0, 1 }, 0.5f * R3_PI );
+	r3Capsule mover = { { 0, 0, -0.1f }, { 0, 0, 0.1f }, 0.08f };
+	r3QueryFilter filter = r3DefaultQueryFilter();
+
+	r3BodyTOIResult hit =
+		r3Body_TimeOfImpactMover( body, (r3Pos){ 0.95, 0.45, 0 }, &mover, r3Vec3_zero, filter, start, end );
+	ENSURE( R3_ID_EQUALS( hit.shapeId, shape ) && hit.fraction > 0.0f && hit.fraction < 1.0f );
+	ENSURE_SMALL( r3Length( hit.normal ) - 1.0f, 1e-5f );
+	r3Pos far = { 1.6, 0.0, 0.0 };
+	r3BodyTOIResult miss = r3Body_TimeOfImpactMover( body, far, &mover, r3Vec3_zero, filter, start, end );
+	ENSURE( R3_IS_NULL( miss.shapeId ) && miss.fraction == 1.0f );
+
+	r3World_SetRelativityMode( world, r3_relativityOff );
+	r3BodyTOIResult classical = r3Body_TimeOfImpactMover( body, far, &mover, r3Vec3_zero, filter, start, end );
+	ENSURE( R3_ID_EQUALS( classical.shapeId, shape ) && classical.fraction > 0.0f && classical.fraction < 1.0f );
+	r3DestroyWorld( world );
+	return 0;
+}
+
+// A bar spinning a quarter turn about Y reaches a mover that its start pose clears.
 static int MoverTOIRotatingBody( void )
 {
 	r3BodyId bodyId;
@@ -1058,6 +1091,7 @@ int BodyQueryTest( void )
 	RUN_SUBTEST( MoverTOIKeepsHitAfterMiss );
 	RUN_SUBTEST( MoverTOIMoverOffset );
 	RUN_SUBTEST( MoverTOIRotatingBody );
+	RUN_SUBTEST( MoverTOIRotatingContractedBody );
 	RUN_SUBTEST( MoverTOIFarFromOrigin );
 	RUN_SUBTEST( MoverTOIFilter );
 	RUN_SUBTEST( MoverTOIOverlapSkipsShape );

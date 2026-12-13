@@ -1198,10 +1198,40 @@ uint32_t r3RecInternCompound( r3Recording* rec, const r3CompoundData* compound )
 	return r3RecInternBlob( rec, r3_geometryCompound, compound, compound->byteCount );
 }
 
+static uint64_t r3HashStateDouble( uint64_t hash, double value )
+{
+	uint64_t bits;
+	memcpy( &bits, &value, sizeof( bits ) );
+	return ( hash ^ bits ) * R3_SNAP_FNV_PRIME;
+}
+
 uint64_t r3HashWorldState( r3World* world )
 {
 	uint64_t hash = R3_SNAP_FNV_INIT;
 	const uint64_t prime = R3_SNAP_FNV_PRIME;
+	bool sr = world->relativityMode == r3_relativitySpecial;
+
+#define R3_HASH_VALUE( value ) hash = ( hash ^ (uint64_t)( value ) ) * prime;
+#define R3_HASH_DOUBLE( value ) hash = r3HashStateDouble( hash, value );
+
+	// Keep the historical pose/velocity hash for classical recordings. Tag the SR hash even
+	// when the world is empty so a replay in the wrong mode cannot match its seed.
+	if ( sr )
+	{
+		R3_HASH_VALUE( r3_relativitySpecial )
+		R3_HASH_VALUE( world->stepIndex )
+		R3_HASH_VALUE( world->gravityModel )
+		R3_HASH_VALUE( world->relativityFallbackPolicy )
+		R3_HASH_VALUE( world->contractShapes )
+		R3_HASH_VALUE( world->enableEnergyAccounting )
+		R3_HASH_VALUE( world->automaticLinearSpeedLimit )
+		R3_HASH_DOUBLE( world->speedOfLight )
+		R3_HASH_DOUBLE( world->maxGamma )
+		R3_HASH_DOUBLE( world->maxLinearSpeed )
+		R3_HASH_DOUBLE( world->gravity.x )
+		R3_HASH_DOUBLE( world->gravity.y )
+		R3_HASH_DOUBLE( world->gravity.z )
+	}
 
 	int bodyCount = world->bodies.count;
 	for ( int i = 0; i < bodyCount; ++i )
@@ -1238,8 +1268,31 @@ uint64_t r3HashWorldState( r3World* world )
 			R3_HASH_FLOAT( state->angularVelocity.z )
 		}
 
+		if ( sr )
+		{
+			R3_HASH_VALUE( body->id )
+			R3_HASH_VALUE( body->type )
+			R3_HASH_VALUE( state != NULL )
+			R3_HASH_FLOAT( body->mass )
+			R3_HASH_DOUBLE( sim->momentum.x )
+			R3_HASH_DOUBLE( sim->momentum.y )
+			R3_HASH_DOUBLE( sim->momentum.z )
+			R3_HASH_DOUBLE( sim->momentum.w )
+			R3_HASH_DOUBLE( sim->properTime )
+			R3_HASH_DOUBLE( sim->internalEnergy )
+			// Pose, rest-frame angular velocity, symmetric cold inertia, and heat define spin state.
+			R3_HASH_FLOAT( sim->inertia.cx.x )
+			R3_HASH_FLOAT( sim->inertia.cy.y )
+			R3_HASH_FLOAT( sim->inertia.cz.z )
+			R3_HASH_FLOAT( sim->inertia.cy.x )
+			R3_HASH_FLOAT( sim->inertia.cz.x )
+			R3_HASH_FLOAT( sim->inertia.cz.y )
+		}
+
 #undef R3_HASH_FLOAT
 	}
 
+#undef R3_HASH_DOUBLE
+#undef R3_HASH_VALUE
 	return hash;
 }

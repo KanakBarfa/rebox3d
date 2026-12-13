@@ -815,6 +815,55 @@ r3LabConvexCast r3SweepLabConvexPair( const r3LabConvex* a, const r3LabConvex* b
 	return (r3LabConvexCast){ 0 };
 }
 
+r3LabConvexCast r3SweepRotatingLabConvex( r3LabConvex a, const r3LabConvex* b, const r3Sweep* sweep,
+										 r3Vec3d relativeVelocity, double radius, double horizon )
+{
+	double dot = fmin( fabs( r3DotQuat( sweep->q1, sweep->q2 ) ), 1.0 );
+	// The normalized quaternion lerp turns fastest at its midpoint. A lab contraction
+	// can only reduce the distance that a material point travels due to that turn.
+	double angularTravel = 4.0 * sqrt( ( 1.0 - dot ) / ( 1.0 + dot ) ) * radius;
+	double tolerance = 8.0e-8 * r3GetLengthUnitsPerMeter();
+	double distanceTolerance = 1.0e-12 * r3GetLengthUnitsPerMeter();
+	r3Vec3d start = r3Scale3d( -1.0, r3ToVec3d( sweep->c1 ) );
+	r3LabConvexPair pair = { &a, b, start };
+	double time = 0.0;
+	r3Vec3d normal = { 0 };
+	for ( int i = 0; i < 96; ++i )
+	{
+		r3SupportDistanceResult distance = r3DistanceLabPair( &pair, distanceTolerance );
+		if ( distance.distance <= tolerance )
+		{
+			// The mover query ignores initial overlap.
+			if ( i == 0 )
+			{
+				break;
+			}
+			if ( distance.separation > 0.99999 * distance.distance )
+			{
+				normal = distance.normal;
+			}
+			r3Vec3d point = r3Scale3d( 0.5, r3Add3d( distance.witness.a, distance.witness.b ) );
+			return (r3LabConvexCast){ normal, point, time, true };
+		}
+
+		double approach = angularTravel - r3Dot3d( relativeVelocity, distance.normal );
+		if ( approach <= 0.0 || distance.separation <= 0.0 )
+		{
+			break;
+		}
+		double next = time + distance.separation / approach;
+		if ( next > horizon || next <= time )
+		{
+			break;
+		}
+		time = next;
+		normal = distance.normal;
+		a.rotation = r3MakeMatrixFromQuat( r3NLerp( sweep->q1, sweep->q2, (float)time ) );
+		pair.position = r3Add3d( start, r3Scale3d( time, relativeVelocity ) );
+	}
+	return (r3LabConvexCast){ 0 };
+}
+
 static r3SupportPair r3SupportConvexQuery( const void* context, r3Vec3d direction )
 {
 	const r3ConvexQuery* query = context;

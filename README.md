@@ -57,7 +57,7 @@ The opt-in 3D causal solver supports independently oriented, near-relaxed elasti
 - Extensive multithreading and SIMD
 - Optimized for large piles of bodies
 - Cross platform determinism
-- Recording and replay for classical worlds. SR recording and replay validation is part of [Stage 7](roadmap.md#stage-7--sr-release-and-default-transition).
+- Recording, replay, and keyframes for classical and quasi-rigid SR worlds. [SR recording format](docs/recording.md#special-relativity-recordings)
 
 ### Samples
 

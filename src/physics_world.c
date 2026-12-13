@@ -2518,6 +2518,8 @@ void r3World_SetRelativityMode( r3WorldId worldId, r3RelativityMode mode )
 
 	R3_ASSERT( world->stepIndex == 0 );
 
+	R3_REC( world, WorldSetRelativityMode, worldId, mode );
+
 	double oldSpeedOfLight =
 		world->relativityMode == r3_relativitySpecial ? world->speedOfLight : 0.0;
 	world->relativityMode = mode;
@@ -2564,7 +2566,7 @@ void r3World_SetGravityModel( r3WorldId worldId, r3GravityModel model )
 	{
 		return;
 	}
-
+	R3_REC( world, WorldSetGravityModel, worldId, model );
 
 	if ( model == r3_gravityModelDefault )
 	{
@@ -2596,6 +2598,8 @@ void r3World_SetSpeedOfLight( r3WorldId worldId, double speedOfLight )
 
 	R3_ASSERT( world->stepIndex == 0 );
 
+	R3_REC( world, WorldSetSpeedOfLight, worldId, speedOfLight );
+
 	double oldSpeedOfLight = world->speedOfLight;
 	world->speedOfLight = speedOfLight;
 	r3UpdateAutomaticLinearSpeedLimit( world );
@@ -2617,7 +2621,7 @@ void r3World_SetMaxGamma( r3WorldId worldId, double maxGamma )
 	{
 		return;
 	}
-
+	R3_REC( world, WorldSetMaxGamma, worldId, maxGamma );
 
 	world->maxGamma = maxGamma;
 	r3WorldSyncRelativityState( world, world->speedOfLight );
@@ -2637,6 +2641,7 @@ void r3World_SetContractShapes( r3WorldId worldId, bool flag )
 		return;
 	}
 
+	R3_REC( world, WorldSetContractShapes, worldId, flag );
 	world->contractShapes = flag;
 }
 
@@ -2654,6 +2659,7 @@ void r3World_SetEnergyAccounting( r3WorldId worldId, bool flag )
 		return;
 	}
 
+	R3_REC( world, WorldSetEnergyAccounting, worldId, flag );
 	world->enableEnergyAccounting = flag;
 }
 
@@ -4049,7 +4055,14 @@ static bool ExplosionCallback( int proxyId, uint64_t userData, void* context )
 	r3SolverSet* set = r3Array_Get( world->solverSets, r3_awakeSet );
 	r3BodyState* state = r3Array_Get( set->bodyStates, localIndex );
 	r3BodySim* bodySim = r3Array_Get( set->bodySims, localIndex );
-	state->linearVelocity = r3MulAdd( state->linearVelocity, bodySim->invMass, impulse );
+	if ( world->relativityMode == r3_relativitySpecial && bodySim->invMass > 0.0f )
+	{
+		r3ApplyRelativisticBodyImpulse( world, body, bodySim, state, impulse );
+	}
+	else
+	{
+		state->linearVelocity = r3MulAdd( state->linearVelocity, bodySim->invMass, impulse );
+	}
 
 	// Lever arm from the center of mass to the closest point, rotated to world
 	r3Vec3 r = r3RotateVector( xf.q, r3Sub( closestPoint, bodySim->localCenter ) );

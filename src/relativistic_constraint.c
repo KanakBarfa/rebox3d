@@ -108,7 +108,12 @@ r3Vec4d r3ConstraintMomentum( const r3MomentumBody* side, r3Vec3d delta )
 	}
 
 	r3Vec3d p = r3Add3d( r3SpatialMomentum( old ), delta );
-	return (r3Vec4d){ p.x, p.y, p.z, hypot( r3Length3d( p ), side->restMomentum ) };
+	double p2 = r3Dot3d( p, p );
+	double w2 = p2 + side->restMomentum * side->restMomentum;
+	// Solver trials usually have a normal, finite squared norm. Use a single square root
+	// there and retain the scaled norm for the exceptional range.
+	double w = w2 >= DBL_MIN && isfinite( w2 ) ? sqrt( w2 ) : hypot( sqrt( p2 ), side->restMomentum );
+	return (r3Vec4d){ p.x, p.y, p.z, w };
 }
 
 double r3MomentumAxisProjection( r3Vec4d p, r3Vec3d normal, double c )
