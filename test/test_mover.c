@@ -302,6 +302,7 @@ static bool CapturePlaneFcn( r3ShapeId shapeId, const r3PlaneResult* planes, int
 static int MoverWorldMeshMaterials( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef bodyDef = r3DefaultBodyDef();
@@ -356,6 +357,7 @@ static int MoverWorldMeshMaterials( void )
 static int MoverWorldCompoundMeshMaterials( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef bodyDef = r3DefaultBodyDef();
@@ -438,6 +440,7 @@ static int MoverWorldCompoundMeshMaterials( void )
 static int MoverBodyMaterialIndices( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef bodyDef = r3DefaultBodyDef();
@@ -486,6 +489,7 @@ static int MoverBodySkipsMeshAndCompound( void )
 	// The body level mover query handles convex shapes only. Mesh and compound shapes are
 	// skipped, so their material indices are only available through r3World_CollideMover.
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef bodyDef = r3DefaultBodyDef();
@@ -661,6 +665,7 @@ static int MoverHeightFieldClockwise( void )
 static int MoverWorldMeshMaterialClamp( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef bodyDef = r3DefaultBodyDef();

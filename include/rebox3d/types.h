@@ -150,8 +150,7 @@ typedef struct r3Capacity
 /// @ingroup world
 typedef enum r3RelativityMode
 {
-	/// Classical Newtonian mechanics. This is the compatibility default while the relativistic
-	/// stages are under construction.
+	/// Classical Newtonian mechanics.
 	r3_relativityOff = 0,
 
 	/// Special relativity in a single lab frame.
@@ -193,11 +192,10 @@ typedef struct r3WorldDef
 	/// Gravity vector. ReBox3d has no up-vector defined.
 	r3Vec3 gravity;
 
-	/// Relativity model. Default is r3_relativityOff for compatibility while the relativistic
-	/// stages are under construction.
+	/// Relativity model. Defaults to r3_relativitySpecial.
 	r3RelativityMode relativityMode;
 
-	/// Policy for unsupported solver interactions. Defaults to compatibility.
+	/// Policy for unsupported solver interactions. Defaults to r3_relativityFallbackStrict.
 	r3RelativityFallbackPolicy relativityFallbackPolicy;
 
 	/// Gravity model. Default resolves from the relativity mode.

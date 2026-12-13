@@ -510,9 +510,11 @@ static int HighGammaMomentumTest( void )
 static int DefaultLightSpeedLimitTest( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	ENSURE( worldDef.relativityMode == r3_relativitySpecial );
+	ENSURE( worldDef.relativityFallbackPolicy == r3_relativityFallbackStrict );
 	worldDef.gravity = r3Vec3_zero;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
-	r3World_SetRelativityMode( worldId, r3_relativitySpecial );
+	ENSURE( r3World_GetRelativityMode( worldId ) == r3_relativitySpecial );
 
 	r3BodyDef bodyDef = r3DefaultBodyDef();
 	bodyDef.type = r3_kinematicBody;

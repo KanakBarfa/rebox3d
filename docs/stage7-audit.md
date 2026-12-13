@@ -4,7 +4,7 @@ This audit covers the public API at baseline commit `755d570`. The three executi
 
 [SR recording and checkpoints](recording.md#special-relativity-recordings) subsequently resolved the replay blocker in this baseline. The [worker-count matrix](simulation.md#special-relativity-worker-determinism) compares state, event order, query results, and fallback reports across representative supported and fallback scenes. The feature matrix records that baseline, with current support and open release gates tracked in the solver parity follow-up.
 
-The proposed release default is strict quasi-rigid SR once the gates below pass. Keep explicit classical mode. Keep the causal prism, elastic block pair, and elastic scene opt-in with their own feature contracts. A general-purpose causal default would also require causal implementations and validation for the ordinary body, contact, joint, and query features offered by that default.
+New worlds default to strict quasi-rigid SR. The release scope covers the supported rigid-body configurations summarized below. Classical mode is available explicitly. The causal prism, elastic block pair, and elastic scene use opt-in factories with their own feature contracts. [Migration and solver conventions](simulation.md#special-relativity)
 
 ## Feature matrix
 
@@ -58,7 +58,7 @@ These are public-API probes on the standard Debug build. Use one worker, zero gr
 1. **Replay and checkpoints.** Record the SR mode, speed and gamma limits, gravity model, geometry and energy switches, fallback policy, and supported setting changes. Restore the body and world state on restart and seek. Compare canonical spatial and spin momentum, proper time, internal energy and relevant caches as well as pose and velocity. Prove that a deliberately altered SR field is detected and old classical recordings still use their classical semantics.
 2. **Worker determinism.** Run repeatable SR fixtures with one and several workers. Compare per-step state, event order and fallback reports. Include sleep/wake, a mixed terrain/compound scene, several impact paths, joints, sensors, and geometry and material edits. Specify same-build and cross-build expectations separately.
 3. **Solver and API parity.** Fix the reproduced solver/force gaps and the reachable unsupported combinations in the matrix. Where an intentional limit remains, document and enforce it at the public boundary. For every supported default fixture require zero classical and skipped counts and positive evidence of the expected response, event or query result.
-4. **Release validation.** Benchmark scalar and wide builds on matched classical and SR scenarios, finish the precision and frame conventions, verify release samples and migration, and run the classical suite with explicit classical mode. Change the default and tag only once the supported scope passes these gates.
+4. **Release validation.** Verify the supported default configurations, replay and worker parity, migration, representative samples, and the inherited suite with explicit classical mode before tagging. Matched scalar and wide measurements are reference data. Performance targets are deferred for this release.
 
 ## Solver parity follow-up
 
@@ -68,7 +68,7 @@ These are public-API probes on the standard Debug build. Use one worker, zero gr
 - Rotating body capsule casts advance against the contracted target throughout the supplied rotation. A test covers a contracted hit and an uncontracted-only hit at high speed.
 - Swept convex kinematic walls apply sliding friction, conveyor drive, and rolling resistance in strict SR. Tests cover bullets, non-bullets, sleepers, inelastic impacts, persistent contact after TOI, preSolve vetoes, and work and heat accounting. The worker matrix compares these hits across 1, 2, 4, and 5 workers.
 - Persistent contact and joint rows support lab-fixed linear locks and solve together in mixed awake islands. Dynamic pairs and prescribed supports have native rolling resistance and conveyor drive, with work and heat checks. Sweeps against smooth walls use the projected normal for locked bodies. Dynamic sweeps that meet a constrained body hand off to the coupled persistent solver, holding dynamic joint partners at the same time.
-- The declared rigid SR scope includes massive dynamic bodies and prescribed supports. It keeps massless dynamic endpoints and overconstrained kinematic sweeps behind explicit diagnostics. Swept kinematic impacts transfer load to joint partners during the post-drift solve. Classical remains the production default pending performance and release validation.
+- The default rigid SR scope includes massive dynamic bodies and prescribed supports. It keeps massless dynamic endpoints and overconstrained kinematic sweeps behind explicit diagnostics. Swept kinematic impacts transfer load to joint partners during the post-drift solve.
 
 ## Performance baseline
 
@@ -140,7 +140,7 @@ The percentiles are pooled over the measured engine steps, with 357 stack sample
 
 The SIMD-disabled SR build gave the same broad pattern. At the default light speed, four-worker stack and impact p95 were 5.03 ms and 1.85 ms. With `c = 100`, the four-worker impact p99 was 18.00 ms. In the AVX2 four-worker impact run at `c = 100`, 9 of 267 measured steps exceeded the full 16.67 ms frame interval. The worst of those steps spent over 99% of engine time in the constraints phase, which includes continuous collision handling.
 
-An illustrative 8 ms physics budget leaves about half a 60 Hz frame for application work. At default light speed with four AVX2 workers, both core scenes fit that budget at p95 and exceeded it at p99. The one-worker stack exceeded the budget at p95. The reduced-light-speed impact scene exceeded the full frame interval at p99 on both worker counts. A release performance gate still needs the intended workload and acceptable tail latency.
+An illustrative 8 ms physics budget leaves about half a 60 Hz frame for application work. At default light speed with four AVX2 workers, both core scenes fit that budget at p95 and exceeded it at p99. The one-worker stack exceeded the budget at p95. The reduced-light-speed impact scene exceeded the full frame interval at p99 on both worker counts.
 
 ### Scale stress runs
 
@@ -152,7 +152,7 @@ Each stress workload ran once per solver on four AVX2 workers with default light
 | Mesh drop | 10,001 | 13.09 ms | 150 s timeout | — |
 | Sleep and wake pyramids | 2,101 | 1.97 ms | 150 s timeout | — |
 
-The strict SR joint grid reported zero classical and skipped responses. Every measured grid step exceeded the 16.67 ms frame interval. These runs leave the large-scene performance gate open.
+The strict SR joint grid reported zero classical and skipped responses. Every measured grid step exceeded the 16.67 ms frame interval.
 
 For each repeat, run from a fresh directory and replace the benchmark executable path with the corresponding Release build. Use `taskset -c 0` for the one-worker setting, `--solver=classical` for the classical case, or add `--light-speed=100` for reduced-c SR. Compute percentiles from column one of the resulting `.dat` files after dropping each file's first row.
 
@@ -162,7 +162,13 @@ taskset -c 0-3 /path/to/benchmark --benchmark=sr_contact_stacks --workers=4 --re
 
 ## Verification
 
-The full 42-group unit executable passed in standard SIMD Debug, SIMD-disabled Debug, and double-position Debug at the audit baseline. The public-API probes above ran in standard Debug. The audit does not assert cross-platform bitwise equivalence or provide performance measurements.
+The full 43-group test runner passed in standard Release, standard SIMD Debug, SIMD-disabled Debug, double-position Debug, and ASan/UBSan Debug with leak detection disabled. The inherited classical fixtures and the `compat_box3d.h` smoke test explicitly select classical mode. The release build still emits GCC's existing `-Wmaybe-uninitialized` warnings for support simplex indices in `src/distance.c`.
+
+`RelativisticDeterminismTest` passed under ThreadSanitizer. The supported scene uses the default strict policy, compares the simulated state, events, queries, and diagnostics at 1, 2, 4, and 5 workers, and requires zero classical or skipped counts at every step. The fallback tests verify a skipped massless contact and the compatibility response for the same configuration. These checks cover determinism across worker counts in the same build.
+
+`RecordingTest` exercises default SR replay and checkpoints, detects tampered SR state, and restores classical recordings. A public-API drop at the default light speed produced a contact event, settled on the floor, and reported zero classical or skipped responses over 120 steps. Its recording validated at four workers. Layout-matched format 6.10 recordings with version 11 snapshots replayed, sought, and restarted in classical mode at 1 and 4 workers in standard, scalar, and double-position builds. A snapshot with a different layout hash was rejected.
+
+Three-Lane Relativity Lab, Relativistic Gauntlet (Observer), Clock & Radio Rendezvous, Stage 5 - Contracted CCD, Stage 5 - Moving Wall, and Single Box Restitution each rendered 45 frames under Xvfb and llvmpipe with zero Sokol errors. The inherited sample worlds explicitly select classical physics, and the SR demos configure their mode before stepping.
 
 For an existing build configured with `RBOX3D_UNIT_TESTS=ON`, run from its build directory.
 

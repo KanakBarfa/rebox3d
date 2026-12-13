@@ -2848,7 +2848,9 @@ static void r3RecPlayerRestoreKeyframe( r3RecPlayer* player, const r3RecKeyframe
 static r3WorldId r3RecPlayerCreateWorld( const r3RecPlayer* player )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	// Legacy streams start from a classical shell. The seed restores recorded settings.
 	worldDef.relativityMode = r3_relativityOff;
+	worldDef.relativityFallbackPolicy = r3_relativityFallbackCompatibility;
 	worldDef.createDebugShape = player->createDebugShape;
 	worldDef.destroyDebugShape = player->destroyDebugShape;
 	worldDef.userDebugShapeContext = player->debugShapeContext;

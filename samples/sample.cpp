@@ -406,6 +406,8 @@ void Sample::CreateWorld( r3Capacity* capacity )
 	m_mousePoint = {};
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	// The inherited Box3D demos use classical physics. SR demos set their mode before stepping.
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.workerCount = m_context->workerCount;
 	worldDef.enableSleep = m_context->enableSleep;
 	AttachToWorldDef( &worldDef );

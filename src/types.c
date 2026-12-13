@@ -14,7 +14,8 @@ r3WorldDef r3DefaultWorldDef( void )
 	r3WorldDef def = { 0 };
 	def.gravity.x = 0.0f;
 	def.gravity.y = -10.0f;
-	def.relativityMode = r3_relativityOff;
+	def.relativityMode = r3_relativitySpecial;
+	def.relativityFallbackPolicy = r3_relativityFallbackStrict;
 	def.gravityModel = r3_gravityModelDefault;
 	def.speedOfLight = 299792458.0 * (double)lengthUnits;
 	def.maxGamma = 1.0e6;

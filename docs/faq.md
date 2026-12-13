@@ -2,7 +2,7 @@
 
 ## What is ReBox3d?
 ReBox3d is a feature rich 3D rigid body physics engine written in C17. It is forked from
-Box3D by Erin Catto and adds opt-in special-relativistic mechanics.
+Box3D by Erin Catto and uses strict special-relativistic mechanics by default.
 
 ReBox3d uses the [MIT license](https://en.wikipedia.org/wiki/MIT_License) and can be used free of charge. Credit
 should be included if possible.

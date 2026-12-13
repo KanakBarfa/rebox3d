@@ -18,6 +18,7 @@
 static r3WorldId CreateQueryWorld( r3BodyId* bodyId )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 	r3BodyDef bodyDef = r3DefaultBodyDef();
 	*bodyId = r3CreateBody( worldId, &bodyDef );
@@ -368,6 +369,7 @@ static bool CountOverlapCallback( r3ShapeId shapeId, void* context )
 static int OverlapCompoundRotatedBody( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3SurfaceMaterial mat = r3DefaultSurfaceMaterial();
@@ -424,6 +426,7 @@ static int OverlapCompoundRotatedBody( void )
 static int OverlapHullProxyEquivalence( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef bodyDef = r3DefaultBodyDef();
@@ -485,6 +488,7 @@ static int OverlapHullProxyEquivalence( void )
 static int OverlapHullProxyRotation( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef bodyDef = r3DefaultBodyDef();

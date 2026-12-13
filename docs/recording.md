@@ -158,6 +158,7 @@ proper time, stored heat, and spin state in addition to pose and velocity. It al
 so a file replayed in the wrong mode fails even when the poses match. Per-step energy and fallback
 reports describe the latest executed step and reset on snapshot restore.
 
+The player restores the recorded settings independently of the default for new worlds.
 Snapshot version 11 recordings load in classical mode, using the classical hash and the existing
 layout check. Files written by earlier builds lacked the SR world settings required for SR replay.
 Dedicated causal material worlds still have no recording format.

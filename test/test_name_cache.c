@@ -124,6 +124,7 @@ static int NameRoundTrip( void )
 	ENSURE( rec != NULL );
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 	BuildNamedScene( worldId );
 
@@ -161,6 +162,7 @@ static int RollbackNames( void )
 	ENSURE( rec != NULL );
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 	BuildNamedScene( worldId );
 

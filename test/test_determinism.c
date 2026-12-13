@@ -82,6 +82,7 @@ static int EnsureRepeatable( DeterminismResult* reference, DeterminismResult res
 static int SingleMultithreadingTest( int workerCount, DeterminismResult* reference )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.workerCount = workerCount;
 
 	r3WorldId worldId = r3CreateWorld( &worldDef );
@@ -137,6 +138,7 @@ static int MultithreadingTest( void )
 static int CrossPlatformTest( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	FallingRagdollData data = CreateFallingRagdolls( worldId );
@@ -171,6 +173,7 @@ static int CrossPlatformTest( void )
 static int SingleWavePileTest( int workerCount, DeterminismResult* reference )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.workerCount = workerCount;
 
 	r3WorldId worldId = r3CreateWorld( &worldDef );
@@ -223,6 +226,7 @@ static int WavePileTest( void )
 static int SingleQuerySpawnTest( int workerCount, DeterminismResult* reference )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.workerCount = workerCount;
 
 	r3WorldId worldId = r3CreateWorld( &worldDef );
@@ -282,6 +286,7 @@ static int QuerySpawnTest( void )
 static int SingleMeshDropTest( int workerCount, DeterminismResult* reference )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.workerCount = workerCount;
 
 	r3WorldId worldId = r3CreateWorld( &worldDef );
@@ -343,6 +348,7 @@ static uint32_t HashFloats( uint32_t hash, const float* values, int count )
 static int SingleRollingMixTest( int workerCount, DeterminismResult* reference )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.workerCount = workerCount;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
@@ -442,6 +448,7 @@ static int SingleRollingMixTest( int workerCount, DeterminismResult* reference )
 static int SingleMeshMixTest( int workerCount, DeterminismResult* reference )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.workerCount = workerCount;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 

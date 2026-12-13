@@ -27,6 +27,7 @@ int HelloWorld( void )
 {
 	// Construct a world object, which will hold and simulate the rigid bodies.
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.gravity = (r3Vec3){ 0.0f, -10.0f, 0.0f };
 
 	r3WorldId worldId = r3CreateWorld( &worldDef );
@@ -108,6 +109,7 @@ int HelloWorld( void )
 int EmptyWorld( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 	ENSURE( r3World_IsValid( worldId ) == true );
 
@@ -130,6 +132,7 @@ int EmptyWorld( void )
 int DestroyAllBodiesWorld( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 	ENSURE( r3World_IsValid( worldId ) == true );
 
@@ -181,6 +184,7 @@ int DestroyAllBodiesWorld( void )
 static int TestIsValid( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 	ENSURE( r3World_IsValid( worldId ) );
 
@@ -220,6 +224,7 @@ int TestWorldRecycle( void )
 	for ( int i = 0; i < count; ++i )
 	{
 		r3WorldDef worldDef = r3DefaultWorldDef();
+		worldDef.relativityMode = r3_relativityOff;
 		for ( int j = 0; j < WORLD_COUNT; ++j )
 		{
 			worldIds[j] = r3CreateWorld( &worldDef );
@@ -273,6 +278,7 @@ static bool PreSolveStatic( r3ShapeId shapeIdA, r3ShapeId shapeIdB, r3Pos point,
 int TestWorldCoverage( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 	ENSURE( r3World_IsValid( worldId ) );
@@ -344,6 +350,7 @@ int TestWorldCoverage( void )
 static int TestSensor( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	// Wall from x = 1 to x = 2
@@ -411,6 +418,7 @@ static int TestSensor( void )
 static int TestContactEvents( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	// Static ground
@@ -472,6 +480,7 @@ static int TestContactEvents( void )
 static int TestHitEvents( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.hitEventThreshold = 1.0f;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
@@ -551,6 +560,7 @@ static int TestCompoundHitEvents( void )
 		float spawnX = ( side == 0 ) ? -kHullCenterX : kHullCenterX;
 
 		r3WorldDef worldDef = r3DefaultWorldDef();
+		worldDef.relativityMode = r3_relativityOff;
 		worldDef.hitEventThreshold = 1.0f;
 		r3WorldId worldId = r3CreateWorld( &worldDef );
 
@@ -722,6 +732,7 @@ static int TestCompoundContactMaterials( void )
 		memset( &materialCapture, 0, sizeof( materialCapture ) );
 
 		r3WorldDef worldDef = r3DefaultWorldDef();
+		worldDef.relativityMode = r3_relativityOff;
 		worldDef.frictionCallback = CaptureFrictionMix;
 		r3WorldId worldId = r3CreateWorld( &worldDef );
 
@@ -767,6 +778,7 @@ static int TestCompoundContactMaterials( void )
 static int TestSetWorkerCount( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.workerCount = 1;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 	ENSURE( r3World_IsValid( worldId ) );
@@ -814,6 +826,7 @@ static int TestSetWorkerCount( void )
 static int TestOverflowColorPile( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.workerCount = 1;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
@@ -854,6 +867,7 @@ static int TestOverflowColorPile( void )
 static int EnableSleepFlagSyncTest( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef bodyDef = r3DefaultBodyDef();
@@ -887,6 +901,7 @@ static int EnableSleepFlagSyncTest( void )
 static int SetBulletDriftTest( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	{
@@ -935,6 +950,7 @@ static int SetBulletDriftTest( void )
 static int EnableSleepNoopUnlockTest( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef bodyDef = r3DefaultBodyDef();
@@ -956,6 +972,7 @@ static int EnableSleepNoopUnlockTest( void )
 static int EnableContactRecyclingTest( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef bodyDef = r3DefaultBodyDef();
@@ -989,6 +1006,7 @@ static int EnableContactRecyclingTest( void )
 static int RunRecycledApproach( bool capsuleTarget )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.gravity = r3Vec3_zero;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
@@ -1063,6 +1081,7 @@ static bool PreSolveReject( r3ShapeId shapeIdA, r3ShapeId shapeIdB, r3Pos point,
 static int PreSolveRejectRecycleTest( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.enableSleep = false;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
@@ -1110,6 +1129,7 @@ static int PreSolveRejectRecycleTest( void )
 static int CountRecycledResting( bool enableSpeculative )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.enableSleep = false;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
@@ -1171,6 +1191,7 @@ static int CountMovedNodes( const r3DynamicTree* tree )
 static int TestEnlargedProxyDestroyed( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.gravity = r3Vec3_zero;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
@@ -1225,6 +1246,7 @@ static int TestEnlargedProxyDestroyed( void )
 static int TestCompoundShapeCount( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3World* world = r3GetWorldFromId( worldId );
@@ -1271,6 +1293,7 @@ static int TestCompoundShapeCount( void )
 static int TestHullDatabase( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BoxHull box = r3MakeBoxHull( 0.5f, 0.5f, 0.5f );
@@ -1336,6 +1359,7 @@ typedef struct ExplosionResult
 static ExplosionResult RunExplosion( r3Pos base )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.gravity = r3Vec3_zero;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
@@ -1428,6 +1452,7 @@ static int TestRelativisticExplosion( void )
 static int TestContinuousMoveEvent( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 	r3World_EnableContinuous( worldId, true );
 
@@ -1505,6 +1530,7 @@ static int TestContinuousMoveEvent( void )
 static r3WorldId CreateLocatorWorld( int workerCount )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.workerCount = workerCount;
 	return r3CreateWorld( &worldDef );
 }
@@ -1778,6 +1804,7 @@ static uint64_t LocatorTransferScene( int workerCount, int* failed )
 static int LocatorFastFlagTest( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	CreateLocatorBody( worldId, r3_staticBody, (r3Pos){ 0.0f, -1.0f, 0.0f }, 5.0f, 1.0f, 5.0f );

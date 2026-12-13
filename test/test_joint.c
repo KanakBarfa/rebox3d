@@ -23,6 +23,7 @@ typedef struct JointFixture
 static JointFixture CreateJointFixture( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.gravity = r3Vec3_zero;
 
 	JointFixture f;
@@ -680,6 +681,7 @@ static int TestWheelJoint( void )
 static int TestCreateJointClearsContacts( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.gravity = r3Vec3_zero;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
@@ -724,6 +726,7 @@ static int TestCreateJointClearsContacts( void )
 static int TestNonDynamicJointDisable( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.gravity = r3Vec3_zero;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 

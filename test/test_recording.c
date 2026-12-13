@@ -27,6 +27,7 @@ static int SphereRoundTrip( void )
 	ENSURE( rec != NULL );
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3World_StartRecording( worldId, rec );
@@ -88,6 +89,7 @@ static int HullDedup( void )
 	ENSURE( rec != NULL );
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3World_StartRecording( worldId, rec );
@@ -190,6 +192,7 @@ static int CrossWidthReplay( void )
 	r3SetSIMDWidth( nativeWidth );
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3World_StartRecording( worldId, rec );
@@ -244,6 +247,7 @@ static int CrossWidthReplay( void )
 static int MidStreamNoContacts( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3World_SetGravity( worldId, (r3Vec3){ 0.0f, -10.0f, 0.0f } );
@@ -294,6 +298,7 @@ static int MidStreamNoContacts( void )
 static int MidStreamContacts( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3World_SetGravity( worldId, (r3Vec3){ 0.0f, -10.0f, 0.0f } );
@@ -361,6 +366,7 @@ static int ScrubBackward( void )
 	ENSURE( rec != NULL );
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3World_SetGravity( worldId, (r3Vec3){ 0.0f, -10.0f, 0.0f } );
@@ -469,6 +475,7 @@ static int SeekWithHull( void )
 	ENSURE( rec != NULL );
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3World_SetGravity( worldId, (r3Vec3){ 0.0f, -10.0f, 0.0f } );
@@ -587,6 +594,7 @@ static int DebugShapeCallbacks( void )
 	ENSURE( rec != NULL );
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3World_StartRecording( worldId, rec );
@@ -669,6 +677,7 @@ static int DebugShapeCallbacks( void )
 static int PlayerAccessors( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 	r3World_SetGravity( worldId, (r3Vec3){ 0.0f, -10.0f, 0.0f } );
 
@@ -773,6 +782,7 @@ static int PlayerAccessors( void )
 static int KeyframeHandleReuse( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 	r3World_SetGravity( worldId, (r3Vec3){ 0.0f, -10.0f, 0.0f } );
 
@@ -913,6 +923,7 @@ static int QueryReplay( void )
 	ENSURE( rec != NULL );
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 	r3World_SetGravity( worldId, (r3Vec3){ 0.0f, -10.0f, 0.0f } );
 
@@ -1009,6 +1020,7 @@ static int TaggedQuery( void )
 	ENSURE( rec != NULL );
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef groundDef = r3DefaultBodyDef();
@@ -1106,6 +1118,7 @@ static int EmptyWorldRoundTrip( void )
 	ENSURE( rec != NULL );
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3World_StartRecording( worldId, rec );
@@ -1172,6 +1185,7 @@ static int AllOps( void )
 	ENSURE( rec != NULL );
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.workerCount = 1;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 	ENSURE( r3World_IsValid( worldId ) );
@@ -1867,6 +1881,7 @@ static int TransformedHullRoundTrip( void )
 	ENSURE( rec != NULL );
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3World_StartRecording( worldId, rec );
@@ -1927,6 +1942,7 @@ static int ReservedHeaderBytes( void )
 	ENSURE( rec != NULL );
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 	r3World_StartRecording( worldId, rec );
 	r3World_SetGravity( worldId, (r3Vec3){ 0.0f, -10.0f, 0.0f } );
@@ -1993,6 +2009,7 @@ static int CorruptCompound( void )
 	ENSURE( rec != NULL );
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 	r3World_StartRecording( worldId, rec );
 
@@ -2141,6 +2158,7 @@ static int StagedStepCreationPose( void )
 	ENSURE( rec != NULL );
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 	r3World_SetGravity( worldId, (r3Vec3){ 0.0f, -10.0f, 0.0f } );
 
@@ -2268,6 +2286,7 @@ static int ShapeNameReplay( void )
 	ENSURE( rec != NULL );
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 	r3World_StartRecording( worldId, rec );
 
@@ -2344,6 +2363,7 @@ static uint64_t RunGeometryMutatorScene( r3Recording* rec, bool mutate, const r3
 										 float swapFriction )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.workerCount = 1;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
@@ -2488,8 +2508,6 @@ static int RelativisticReplayCheckpoints( void )
 		frameCount = 24
 	};
 	r3WorldDef worldDef = r3DefaultWorldDef();
-	worldDef.relativityMode = r3_relativitySpecial;
-	worldDef.relativityFallbackPolicy = r3_relativityFallbackStrict;
 	worldDef.speedOfLight = 64.1250000001;
 	worldDef.maxGamma = 4.2500000001;
 	worldDef.maximumLinearSpeed = 30.0f;
@@ -2540,6 +2558,11 @@ static int RelativisticReplayCheckpoints( void )
 		if ( frame > 0 )
 		{
 			r3World_Step( worldId, 1.0f / 64.0f, 2 );
+		}
+		r3RelativityFallbackReport report = r3World_GetRelativityFallbackReport( worldId );
+		for ( int reason = 0; reason < r3_relativityFallbackReasonCount; ++reason )
+		{
+			ENSURE( report.entries[reason].classicalCount == 0 && report.entries[reason].skippedCount == 0 );
 		}
 		hashes[frame] = r3HashWorldState( world );
 		heat[frame] = r3Body_GetInternalEnergy( mover );
@@ -2612,6 +2635,7 @@ static int ReplayEnableRelativityBeforeFirstStep( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
 	worldDef.relativityMode = r3_relativityOff;
+	worldDef.relativityFallbackPolicy = r3_relativityFallbackCompatibility;
 	worldDef.gravity = r3Vec3_zero;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 	r3Recording* rec = r3CreateRecording( 0 );

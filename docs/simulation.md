@@ -160,17 +160,14 @@ accuracy. For example, long joint chains will stretch less with more sub-steps.
 
 ### Special Relativity {#special-relativity}
 
-Worlds use classical mechanics by default. Select `r3_relativitySpecial` for
-relativistic translation in a single inertial lab frame. The following definition
-creates an SR world with a scaled speed of light and no gravity.
+`r3DefaultWorldDef()` selects `r3_relativitySpecial` and `r3_relativityFallbackStrict`.
+The quasi-rigid solver uses a single inertial lab frame. The following definition
+scales the speed of light and disables gravity.
 
 ```c
 r3WorldDef worldDef = r3DefaultWorldDef();
-worldDef.relativityMode = r3_relativitySpecial;
-worldDef.relativityFallbackPolicy = r3_relativityFallbackStrict;
 worldDef.speedOfLight = 100.0;
 worldDef.gravityModel = r3_gravityModelOff;
-worldDef.contractShapes = true;
 r3WorldId world = r3CreateWorld( &worldDef );
 ```
 
@@ -178,8 +175,19 @@ Use the same length and time units for `speedOfLight` and body velocities. The
 default speed of light is 299,792,458 meters per second, scaled by the configured
 length units per meter. Set the mode and speed of light before the first step
 that advances time. The `timeStep` argument to `r3World_Step` is lab time in seconds.
-Set `worldDef.relativityMode = r3_relativityOff` to explicitly select classical behavior.
-In strict SR, read the [solver fallback report](#unsupported-solver-responses) after stepping.
+Set `worldDef.relativityMode = r3_relativityOff` before creation for the previous
+classical behavior, including classical gravity with `r3_gravityModelDefault`.
+The Box3D alias `b3DefaultWorldDef()` uses the same defaults. Applications that
+previously enabled SR and relied on inherited responses can explicitly select
+`r3_relativityFallbackCompatibility`. Read the
+[solver fallback report](#unsupported-solver-responses) after stepping.
+
+The default supports massive dynamic rigid bodies, prescribed supports, and the
+contact, joint, and query paths described below. Massless dynamic endpoints and
+overconstrained kinematic sweep responses have explicit diagnostics. Equal-lab-time
+geometry and quasi-rigid constraints permit impulse propagation across an island
+within one step. For finite-speed material response, explicitly create a
+[causal material world](#causal-scenes-with-independently-oriented-bodies).
 
 Dynamic-body mass is rest mass, including stored internal energy divided by
 the squared speed of light. The force APIs apply lab-frame three-force, with

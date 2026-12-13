@@ -2,7 +2,7 @@
 
 ReBox3d is a 3D physics engine for games, forked from [Box3D](https://github.com/erincatto/box3d).
 
-ReBox3d includes classical rigid-body physics, opt-in special-relativistic rigid-body mechanics, and an opt-in 3D causal solver for elastic bodies. The [roadmap](roadmap.md) tracks supported features and the Stage 7 release work.
+ReBox3d defaults to strict special-relativistic rigid-body mechanics. Classical rigid-body physics and a 3D causal solver for elastic bodies are available explicitly. The [roadmap](roadmap.md) tracks supported features and the Stage 7 release work.
 
 ## Features
 
@@ -29,7 +29,15 @@ ReBox3d includes classical rigid-body physics, opt-in special-relativistic rigid
 
 ### Relativity
 
-Special relativity is opt-in and under active development.
+`r3DefaultWorldDef()` selects the quasi-rigid solver in a single inertial lab frame. Strict mode reports and skips unsupported solver responses while the world step continues. For applications that expect the previous classical default, select it before creating the world.
+
+```c
+r3WorldDef worldDef = r3DefaultWorldDef();
+worldDef.relativityMode = r3_relativityOff;
+r3WorldId world = r3CreateWorld( &worldDef );
+```
+
+The same migration applies to `b3DefaultWorldDef()` from `compat_box3d.h` using `b3_relativityOff`. Recordings that match the build's snapshot layout restore their original solver mode.
 
 - Lab-frame four-momentum integration with a speed-of-light limit
 - Proper-time clocks and Lorentz-contracted rest-shape rendering
@@ -42,7 +50,7 @@ Special relativity is opt-in and under active development.
 - Connected elastic swept impacts and reflection from smooth static and kinematic surfaces
 - Contracted sensor overlaps and sweeps, including relative motion, and character mover queries
 - Proper-time spin, including Thomas precession, and scalar relativistic joint constraints
-- Strict SR mode that reports and skips unsupported solver responses, and compatibility mode that reports classical fallbacks
+- Optional SR compatibility policy that reports use of inherited classical responses
 
 The [simulation guide](docs/simulation.md#special-relativity) describes the rigid-body model and supported configurations.
 

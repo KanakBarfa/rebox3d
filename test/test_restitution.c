@@ -45,6 +45,7 @@
 static r3WorldId MakeWorld( float gravityY )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.gravity = (r3Vec3){ 0.0f, gravityY, 0.0f };
 	worldDef.enableSleep = false;
 	return r3CreateWorld( &worldDef );
@@ -53,6 +54,7 @@ static r3WorldId MakeWorld( float gravityY )
 static r3WorldId MakeWorldIterations( float gravityY, int restitutionIterations )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.gravity = (r3Vec3){ 0.0f, gravityY, 0.0f };
 	worldDef.enableSleep = false;
 	worldDef.restitutionIterations = restitutionIterations;
@@ -158,6 +160,7 @@ static float MeasureGroundBounce( float restitution, float gap )
 static float MeasureSupportedBounce( float restitution, int supportCount, bool propagate )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.gravity = r3Vec3_zero;
 	worldDef.enableSleep = false;
 	worldDef.enableRestitutionPropagation = propagate;
@@ -577,6 +580,7 @@ static int SingleBoxTest( void )
 static int ThresholdTest( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	float threshold = worldDef.restitutionThreshold;
 
 	static const float scales[] = { 0.5f, 0.9f, 1.5f, 4.0f };
@@ -673,6 +677,7 @@ static int RestingTest( void )
 static uint64_t RunWorkerScene( int workerCount )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.gravity = (r3Vec3){ 0.0f, -10.0f, 0.0f };
 	worldDef.enableSleep = false;
 	worldDef.workerCount = workerCount;

@@ -182,6 +182,7 @@ static void CreateSlotBody( StressContext* context, int slot )
 static int RunBroadPhaseStress( int workerCount, uint32_t seed, bool enableSleep )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.workerCount = workerCount;
 	worldDef.enableSleep = enableSleep;
 	worldDef.gravity = r3Vec3_zero;
@@ -420,6 +421,7 @@ static int BroadPhaseStressTest( void )
 static int RunStaticRebuildKeepsMarks( bool useInvoke )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.gravity = r3Vec3_zero;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 

@@ -877,6 +877,7 @@ static int CheckShapeName( r3ShapeId shapeId, const char* expected )
 static int ShapeNameTest( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef bodyDef = r3DefaultBodyDef();
@@ -922,6 +923,7 @@ static int ShapeNameTest( void )
 static int ShapeFlagsTest( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef bodyDef = r3DefaultBodyDef();

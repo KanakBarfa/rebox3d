@@ -21,6 +21,7 @@
 static r3MassData SphereBodyMass( const r3Vec3* centers, int count, float radius, float density )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef bodyDef = r3DefaultBodyDef();
@@ -128,6 +129,7 @@ static int FarCubeSphereMass( void )
 static int DeferredMassExtents( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef bodyDef = r3DefaultBodyDef();
@@ -185,6 +187,7 @@ static const r3Matrix3 kDiagInertia = { { 2.0f, 0.0f, 0.0f }, { 0.0f, 4.0f, 0.0f
 static int SetMassDataRoundTrip( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef bodyDef = r3DefaultBodyDef();
@@ -246,6 +249,7 @@ static int SetMassDataRoundTrip( void )
 static int SetMassDataWorldInertiaRotated( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef bodyDef = r3DefaultBodyDef();
@@ -282,6 +286,7 @@ static int SetMassDataWorldInertiaRotated( void )
 static int SetMassDataFixedRotation( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef bodyDef = r3DefaultBodyDef();
@@ -321,6 +326,7 @@ static int SetMassDataFixedRotation( void )
 static int SetMassDataZeroMass( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef bodyDef = r3DefaultBodyDef();
@@ -353,6 +359,7 @@ static int SetMassDataZeroMass( void )
 static int SetMassDataConsistentVelocity( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef bodyDef = r3DefaultBodyDef();
@@ -390,6 +397,7 @@ static int SetMassDataConsistentVelocity( void )
 static int ShapeExtents( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3ShapeDef shapeDef = r3DefaultShapeDef();
@@ -478,6 +486,7 @@ static int ShapeExtents( void )
 static int CompoundInertiaConsistency( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef bodyDef = r3DefaultBodyDef();
@@ -562,6 +571,7 @@ static int IsotropicInertiaTolerance( void )
 
 	{
 		r3WorldDef worldDef = r3DefaultWorldDef();
+		worldDef.relativityMode = r3_relativityOff;
 		worldDef.gravity = r3Vec3_zero;
 		r3WorldId worldId = r3CreateWorld( &worldDef );
 
@@ -617,6 +627,7 @@ static int IsotropicInertiaTolerance( void )
 
 	{
 		r3WorldDef worldDef = r3DefaultWorldDef();
+		worldDef.relativityMode = r3_relativityOff;
 		worldDef.gravity = r3Vec3_zero;
 		worldDef.isotropicInertiaTolerance = 0.0f;
 		r3WorldId worldId = r3CreateWorld( &worldDef );

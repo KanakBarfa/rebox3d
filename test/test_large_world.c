@@ -25,6 +25,7 @@ static StackResult RunStack( float baseX )
 	r3Pos base = (r3Pos){ baseX, 0.0f, 0.0f };
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef groundDef = r3DefaultBodyDef();
@@ -101,6 +102,7 @@ static float RunBullet( float baseX )
 	r3Pos base = (r3Pos){ baseX, 0.0f, 0.0f };
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	// Thin static wall at x = base + 5, spanning y and z
@@ -203,6 +205,7 @@ static QueryResult RunQueries( float baseX )
 	r3Pos base = (r3Pos){ baseX, 0.0f, 0.0f };
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 
 	r3BodyDef bodyDef = r3DefaultBodyDef();

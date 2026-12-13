@@ -362,8 +362,6 @@ static SrLane CreateLane( r3WorldId world, const r3MeshData* mesh, int index )
 static int RunSupportedScene( SrStepSignature reference[stepCount], int workers, int* peakTasks )
 {
 	r3WorldDef def = r3DefaultWorldDef();
-	def.relativityMode = r3_relativitySpecial;
-	def.relativityFallbackPolicy = r3_relativityFallbackStrict;
 	def.workerCount = workers;
 	def.speedOfLight = 100.0;
 	r3WorldId world = r3CreateWorld( &def );

@@ -29,9 +29,15 @@ static int PersistentContactFallbackTest( void )
 	{
 		bool classical = mode == 0;
 		bool strict = mode == 2;
-		r3WorldDef def = FallbackWorld( classical ? r3_relativityOff : r3_relativitySpecial,
-										strict ? r3_relativityFallbackStrict
-											   : r3_relativityFallbackCompatibility );
+		r3WorldDef def = r3DefaultWorldDef();
+		if ( !strict )
+		{
+			def.relativityMode = classical ? r3_relativityOff : r3_relativitySpecial;
+			def.relativityFallbackPolicy = r3_relativityFallbackCompatibility;
+		}
+		def.speedOfLight = 100.0;
+		def.gravityModel = r3_gravityModelOff;
+		def.enableSleep = false;
 		def.enableContinuous = false;
 		def.workerCount = strict ? 4 : 1;
 		r3WorldId world = r3CreateWorld( &def );

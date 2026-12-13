@@ -854,6 +854,7 @@ static int CompoundMeshContactMaterial( void )
 	s_compoundContactMaterialId = 0;
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	r3WorldId worldId = r3CreateWorld( &worldDef );
 	r3World_SetFrictionCallback( worldId, CompoundContactFrictionCallback );
 
@@ -1350,6 +1351,7 @@ static int RejectedBakedCompoundTypeChangeTest( void )
 	ENSURE( compound != NULL );
 
 	r3WorldDef worldDef = r3DefaultWorldDef();
+	worldDef.relativityMode = r3_relativityOff;
 	worldDef.gravity = r3Vec3_zero;
 	r3WorldId world = r3CreateWorld( &worldDef );
 	r3BodyDef bodyDef = r3DefaultBodyDef();

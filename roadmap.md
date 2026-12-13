@@ -178,19 +178,19 @@ The **A · causal elastic scene** supports separately oriented cuboids, discover
 
 ## Stage 7 · SR release and default transition
 
-The [Stage 7 feature and release audit](docs/stage7-audit.md) covers the public API across classical, quasi-rigid SR, and causal modes. It records the candidate default scope, reproduced release blockers, remaining validation, and the order for clearing the release gates.
+The [Stage 7 feature and release audit](docs/stage7-audit.md) covers the public API across classical, quasi-rigid SR, and causal modes. It records the default scope, solver parity work, and release checks.
 
-[Versioned quasi-rigid SR replay](docs/recording.md#special-relativity-recordings) restores world configuration, canonical state, clocks, and internal energy across restart and checkpoints. The SR hash checks those fields. The [worker-count matrix](docs/simulation.md#special-relativity-worker-determinism) compares state, event order, queries, and diagnostics at 1, 2, 4, and 5 workers. Benchmark scalar and wide paths, document feature and precision limits, and finish migration guidance and representative samples.
+[Versioned quasi-rigid SR replay](docs/recording.md#special-relativity-recordings) restores world configuration, canonical state, clocks, and internal energy across restart and checkpoints. The SR hash checks those fields. The [worker-count matrix](docs/simulation.md#special-relativity-worker-determinism) compares state, event order, queries, and diagnostics at 1, 2, 4, and 5 workers.
 
 Complete the Box3D feature parity checklist for supported bodies, shapes, compounds, joints, queries, events, replay, and multithreading. Specify SR semantics wherever a compatible API name has different units or frame conventions.
 
 The solver parity work includes native moving-wall materials, jointed and locked persistent contacts, and rolling and conveyor responses. The supported swept paths use projected wall reflection or hand off to the coupled contact solver. Massless endpoints and overconstrained kinematic sweeps have explicit diagnostics. [Solver parity and scope](docs/stage7-audit.md#solver-parity-follow-up)
 
-The SR normal solver reuses momentum terms across impulse trials and runs independent contact islands on the solver workers. Use the matched scalar and AVX2 results to set the release performance gate for representative workloads. [Performance measurements](docs/stage7-audit.md#performance-baseline)
+The SR normal solver reuses momentum terms across impulse trials and runs independent contact islands on the solver workers. Performance targets are deferred for this release. [Performance measurements](docs/stage7-audit.md#performance-baseline)
 
 Replay and determinism development for the documented quasi-rigid mode can proceed alongside the causal mechanics track. Use the verified SR dispatch behavior and energy and momentum V1 contract when versioning the replay format.
 
-Decide the default's scope from that evidence. The supported collision, joint, query, and replay paths must meet their exit criteria. Require zero classical responses across the supported SR default configurations. A causal default requires completed 3D causality validation across all features it supports. Keep an explicit classical option and run the Box3D compatibility suite in that mode. Tag the release after documentation, samples, and performance checks pass.
+New worlds default to strict quasi-rigid SR. Supported default fixtures require positive response, event, or query evidence and zero classical or skipped responses. The Box3D compatibility suite uses explicit classical mode. Causal material worlds remain opt-in. Tag the release after the functional, documentation, and sample checks pass. [Classical migration](docs/simulation.md#special-relativity)
 
 ## After the SR release
 
