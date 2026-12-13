@@ -722,6 +722,12 @@ actual spatial displacement from each dependency to its destination
 against the step's light-travel distance. The numerical timestep is
 `1.25 h/c`. Excessive strain or a spacelike dependency rejects the step.
 
+`r3ElasticBlock_GetFacePatch` returns the corners, outward normal, and
+area of the local affine reconstruction of a material face. The
+paired-block solver uses that deformation to follow a changing contact
+normal and clips the overlap of the two corresponding patches before
+applying traction.
+
 `r3CreateElasticBlockPair` steps two deformable blocks with matching
 opposing face grids. Each face patch tracks its gap and resolves normal
 contact locally. The acoustic flux estimates a common normal rapidity

@@ -175,6 +175,19 @@ R3_API double r3ElasticBlock_GetTime( const r3ElasticBlock* block );
 R3_API bool r3ElasticBlock_GetCell( const r3ElasticBlock* block, int i, int j, int k,
 									double center[3], r3ElasticGridCell* cell );
 
+/// Piecewise-affine reconstruction of one material surface patch.
+typedef struct r3ElasticFacePatch
+{
+	double corners[4][3]; ///< Outward-facing winding.
+	double normal[3];
+	double area;
+} r3ElasticFacePatch;
+
+/// axis is 0, 1, or 2. highFace selects its positive side. The tangential
+/// indices u, v run along axes (axis+1)%3 and (axis+2)%3 respectively.
+R3_API bool r3ElasticBlock_GetFacePatch( const r3ElasticBlock* block, int axis, bool highFace,
+										 int u, int v, r3ElasticFacePatch* patch );
+
 /// Integrate energy and momentum times c over the whole material block.
 R3_API void r3ElasticBlock_GetEnergyMomentum( const r3ElasticBlock* block,
 											  double energyMomentum[4] );

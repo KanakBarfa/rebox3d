@@ -31,8 +31,8 @@ struct r3ElasticBlock
 typedef struct r3BlockPatch
 {
 	double x[2];
-	double normalBeta[2];
-	double pressureFlux;
+	double velocity[2][3];
+	double momentumFlux[3];
 	double energyFlux;
 	bool attached;
 } r3BlockPatch;
@@ -45,20 +45,29 @@ struct r3ElasticBlockPair
 	int count;
 };
 
+static double r3BlockDot( const double a[3], const double b[3] )
+{
+	return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+static void r3BlockAreaVector( const double deformation[3][3], int axis, double area[3] )
+{
+	int j = ( axis + 1 ) % 3;
+	int k = ( axis + 2 ) % 3;
+	for ( int i = 0; i < 3; ++i )
+	{
+		int p = ( i + 1 ) % 3;
+		int q = ( i + 2 ) % 3;
+		area[i] = deformation[p][j] * deformation[q][k] - deformation[q][j] * deformation[p][k];
+	}
+}
+
 static double r3BlockInverse( const double deformation[3][3], double inverse[3][3],
 							  double cofactor[3][3] )
 {
 	for ( int axis = 0; axis < 3; ++axis )
 	{
-		int j = ( axis + 1 ) % 3;
-		int k = ( axis + 2 ) % 3;
-		for ( int i = 0; i < 3; ++i )
-		{
-			int p = ( i + 1 ) % 3;
-			int q = ( i + 2 ) % 3;
-			cofactor[axis][i] =
-				deformation[p][j] * deformation[q][k] - deformation[q][j] * deformation[p][k];
-		}
+		r3BlockAreaVector( deformation, axis, cofactor[axis] );
 	}
 	double jacobian = deformation[0][0] * cofactor[0][0] + deformation[1][0] * cofactor[0][1] +
 					  deformation[2][0] * cofactor[0][2];
@@ -302,11 +311,11 @@ static bool r3PrepareBlockStep( r3ElasticBlock* block, const r3BlockPatch* patch
 							const r3BlockPatch* patch = patches + j * block->size[2] + k;
 							double scale = 1.25 * sign;
 							next.balance[0] -= scale * patch->energyFlux / block->density;
-							next.balance[1] -= scale * patch->pressureFlux / block->density;
-							next.deformation[0][0] += scale * patch->normalBeta[side];
-							for ( int n = 1; n < 3; ++n )
+							for ( int n = 0; n < 3; ++n )
 							{
-								next.deformation[n][0] += scale * center->beta[n];
+								next.balance[n + 1] -=
+									scale * patch->momentumFlux[n] / block->density;
+								next.deformation[n][0] += scale * patch->velocity[side][n];
 							}
 						}
 						else
@@ -368,6 +377,46 @@ bool r3ElasticBlock_GetCell( const r3ElasticBlock* block, int i, int j, int k, d
 		r3BlockInverse( state->deformation, cell->labelGradient, cofactor );
 		memcpy( cell->beta, state->beta, sizeof( state->beta ) );
 	}
+	return true;
+}
+
+bool r3ElasticBlock_GetFacePatch( const r3ElasticBlock* block, int axis, bool highFace, int u,
+								  int v, r3ElasticFacePatch* patch )
+{
+	if ( block == NULL || patch == NULL || axis < 0 || axis >= 3 )
+	{
+		return false;
+	}
+	int first = ( axis + 1 ) % 3;
+	int second = ( axis + 2 ) % 3;
+	int coordinates[3];
+	coordinates[axis] = highFace ? block->size[axis] - 1 : 0;
+	coordinates[first] = u;
+	coordinates[second] = v;
+	int index = r3BlockIndex( block, coordinates[0], coordinates[1], coordinates[2] );
+	if ( index < 0 )
+	{
+		return false;
+	}
+	const r3BlockCell* cell = block->current + index;
+	double half = 0.5 * block->spacing;
+	double sign = highFace ? 1.0 : -1.0;
+	double normal[3];
+	r3BlockAreaVector( cell->deformation, axis, normal );
+	double area = sqrt( r3BlockDot( normal, normal ) );
+	static const double corners[4][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, 1 } };
+	for ( int i = 0; i < 3; ++i )
+	{
+		patch->normal[i] = sign * normal[i] / area;
+		for ( int j = 0; j < 4; ++j )
+		{
+			patch->corners[j][i] =
+				cell->center[i] + half * ( sign * cell->deformation[i][axis] +
+										   corners[j][0] * cell->deformation[i][first] +
+										   sign * corners[j][1] * cell->deformation[i][second] );
+		}
+	}
+	patch->area = area * block->spacing * block->spacing;
 	return true;
 }
 
@@ -527,11 +576,138 @@ bool r3ElasticBlockPair_AttachPatch( r3ElasticBlockPair* pair, int j, int k )
 	return true;
 }
 
-static double r3BlockNormalArea( const double deformation[3][3] )
+typedef struct r3BlockBoundary
 {
-	// The two co-ordinate columns tangent to the reference face give the
-	// projection of the deformed area on the matched lab plane.
-	return deformation[1][1] * deformation[2][2] - deformation[1][2] * deformation[2][1];
+	const r3BlockCell* cell;
+	double area;
+	double normal[3];
+	double impedance;
+	double pressure;
+	double freeBeta;
+	double traceBeta;
+} r3BlockBoundary;
+
+static bool r3ReadBlockBoundary( const r3BlockCell* cell, double density, int sign,
+								 r3BlockBoundary* boundary )
+{
+	double areaVector[3];
+	r3BlockAreaVector( cell->deformation, 0, areaVector );
+	boundary->cell = cell;
+	boundary->area = sqrt( r3BlockDot( areaVector, areaVector ) );
+	for ( int i = 0; i < 3; ++i )
+	{
+		boundary->normal[i] = areaVector[i] / boundary->area;
+	}
+	boundary->impedance = 0.125 * density;
+	boundary->pressure =
+		density * r3BlockDot( cell->flux[0] + 1, boundary->normal ) / boundary->area;
+	double eta = atanh( r3BlockDot( cell->beta, boundary->normal ) );
+	boundary->freeBeta = tanh( eta + sign * boundary->pressure / boundary->impedance );
+	boundary->traceBeta = boundary->freeBeta / boundary->normal[0];
+	return fabs( boundary->traceBeta ) < 1.0;
+}
+
+static void r3SetBlockNormalSpeed( const r3BlockCell* cell, const double normal[3], double speed,
+								   double velocity[3] )
+{
+	double difference = speed - r3BlockDot( cell->beta, normal );
+	for ( int axis = 0; axis < 3; ++axis )
+	{
+		velocity[axis] = fma( difference, normal[axis], cell->beta[axis] );
+	}
+}
+
+static bool r3BlockPatchCanExchange( const r3BlockBoundary sides[2], const double oldPatchA[3],
+									 const double oldPatchB[3], const double newPatch[3], double dt,
+									 double h )
+{
+	double nextA[3], nextB[3];
+	for ( int axis = 0; axis < 3; ++axis )
+	{
+		nextA[axis] = fma( dt, sides[0].cell->beta[axis], sides[0].cell->center[axis] );
+		nextB[axis] = fma( dt, sides[1].cell->beta[axis], sides[1].cell->center[axis] );
+	}
+	return fabs( nextA[1] - nextB[1] ) <= 0.5 * h && fabs( nextA[2] - nextB[2] ) <= 0.5 * h &&
+		   r3BlockInCone( sides[0].cell->center, nextB, dt ) &&
+		   r3BlockInCone( sides[1].cell->center, nextA, dt ) &&
+		   r3BlockInCone( oldPatchA, nextB, dt ) && r3BlockInCone( oldPatchB, nextA, dt ) &&
+		   r3BlockInCone( oldPatchA, newPatch, dt ) && r3BlockInCone( oldPatchB, newPatch, dt );
+}
+
+typedef struct r3BlockPoint2
+{
+	double y, z;
+} r3BlockPoint2;
+
+static double r3BlockEdgeDistance( r3BlockPoint2 a, r3BlockPoint2 b, r3BlockPoint2 p )
+{
+	return ( b.y - a.y ) * ( p.z - a.z ) - ( b.z - a.z ) * ( p.y - a.y );
+}
+
+static void r3BlockProjectedCorners( const r3BlockCell* cell, double side, double h,
+									 const double origin[3], r3BlockPoint2 corners[4] )
+{
+	static const double offsets[4][2] = {
+		{ -0.5, -0.5 }, { 0.5, -0.5 }, { 0.5, 0.5 }, { -0.5, 0.5 } };
+	for ( int i = 0; i < 4; ++i )
+	{
+		double projected[2];
+		for ( int j = 0; j < 2; ++j )
+		{
+			const double* row = cell->deformation[j + 1];
+			double center = ( cell->center[j + 1] - origin[j + 1] ) / h;
+			projected[j] =
+				center + 0.5 * side * row[0] + offsets[i][0] * row[1] + offsets[i][1] * row[2];
+		}
+		corners[i] = (r3BlockPoint2){ projected[0], projected[1] };
+	}
+}
+
+static double r3BlockPatchOverlap( const r3BlockCell* left, const r3BlockCell* right, double h,
+								   double normalX )
+{
+	// Clip the two nearly aligned convex faces on the fixed transverse plane.
+	// The coordinates are scaled by h, making the result an area ratio.
+	r3BlockPoint2 polygon[16], clipped[16], edges[4];
+	r3BlockProjectedCorners( left, 1.0, h, left->center, polygon );
+	r3BlockProjectedCorners( right, -1.0, h, left->center, edges );
+	int count = 4;
+	for ( int i = 0; i < 4 && count > 0; ++i )
+	{
+		r3BlockPoint2 a = edges[i], b = edges[( i + 1 ) % 4];
+		r3BlockPoint2 previous = polygon[count - 1];
+		double d0 = r3BlockEdgeDistance( a, b, previous );
+		int nextCount = 0;
+		for ( int j = 0; j < count; ++j )
+		{
+			r3BlockPoint2 point = polygon[j];
+			double d1 = r3BlockEdgeDistance( a, b, point );
+			if ( ( d0 < 0.0 && d1 > 0.0 ) || ( d0 > 0.0 && d1 < 0.0 ) )
+			{
+				double t = d0 / ( d0 - d1 );
+				clipped[nextCount++] =
+					(r3BlockPoint2){ fma( t, point.y - previous.y, previous.y ),
+									 fma( t, point.z - previous.z, previous.z ) };
+			}
+			if ( d1 >= 0.0 )
+			{
+				clipped[nextCount++] = point;
+			}
+			previous = point;
+			d0 = d1;
+		}
+		memcpy( polygon, clipped, (size_t)nextCount * sizeof( *polygon ) );
+		count = nextCount;
+	}
+
+	double area = 0.0;
+	for ( int i = 0; i < count; ++i )
+	{
+		r3BlockPoint2 a = polygon[i];
+		r3BlockPoint2 b = polygon[( i + 1 ) % count];
+		area += a.y * b.z - a.z * b.y;
+	}
+	return 0.5 * area / normalX;
 }
 
 static bool r3PrepareBlockPatch( const r3ElasticBlockPair* pair, int n )
@@ -546,71 +722,83 @@ static bool r3PrepareBlockPatch( const r3ElasticBlockPair* pair, int n )
 	double z = ( n % left->size[2] + 0.5 ) * left->spacing;
 	const double oldPatchA[3] = { old->x[0], y, z };
 	const double oldPatchB[3] = { old->x[1], y, z };
-	double areaA = r3BlockNormalArea( a->deformation );
-	double areaB = r3BlockNormalArea( b->deformation );
-	double pA = left->density * a->flux[0][1] / areaA;
-	double pB = right->density * b->flux[0][1] / areaB;
-	double impedanceA = left->density * 0.125;
-	double impedanceB = right->density * 0.125;
-	// Local acoustic outward releases to zero pressure. When the two
-	// free traces close, the common velocity matches their tractions.
-	double etaA = atanh( a->beta[0] ) + pA / impedanceA;
-	double etaB = atanh( b->beta[0] ) - pB / impedanceB;
-	double freeA = tanh( etaA );
-	double freeB = tanh( etaB );
-	if ( !( fabs( freeA ) < 1.0 && fabs( freeB ) < 1.0 ) )
+
+	r3BlockBoundary sides[2];
+	if ( !r3ReadBlockBoundary( a, left->density, 1, sides ) ||
+		 !r3ReadBlockBoundary( b, right->density, -1, sides + 1 ) )
 	{
 		return false;
 	}
+	double traceA = sides[0].traceBeta;
+	double traceB = sides[1].traceBeta;
 	double gap = old->x[1] - old->x[0];
-	double closing = freeA - freeB;
-	r3BlockPatch next = {
-		.x = { fma( dt, freeA, old->x[0] ), fma( dt, freeB, old->x[1] ) },
-		.normalBeta = { freeA, freeB },
-		.attached = old->attached,
-	};
+	double closing = traceA - traceB;
+	r3BlockPatch next = { .x = { fma( dt, traceA, old->x[0] ), fma( dt, traceB, old->x[1] ) },
+						  .attached = old->attached };
+	for ( int i = 0; i < 2; ++i )
+	{
+		r3SetBlockNormalSpeed( sides[i].cell, sides[i].normal, sides[i].freeBeta,
+							   next.velocity[i] );
+	}
+
 	if ( old->attached || ( gap == 0.0 && closing > 0.0 ) )
 	{
-		double denominator = fmax( impedanceA, impedanceB );
-		double scaledA = impedanceA / denominator;
-		double scaledB = impedanceB / denominator;
+		double alignment = r3BlockDot( sides[0].normal, sides[1].normal );
+		if ( alignment < 0.98 )
+		{
+			return false;
+		}
+		double normal[3];
+		double sumLength = sqrt( 2.0 + 2.0 * alignment );
+		for ( int axis = 0; axis < 3; ++axis )
+		{
+			normal[axis] = ( sides[0].normal[axis] + sides[1].normal[axis] ) / sumLength;
+		}
+		double etaA =
+			atanh( r3BlockDot( a->beta, normal ) ) + sides[0].pressure / sides[0].impedance;
+		double etaB =
+			atanh( r3BlockDot( b->beta, normal ) ) - sides[1].pressure / sides[1].impedance;
+		double scale = fmax( sides[0].impedance, sides[1].impedance );
+		double scaledA = sides[0].impedance / scale;
+		double scaledB = sides[1].impedance / scale;
 		double weightA = scaledA / ( scaledA + scaledB );
 		double weightB = scaledB / ( scaledA + scaledB );
 		double shared = tanh( weightA * etaA + weightB * etaB );
-		double traction = fmin( impedanceA * weightB, impedanceB * weightA ) * ( etaA - etaB );
-		double endpoint = fma( dt, shared, old->x[0] );
-		double newA[3], newB[3];
-		for ( int axis = 0; axis < 3; ++axis )
+		double traction =
+			fmin( sides[0].impedance * weightB, sides[1].impedance * weightA ) * ( etaA - etaB );
+		if ( !old->attached )
 		{
-			newA[axis] = fma( dt, a->beta[axis], a->center[axis] );
-			newB[axis] = fma( dt, b->beta[axis], b->center[axis] );
+			traction = fmax( traction, 0.0 );
 		}
+		double endpoint = fma( dt, shared / normal[0], old->x[0] );
 		const double newPatch[3] = { endpoint, y, z };
-		// Corresponding patches must still overlap tangentially, and every
-		// dependency in the joint face update must fit inside one time hop.
-		if ( fabs( newA[1] - newB[1] ) > 0.5 * left->spacing ||
-			 fabs( newA[2] - newB[2] ) > 0.5 * left->spacing ||
-			 !r3BlockInCone( a->center, newB, dt ) || !r3BlockInCone( b->center, newA, dt ) ||
-			 !r3BlockInCone( oldPatchA, newB, dt ) || !r3BlockInCone( oldPatchB, newA, dt ) ||
-			 !r3BlockInCone( oldPatchA, newPatch, dt ) ||
-			 !r3BlockInCone( oldPatchB, newPatch, dt ) )
+		if ( !r3BlockPatchCanExchange( sides, oldPatchA, oldPatchB, newPatch, dt, left->spacing ) )
 		{
 			return false;
 		}
 		next.x[0] = endpoint;
 		next.x[1] = endpoint;
-		next.normalBeta[0] = shared;
-		next.normalBeta[1] = shared;
-		next.pressureFlux = traction * 0.5 * ( areaA + areaB );
-		next.energyFlux = shared * next.pressureFlux;
+		r3SetBlockNormalSpeed( a, normal, shared, next.velocity[0] );
+		r3SetBlockNormalSpeed( b, normal, shared, next.velocity[1] );
+		double area = old->attached ? 0.5 * ( sides[0].area + sides[1].area )
+									: r3BlockPatchOverlap( a, b, left->spacing, normal[0] );
+		if ( !( area > 0.0 ) )
+		{
+			return false;
+		}
+		double integrated = traction * area;
+		for ( int axis = 0; axis < 3; ++axis )
+		{
+			next.momentumFlux[axis] = integrated * normal[axis];
+		}
+		next.energyFlux = shared * integrated;
 	}
 	else if ( closing > 0.0 && ( gap <= dt * closing || next.x[0] > next.x[1] ) )
 	{
-		// Register a newly closed patch on the next slice. Do not apply
-		// traction this step: the contact event may be too late for its
-		// signal to reach either destination cell within this step.
+		// Register contact on the next slice. A newly detected collision
+		// may occur too late to influence either cell during this step.
 		double flight = fmin( gap / closing, dt );
-		double meet = fma( flight, freeA, old->x[0] );
+		double meet = fma( flight, traceA, old->x[0] );
 		const double newPatch[3] = { meet, y, z };
 		if ( !r3BlockInCone( oldPatchA, newPatch, dt ) ||
 			 !r3BlockInCone( oldPatchB, newPatch, dt ) )

@@ -157,6 +157,13 @@ static int CausalBlockLocalContactTest( void )
 		{
 			ENSURE_SMALL( bodyA[mu] + bodyB[mu] - initialA[mu] - initialB[mu], 1e-12 );
 		}
+		if ( tick == 2 )
+		{
+			r3ElasticFacePatch tilted;
+			ENSURE( r3ElasticBlock_GetFacePatch( left, 0, true, y0 + 1, z0, &tilted ) );
+			ENSURE( fabs( tilted.normal[1] ) > 1e-5 );
+			ENSURE( fabs( bodyB[2] ) + fabs( bodyB[3] ) > 1e-12 );
+		}
 		if ( tick == 1 )
 		{
 			ENSURE( bodyB[1] > 0.0 && bodyB[0] > initialB[0] );
@@ -344,8 +351,42 @@ static int CausalBlockCollisionBoostTest( void )
 	return 0;
 }
 
+static int CausalBlockSurfaceGeometryTest( void )
+{
+	const int extent[3] = { 3, 4, 5 };
+	const double h = 0.125;
+	r3ElasticBlock* block = r3CreateElasticBlock( extent[0], extent[1], extent[2], h, 1.0 );
+	ENSURE( block != NULL );
+	for ( int axis = 0; axis < 3; ++axis )
+	{
+		for ( int side = 0; side < 2; ++side )
+		{
+			r3ElasticFacePatch patch;
+			ENSURE( r3ElasticBlock_GetFacePatch( block, axis, side != 0, 1, 0, &patch ) );
+			ENSURE( patch.area == h * h );
+			double u[3], v[3];
+			for ( int i = 0; i < 3; ++i )
+			{
+				u[i] = patch.corners[1][i] - patch.corners[0][i];
+				v[i] = patch.corners[2][i] - patch.corners[1][i];
+				ENSURE( patch.normal[i] == ( i == axis ? 2 * side - 1 : 0 ) );
+				ENSURE( patch.corners[i][axis] == side * extent[axis] * h );
+			}
+			double facingArea = ( u[( axis + 1 ) % 3] * v[( axis + 2 ) % 3] -
+								  u[( axis + 2 ) % 3] * v[( axis + 1 ) % 3] );
+			ENSURE( facingArea == patch.normal[axis] * patch.area );
+		}
+	}
+	r3ElasticFacePatch unused;
+	ENSURE( !r3ElasticBlock_GetFacePatch( block, 3, true, 1, 0, &unused ) );
+	ENSURE( !r3ElasticBlock_GetFacePatch( block, 0, true, 4, 0, &unused ) );
+	r3DestroyElasticBlock( block );
+	return 0;
+}
+
 int CausalBlockTest( void )
 {
+	RUN_SUBTEST( CausalBlockSurfaceGeometryTest );
 	RUN_SUBTEST( CausalBlockStrikeTest );
 	RUN_SUBTEST( CausalBlockFreeFaceTest );
 	RUN_SUBTEST( CausalBlockLocalContactTest );

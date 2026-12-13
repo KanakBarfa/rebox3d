@@ -172,7 +172,7 @@ The **A · event-driven prism world** advances deformable prisms through repeate
 
 The **A · numerical 3D material update** advances an elastic medium with conservative energy and momentum fluxes and a causal spatial stencil. It checks oblique compression and shear, light-cone support, and small-amplitude convergence in moving frames. [Numerical 3D material](docs/simulation.md#numerical-three-dimensional-elastic-material)
 
-The **A · moving elastic blocks** milestone supports finite traction-free surfaces, initial gaps, local frictionless contact, and normal attachments between matching face patches. An engine-owned pair runs through `r3World_Step`. Tests check conservative exchange, contact and attachment light cones, and a boosted numerical collision. [Moving elastic blocks](docs/simulation.md#moving-elastic-blocks-and-local-contact)
+The **A · moving elastic blocks** milestone supports finite traction-free surfaces, initial gaps, local frictionless contact, and normal attachments between matching face patches. Deformed patches provide the evolving contact normal and the projected overlap area. An engine-owned pair runs through `r3World_Step`. Tests check conservative exchange, contact and attachment light cones, and a boosted numerical collision. [Moving elastic blocks](docs/simulation.md#moving-elastic-blocks-and-local-contact)
 
 General 3D contact still needs moving surface geometry and local search for independently oriented and nonmatching faces, plus a way to handle changing correspondences without spacelike data dependencies. Extend attachment geometry alongside those interfaces. Validate arbitrary contact orientations, separation and sliding, joint paths, and energy-momentum exchange under mesh refinement and across inertial frames.
 
