@@ -194,6 +194,7 @@ set(SAMPLE_FILES
     sample_ragdoll.cpp
     sample_relativity.cpp
     sample_relativity_stage5.cpp
+    sample_relativity_gauntlet.cpp
     sample_replay.cpp
     sample_restitution.cpp
     sample_robustness.cpp
