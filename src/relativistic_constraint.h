@@ -45,9 +45,13 @@ r3Vec4d r3ConstraintMomentum( const r3MomentumBody* side, r3Vec3d delta );
 double r3MomentumAxisProjection( r3Vec4d momentum, r3Vec3d direction, double c );
 double r3MomentumAxisSpeed( const r3MomentumAxis* row, double impulse, double c,
 							double* derivative );
+double r3SolveNormalImpulse( const r3MomentumAxis* row, double accumulated, double target,
+							 double c );
 void r3ApplyBodyAxisImpulse( const r3MomentumBody* side, const r3AngularImpulseAxis* angular,
 							 r3Vec3d direction, double impulse, double c );
 void r3ApplyMomentumAxisImpulse( const r3MomentumAxis* row, double impulse, double c );
+// The normal-only sweeps read canonical momentum and can publish cached velocities once.
+void r3ApplyNormalImpulse( const r3MomentumAxis* row, double impulse );
 void r3MomentumAxisLimits( const r3World* world, const r3MomentumAxis* row, double* lower,
 						   double* upper );
 double r3SolveMomentumAxis( const r3MomentumAxis* row, double c, double target, double compliance,

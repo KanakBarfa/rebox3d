@@ -124,6 +124,77 @@ static void r3PrepareContactJoints( r3StepContext* context )
 	R3_ASSERT( index == jointCount );
 }
 
+typedef struct r3NormalRange
+{
+	int start, count;
+} r3NormalRange;
+
+static void r3GroupContactIslands( r3StepContext* context )
+{
+	r3World* world = context->world;
+	int count = context->relativisticNormalCount;
+	r3RelativisticNormalConstraint* rows = context->relativisticNormals;
+	if ( count < 2 || context->coupledSrJointCount > 0 )
+	{
+		return;
+	}
+	int first = rows[0].contact->islandId;
+	bool separate = false;
+	for ( int i = 0; i < count; ++i )
+	{
+		int islandId = rows[i].contact->islandId;
+		if ( islandId == R3_NULL_INDEX )
+		{
+			return;
+		}
+		separate = separate || islandId != first;
+	}
+	if ( !separate )
+	{
+		return;
+	}
+
+	// Pack disjoint islands before the asynchronous island split. Each
+	// island keeps the original contact/point order on every worker count.
+	int islandCount = world->islands.count;
+	r3NormalRange* ranges =
+		r3StackAlloc( &world->stack, islandCount * sizeof( r3NormalRange ), "SR island ranges" );
+	memset( ranges, 0, islandCount * sizeof( r3NormalRange ) );
+	for ( int i = 0; i < count; ++i )
+	{
+		++ranges[rows[i].contact->islandId].count;
+	}
+	int offset = 0;
+	for ( int i = 0; i < islandCount; ++i )
+	{
+		int rowCount = ranges[i].count;
+		ranges[i] = (r3NormalRange){ .start = offset };
+		offset += rowCount;
+	}
+	R3_ASSERT( offset == count );
+
+	r3RelativisticNormalConstraint* grouped = r3StackAlloc(
+		&world->stack, count * sizeof( r3RelativisticNormalConstraint ), "SR island row order" );
+	for ( int i = 0; i < count; ++i )
+	{
+		r3NormalRange* range = ranges + rows[i].contact->islandId;
+		grouped[range->start + range->count++] = rows[i];
+	}
+	memcpy( rows, grouped, count * sizeof( r3RelativisticNormalConstraint ) );
+	r3StackFree( &world->stack, grouped );
+
+	int rangeCount = 0;
+	for ( int i = 0; i < islandCount; ++i )
+	{
+		if ( ranges[i].count > 0 )
+		{
+			ranges[rangeCount++] = ranges[i];
+		}
+	}
+	context->srNormalRanges = ranges;
+	context->srNormalRangeCount = rangeCount;
+}
+
 void r3PrepareRelativisticNormals( r3StepContext* context )
 {
 	r3World* world = context->world;
@@ -237,69 +308,7 @@ void r3PrepareRelativisticNormals( r3StepContext* context )
 	}
 	R3_ASSERT( rows == context->relativisticNormals + rowCount );
 	r3PrepareContactJoints( context );
-}
-
-static double r3SolveNormalImpulse( const r3RelativisticNormalConstraint* row, double target,
-									double c )
-{
-	double derivative;
-	double lower = -row->impulse;
-	double lowerSpeed = r3MomentumAxisSpeed( &row->velocity, lower, c, &derivative );
-	if ( lowerSpeed >= target )
-	{
-		return lower;
-	}
-
-	double speed = r3MomentumAxisSpeed( &row->velocity, 0.0, c, &derivative );
-	double tolerance = 1.0e-10 * ( 1.0 + fabs( target ) );
-	if ( fabs( speed - target ) <= tolerance || derivative <= 0.0 )
-	{
-		return 0.0;
-	}
-
-	// Equal and opposite impulses make the relative normal speed monotone.
-	// Bracket the root before taking Newton steps so high-gamma inertia is
-	// evaluated along the impulse and the accumulated impulse stays unilateral.
-	double guess = ( target - speed ) / derivative;
-	double upper = 0.0;
-	if ( guess > 0.0 )
-	{
-		lower = 0.0;
-		upper = guess;
-		for ( int i = 0; r3MomentumAxisSpeed( &row->velocity, upper, c, &derivative ) < target;
-			  ++i )
-		{
-			if ( i == 24 )
-			{
-				// A prescribed surface can ask for a speed outside the
-				// range of this contact. Leave it to positional recovery.
-				return 0.0;
-			}
-			lower = upper;
-			upper *= 2.0;
-		}
-	}
-
-	double impulse = fmin( upper, fmax( lower, guess ) );
-	for ( int i = 0; i < 20; ++i )
-	{
-		double error = r3MomentumAxisSpeed( &row->velocity, impulse, c, &derivative ) - target;
-		if ( fabs( error ) <= tolerance )
-		{
-			break;
-		}
-		if ( error > 0.0 )
-		{
-			upper = impulse;
-		}
-		else
-		{
-			lower = impulse;
-		}
-		double next = derivative > 0.0 ? impulse - error / derivative : lower;
-		impulse = lower < next && next < upper ? next : 0.5 * ( lower + upper );
-	}
-	return impulse;
+	r3GroupContactIslands( context );
 }
 
 typedef struct r3FrictionBody
@@ -902,10 +911,10 @@ static void r3CapNormalBody( r3StepContext* context, const r3MomentumBody* side 
 	}
 }
 
-static void r3SolveContactSweeps( r3StepContext* context, bool useBias )
+static void r3SolveContactSweeps( r3StepContext* context, r3RelativisticNormalConstraint* rows,
+								  int rowCount, bool useBias )
 {
 	double c = context->world->speedOfLight;
-	int rowCount = context->relativisticNormalCount;
 	int jointCount = context->coupledSrJointCount;
 	for ( int sweep = 0; sweep < 48; ++sweep )
 	{
@@ -919,16 +928,22 @@ static void r3SolveContactSweeps( r3StepContext* context, bool useBias )
 		bool changed = false;
 		for ( int j = 0; j < rowCount; ++j )
 		{
-			r3RelativisticNormalConstraint* row =
-				context->relativisticNormals + ( forward ? j : rowCount - 1 - j );
+			r3RelativisticNormalConstraint* row = rows + ( forward ? j : rowCount - 1 - j );
 			if ( row->skip || ( !useBias && !row->coupled ) )
 			{
 				continue;
 			}
-			double impulse = r3SolveNormalImpulse( row, row->target, c );
+			double impulse = r3SolveNormalImpulse( &row->velocity, row->impulse, row->target, c );
 			changed = changed || impulse != 0.0;
 			row->impulse += impulse;
-			r3ApplyMomentumAxisImpulse( &row->velocity, impulse, c );
+			if ( jointCount == 0 )
+			{
+				r3ApplyNormalImpulse( &row->velocity, impulse );
+			}
+			else
+			{
+				r3ApplyMomentumAxisImpulse( &row->velocity, impulse, c );
+			}
 		}
 		if ( !changed && ( jointCount == 0 || sweep >= 7 ) )
 		{
@@ -937,12 +952,11 @@ static void r3SolveContactSweeps( r3StepContext* context, bool useBias )
 	}
 }
 
-void r3SolveRelativisticNormals( r3StepContext* context, bool firstSubstep )
+static void r3SolveNormalRange( r3StepContext* context, r3RelativisticNormalConstraint* rows,
+								int count, bool firstSubstep )
 {
 	r3World* world = context->world;
 	double c = world->speedOfLight;
-	int count = context->relativisticNormalCount;
-	r3RelativisticNormalConstraint* rows = context->relativisticNormals;
 	for ( int i = 0; i < count; ++i )
 	{
 		r3RelativisticNormalConstraint* row = rows + i;
@@ -981,10 +995,36 @@ void r3SolveRelativisticNormals( r3StepContext* context, bool firstSubstep )
 
 	for ( int i = 0; i < count; ++i )
 	{
-		r3ApplyMomentumAxisImpulse( &rows[i].velocity, rows[i].impulse, c );
+		if ( context->coupledSrJointCount == 0 )
+		{
+			r3ApplyNormalImpulse( &rows[i].velocity, rows[i].impulse );
+		}
+		else
+		{
+			r3ApplyMomentumAxisImpulse( &rows[i].velocity, rows[i].impulse, c );
+		}
 	}
 
-	r3SolveContactSweeps( context, true );
+	r3SolveContactSweeps( context, rows, count, true );
+	if ( context->coupledSrJointCount == 0 )
+	{
+		// Friction and the drift use the cached lab velocities. Publish them
+		// now that the normal-only iterations are finished.
+		for ( int i = 0; i < count; ++i )
+		{
+			const r3MomentumAxis* axis = &rows[i].velocity;
+			if ( axis->a.restMomentum > 0.0 )
+			{
+				axis->a.state->linearVelocity =
+					r3SolverVelocityFromMomentum( axis->a.sim->momentum, c );
+			}
+			if ( axis->b.restMomentum > 0.0 )
+			{
+				axis->b.state->linearVelocity =
+					r3SolverVelocityFromMomentum( axis->b.sim->momentum, c );
+			}
+		}
+	}
 
 	if ( context->coupledSrJointCount > 0 )
 	{
@@ -1067,6 +1107,22 @@ void r3SolveRelativisticNormals( r3StepContext* context, bool firstSubstep )
 	}
 }
 
+void r3SolveRelativisticNormals( r3StepContext* context, bool firstSubstep )
+{
+	r3SolveNormalRange( context, context->relativisticNormals, context->relativisticNormalCount,
+						firstSubstep );
+}
+
+void r3SolveRelativisticNormalRanges( r3StepContext* context, int start, int count )
+{
+	for ( int i = start; i < start + count; ++i )
+	{
+		r3NormalRange range = context->srNormalRanges[i];
+		r3SolveNormalRange( context, context->relativisticNormals + range.start, range.count,
+							context->firstSrSubstep );
+	}
+}
+
 void r3RelaxRelativisticContactJoints( r3StepContext* context )
 {
 	if ( context->coupledSrJointCount == 0 )
@@ -1095,7 +1151,7 @@ void r3RelaxRelativisticContactJoints( r3StepContext* context )
 		}
 	}
 
-	r3SolveContactSweeps( context, false );
+	r3SolveContactSweeps( context, rows, count, false );
 
 	for ( int i = 0; i < count; ++i )
 	{
@@ -1140,6 +1196,10 @@ void r3FinishRelativisticNormals( r3StepContext* context )
 		row->contact->flags &= ~r3_simRelativisticNormal;
 	}
 
+	if ( context->srNormalRanges != NULL )
+	{
+		r3StackFree( &world->stack, context->srNormalRanges );
+	}
 	if ( context->coupledSrJoints != NULL )
 	{
 		r3StackFree( &world->stack, context->coupledSrJoints );
@@ -1218,10 +1278,10 @@ bool r3SolveElasticImpactGroup( r3StepContext* context, const r3ImpactNormal* no
 		for ( int j = 0; j < normalCount; ++j )
 		{
 			int i = ( iteration & 1 ) == 0 ? j : normalCount - 1 - j;
-			double impulse = r3SolveNormalImpulse( rows + i, 0.0, c );
+			double impulse = r3SolveNormalImpulse( &rows[i].velocity, rows[i].impulse, 0.0, c );
 			changed = changed || impulse != 0.0;
 			rows[i].impulse += impulse;
-			r3ApplyMomentumAxisImpulse( &rows[i].velocity, impulse, c );
+			r3ApplyNormalImpulse( &rows[i].velocity, impulse );
 		}
 		if ( !changed )
 		{

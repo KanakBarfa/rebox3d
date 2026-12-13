@@ -74,14 +74,19 @@ These are public-API probes on the standard Debug build. Use one worker, zero gr
 
 The benchmark runner selects explicit classical or strict SR physics through `--solver=classical` and `--solver=sr`. Its SR output reports classical and skipped counts summed across reasons. Reported simulation time sums the engine's step timings after the initial step, excluding the runner's fallback counting.
 
-These are medians of three single-worker Release runs pinned to the same Intel Core i5-7500T CPU. The SR runs used `c = 100` world units per second and reported zero classical and skipped responses. The two solvers used the same inputs. Differences in the simulated trajectories are part of each workload's timings.
+The table compares checkpoint `ece9480` with the optimized solver. Each time is the median of three Release runs on an Intel Core i5-7500T, with one worker pinned to CPU 0 or four workers pinned to CPUs 0–3. The SR runs used `c = 100` world units per second and reported zero classical or skipped responses.
 
-| Workload | Scalar classical | Scalar SR | AVX2 classical | AVX2 SR |
-| --- | ---: | ---: | ---: | ---: |
-| `sr_contact_stacks`, 96 moving bodies, 120 steps | 48.4 ms | 3,908 ms | 15.1 ms | 3,890 ms |
-| `sr_impact_lanes`, 48 moving bodies, 90 steps | 5.8 ms | 261 ms | 4.3 ms | 283 ms |
+| Workload | Build and workers | Before | After |
+| --- | --- | ---: | ---: |
+| `sr_contact_stacks`, 96 moving bodies, 120 steps | AVX2, 1 | 2,093 ms | 1,262 ms |
+| `sr_contact_stacks` | AVX2, 4 | 2,058 ms | 608 ms |
+| `sr_contact_stacks` | SIMD disabled, 1 | 1,989 ms | 1,260 ms |
+| `sr_impact_lanes`, 48 moving bodies, 90 steps | AVX2, 1 | 133.1 ms | 125.7 ms |
+| `sr_impact_lanes` | SIMD disabled, 1 | 122.7 ms | 122.4 ms |
 
-Before the constraint norm optimization, the AVX2 stack median was 4,908 ms. An engine profile attributed 4,611 ms of a 4,668 ms run to solving constraints. Function profiling counted about 25 million evaluations of the momentum-axis speed. The common finite-norm path now uses one square root per trial. The revised stack timing still leaves the serial contact solver as a release performance gate. The larger 2,101-body `sleep` SR run was stopped after over two minutes without a completed timing.
+The matched classical AVX2 stack run took 7.34 ms with one worker. These timings measure the workloads produced by each solver, including differences in resulting trajectories.
+
+The baseline Callgrind profile attributed 62% of instructions to momentum-axis speed, constraint momentum, and the normal derivative. The normal root solver now reuses the transverse mass-shell term and angular terms across trial impulses. Normal-only sweeps update canonical momentum directly and publish cached velocities once after the sweeps. Contact-only islands run in parallel worker blocks while preserving contact order within each island. Mixed contact and joint islands retain their coupled schedule. The full one-worker AVX2 stack profile went from 15.69 billion to 10.29 billion instructions, a 34% reduction. The host denied hardware performance events, so these are Callgrind's instruction counts for the whole benchmark process, including setup and the first step.
 
 ```sh
 cmake -S . -B build/perf -DCMAKE_BUILD_TYPE=Release -DRBOX3D_SAMPLES=OFF -DRBOX3D_UNIT_TESTS=OFF -DRBOX3D_BENCHMARKS=ON
@@ -89,9 +94,71 @@ cmake --build build/perf --target benchmark
 cd build/perf
 ./bin/benchmark --benchmark=sr_contact_stacks --workers=1 --repeats=3 --solver=classical
 ./bin/benchmark --benchmark=sr_contact_stacks --workers=1 --repeats=3 --solver=sr --light-speed=100
+./bin/benchmark --benchmark=sr_contact_stacks --workers=4 --repeats=3 --solver=sr --light-speed=100
+valgrind --tool=callgrind --callgrind-out-file=stacks.callgrind ./bin/benchmark --benchmark=sr_contact_stacks --workers=1 --repeats=1 --solver=sr --light-speed=100
+callgrind_annotate --auto=no stacks.callgrind
 ```
 
 Use `sr_impact_lanes` for the swept scene and configure another build with `RBOX3D_DISABLE_SIMD=ON` for scalar timings. The two Gauntlet samples also ran 45 frames each under software rendering with zero reported rendering errors.
+
+### Follow-up normal impulse optimization
+
+Each normal solve now starts from its endpoints' current canonical mass shells. A trial impulse updates the squared norm using the projected momentum and allowed-axis length. Trials with large cancellation or a norm outside the fast path's numeric range rebuild from spatial momentum. The row solver keeps its existing convergence tolerance, and applying the accepted impulse rebuilds the canonical momentum. The high-gamma persistent-impact fixture checks stopping along the normal while preserving tangential momentum.
+
+Alternating three pinned runs against the preceding optimized build gave these median step totals on the same machine. All strict SR runs reported zero classical or skipped responses.
+
+| Workload | Build and workers | Previous | Follow-up |
+| --- | --- | ---: | ---: |
+| `sr_contact_stacks` | AVX2, 1 | 1,259 ms | 984 ms |
+| `sr_contact_stacks` | AVX2, 4 | 616 ms | 539 ms |
+| `sr_contact_stacks` | SIMD disabled, 1 | 1,250 ms | 974 ms |
+| `sr_impact_lanes` | AVX2, 1 | 125.9 ms | 125.9 ms |
+| `sr_impact_lanes` | SIMD disabled, 1 | 120.7 ms | 121.4 ms |
+
+Callgrind measured 7.56 billion instructions for the full AVX2 one-worker stack run, down from 10.29 billion in the preceding round and 15.69 billion at `ece9480`.
+
+## Release benchmark runs
+
+The Release builds at `53015fe` ran the 96-moving-body stack and 48-moving-body impact scenes in explicit classical mode and strict SR at the default light speed and at `c = 100`. Each configuration uses three fresh runs, a 60 Hz step, four substeps, and continuous collision. The Intel Core i5-7500T ran one worker pinned to CPU 0 or four workers pinned to CPUs 0–3. The AVX2 and SIMD-disabled builds used float positions.
+
+The percentiles are pooled over the measured engine steps, with 357 stack samples or 267 impact samples per row. Each invocation records one run so the profile exporter preserves that run's individual step times. The table excludes each world's first step. Rendering and application work are outside the measurement. All 48 core strict SR runs reported zero classical and skipped responses.
+
+| AVX2 scene | Mode | Workers | Median ms | p95 ms | p99 ms | Max ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Stacks | Classical | 1 | 0.058 | 0.075 | 0.104 | 0.108 |
+| Stacks | Strict SR, default light speed | 1 | 7.10 | 9.79 | 11.51 | 18.05 |
+| Stacks | Strict SR, c = 100 | 1 | 8.95 | 9.69 | 14.84 | 17.40 |
+| Stacks | Classical | 4 | 0.066 | 0.076 | 0.112 | 0.121 |
+| Stacks | Strict SR, default light speed | 4 | 4.31 | 5.37 | 9.59 | 13.49 |
+| Stacks | Strict SR, c = 100 | 4 | 4.61 | 5.17 | 9.97 | 10.24 |
+| Impact lanes | Classical | 1 | 0.019 | 0.041 | 0.065 | 0.072 |
+| Impact lanes | Strict SR, default light speed | 1 | 0.30 | 1.79 | 12.57 | 12.70 |
+| Impact lanes | Strict SR, c = 100 | 1 | 0.30 | 8.07 | 17.33 | 17.52 |
+| Impact lanes | Classical | 4 | 0.029 | 0.057 | 0.090 | 0.116 |
+| Impact lanes | Strict SR, default light speed | 4 | 0.31 | 2.11 | 12.98 | 13.08 |
+| Impact lanes | Strict SR, c = 100 | 4 | 0.31 | 8.68 | 18.21 | 18.79 |
+
+The SIMD-disabled SR build gave the same broad pattern. At the default light speed, four-worker stack and impact p95 were 5.03 ms and 1.85 ms. With `c = 100`, the four-worker impact p99 was 18.00 ms. In the AVX2 four-worker impact run at `c = 100`, 9 of 267 measured steps exceeded the full 16.67 ms frame interval. The worst of those steps spent over 99% of engine time in the constraints phase, which includes continuous collision handling.
+
+An illustrative 8 ms physics budget leaves about half a 60 Hz frame for application work. At default light speed with four AVX2 workers, both core scenes fit that budget at p95 and exceeded it at p99. The one-worker stack exceeded the budget at p95. The reduced-light-speed impact scene exceeded the full frame interval at p99 on both worker counts. A release performance gate still needs the intended workload and acceptable tail latency.
+
+### Scale stress runs
+
+Each stress workload ran once per solver on four AVX2 workers with default light speed for strict SR. The timeout caps total process time at 150 seconds. The exporter writes frame samples when a run finishes, so timed-out runs have no percentiles or completed fallback report.
+
+| Workload | Bodies | Classical p95 | Strict SR p95 | Strict SR max |
+| --- | ---: | ---: | ---: | ---: |
+| Joint grid, 19,800 joints | 10,000 | 8.95 ms | 223.45 ms | 261.46 ms |
+| Mesh drop | 10,001 | 13.09 ms | 150 s timeout | — |
+| Sleep and wake pyramids | 2,101 | 1.97 ms | 150 s timeout | — |
+
+The strict SR joint grid reported zero classical and skipped responses. Every measured grid step exceeded the 16.67 ms frame interval. These runs leave the large-scene performance gate open.
+
+For each repeat, run from a fresh directory and replace the benchmark executable path with the corresponding Release build. Use `taskset -c 0` for the one-worker setting, `--solver=classical` for the classical case, or add `--light-speed=100` for reduced-c SR. Compute percentiles from column one of the resulting `.dat` files after dropping each file's first row.
+
+```sh
+taskset -c 0-3 /path/to/benchmark --benchmark=sr_contact_stacks --workers=4 --repeats=1 --record-steps --solver=sr
+```
 
 ## Verification
 

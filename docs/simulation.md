@@ -2746,6 +2746,9 @@ every step. The supported scene includes mesh contacts against compound bodies, 
 dynamic and static impacts, sleeping and waking, sensors, joints, and runtime geometry
 and material edits. It requires both swept and persistent hits and zero classical or skipped
 responses. A separate scene tests contact, joint and CCD fallback under both policies.
+Independent contact-only islands run in parallel, with stable contact order within each
+island. The stack fixture compares the state, events, energy audit, and fallback report
+for this solver stage across the same worker counts.
 
 Each build compares against its own serial run. Scalar, SIMD, and double-position builds
 exercise the same fixtures independently. The matrix establishes worker-count agreement for

@@ -602,9 +602,65 @@ static int RunFallbackScene( SrStepSignature reference[3], int workers,
 	return 0;
 }
 
+static int RunSeparateContactIslands( SrStepSignature reference[8], int workers )
+{
+	r3WorldDef def = r3DefaultWorldDef();
+	def.relativityMode = r3_relativitySpecial;
+	def.relativityFallbackPolicy = r3_relativityFallbackStrict;
+	def.workerCount = workers;
+	def.enableSleep = false;
+	def.speedOfLight = 100.0;
+	r3WorldId world = r3CreateWorld( &def );
+	r3BodyDef body = r3DefaultBodyDef();
+	body.position = (r3Pos){ 0.0, -0.5, 14.0 };
+	r3ShapeDef shape = r3DefaultShapeDef();
+	shape.enableContactEvents = true;
+	shape.enableHitEvents = true;
+	r3BoxHull floor = r3MakeBoxHull( 3.0f, 0.5f, 17.0f );
+	r3CreateHullShape( r3CreateBody( world, &body ), &shape, &floor.base );
+	r3BoxHull box = r3MakeBoxHull( 0.5f, 0.5f, 0.5f );
+	body.type = r3_dynamicBody;
+	for ( int lane = 0; lane < 8; ++lane )
+	{
+		body.position = (r3Pos){ 0.0, 0.495, 4.0 * lane };
+		body.linearVelocity.y = -0.25f * ( lane + 1 );
+		r3CreateHullShape( r3CreateBody( world, &body ), &shape, &box.base );
+		body.position.y = 1.485;
+		r3CreateHullShape( r3CreateBody( world, &body ), &shape, &box.base );
+	}
+
+	for ( int i = 0; i < 8; ++i )
+	{
+		r3World_Step( world, 1.0f / 60.0f, 4 );
+		r3ContactEvents contacts = r3World_GetContactEvents( world );
+		if ( i == 0 )
+		{
+			ENSURE( contacts.beginCount == 16 );
+		}
+		r3RelativityFallbackReport report = r3World_GetRelativityFallbackReport( world );
+		for ( int reason = 0; reason < r3_relativityFallbackReasonCount; ++reason )
+		{
+			ENSURE( report.entries[reason].classicalCount == 0 &&
+					report.entries[reason].skippedCount == 0 );
+		}
+		SrStepSignature actual = {
+			.state = r3HashWorldState( r3GetWorldFromId( world ) ),
+			.contacts = ContactSignature( contacts ),
+			.movesAndJoints = MoveAndJointSignature( r3World_GetBodyEvents( world ),
+													 r3World_GetJointEvents( world ) ),
+			.fallbacks = FallbackSignature( &report ),
+			.energy = EnergySignature( r3World_GetEnergyAuditV1( world ) ),
+		};
+		ENSURE( CompareStep( reference + i, actual, workers, i + 1 ) == 0 );
+	}
+	r3DestroyWorld( world );
+	return 0;
+}
+
 int RelativisticDeterminismTest( void )
 {
 	SrStepSignature supported[stepCount];
+	SrStepSignature separate[8];
 	SrStepSignature strict[3];
 	SrStepSignature compatibility[3];
 	const int workerCounts[] = { 1, 2, 4, 5 };
@@ -613,6 +669,7 @@ int RelativisticDeterminismTest( void )
 	{
 		int workers = workerCounts[i];
 		int peakTasks = 0;
+		ENSURE( RunSeparateContactIslands( separate, workers ) == 0 );
 		ENSURE( RunSupportedScene( supported, workers, &peakTasks ) == 0 );
 		if ( workers == 1 )
 		{

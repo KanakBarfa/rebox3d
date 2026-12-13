@@ -1572,6 +1572,10 @@ static void r3ExecuteBlock( r3SolverStage* stage, r3StepContext* context, r3Solv
 			}
 			break;
 
+		case r3_stageSolveSrContacts:
+			r3SolveRelativisticNormalRanges( context, block.startIndex, block.count );
+			break;
+
 		case r3_stageIntegratePositions:
 			r3IntegratePositionsTask( block, context );
 			break;
@@ -1830,9 +1834,19 @@ static void r3SolverTask( void* taskContext )
 				graphSyncIndex += 1;
 			}
 
+			if ( context->srNormalRangeCount > 0 )
+			{
+				context->firstSrSubstep = subStepIndex == 0;
+				syncBits = ( (uint32_t)( subStepIndex + 1 ) << 16 ) | iterationStageIndex;
+				R3_ASSERT( stages[iterationStageIndex].type == r3_stageSolveSrContacts );
+				r3ExecuteMainStage( stages + iterationStageIndex, context, syncBits );
+				iterationStageIndex += 1;
+			}
+			else if ( context->relativisticNormalCount > 0 )
+			{
+				r3SolveRelativisticNormals( context, subStepIndex == 0 );
+			}
 			profile->solveImpulses += r3GetMillisecondsAndReset( &ticks );
-
-			r3SolveRelativisticNormals( context, subStepIndex == 0 );
 
 			// Integrate positions
 			if ( context->impactDrifts != NULL )
@@ -1870,7 +1884,8 @@ static void r3SolverTask( void* taskContext )
 
 		// Advance the stage according to the sub-stepping tasks just completed
 		// integrate velocities / warm start / solve / integrate positions / relax
-		stageIndex += 1 + activeColorCount + ITERATIONS * activeColorCount + 1 + RELAX_ITERATIONS * activeColorCount;
+		stageIndex += 1 + activeColorCount + ITERATIONS * activeColorCount +
+					  ( context->srNormalRangeCount > 0 ) + 1 + RELAX_ITERATIONS * activeColorCount;
 
 		int restitutionIterations = context->world->restitutionIterations;
 		if ( restitutionIterations > 0 && r3AtomicLoadInt( &context->anyRestitution ) != 0 )
@@ -2385,6 +2400,8 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 		overflowSpans[1].count = 0;
 		overflowSpans[1].contacts = NULL;
 
+		r3BlockDim srNormalDim =
+			r3ComputeBlockCount( stepContext->srNormalRangeCount, 1, maxBlockCount );
 		int stageCount = 0;
 
 		// r3_stagePrepareJoints
@@ -2399,6 +2416,8 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 		stageCount += activeColorCount;
 		// r3_stageSolve
 		stageCount += ITERATIONS * activeColorCount;
+		// r3_stageSolveSrContacts
+		stageCount += srNormalDim.count > 0;
 		// r3_stageIntegratePositions
 		stageCount += 1;
 		// r3_stageRelax
@@ -2417,6 +2436,12 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 		r3SyncBlock* meshBlocks = r3StackAlloc( &world->stack, meshPrepareDim.count * sizeof( r3SyncBlock ), "mesh blocks" );
 		r3SyncBlock* jointBlocks = r3StackAlloc( &world->stack, jointPrepareDim.count * sizeof( r3SyncBlock ), "joint blocks" );
 		r3SyncBlock* graphBlocks = r3StackAlloc( &world->stack, graphBlockCount * sizeof( r3SyncBlock ), "graph blocks" );
+
+		r3SyncBlock* srNormalBlocks =
+			srNormalDim.count > 0
+				? r3StackAlloc( &world->stack, srNormalDim.count * sizeof( r3SyncBlock ),
+								"SR contact blocks" )
+				: NULL;
 
 		// Split an awake island. This modifies:
 		// - stack allocator
@@ -2441,6 +2466,8 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 
 		// Prepare body blocks
 		r3InitBlocks( bodyBlocks, bodyDim, awakeBodyCount, r3_bodyBlock, UINT8_MAX );
+		r3InitBlocks( srNormalBlocks, srNormalDim, stepContext->srNormalRangeCount,
+					  r3_srContactBlock, UINT8_MAX );
 
 		// Prepare blocks as a single flat parallel-for over the whole constraint range.
 		// The task walks spans to decode flat slot indices back to per-color arrays.
@@ -2481,6 +2508,11 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 								   activeColorIndices );
 		stage = r3InitColorStages( stage, r3_stageSolve, ITERATIONS, activeColorCount, graphColorBlocks, graphBlockCounts,
 								   activeColorIndices );
+		if ( srNormalDim.count > 0 )
+		{
+			stage = r3InitStage( stage, r3_stageSolveSrContacts, srNormalBlocks, srNormalDim.count,
+								 UINT8_MAX );
+		}
 		stage = r3InitStage( stage, r3_stageIntegratePositions, bodyBlocks, bodyDim.count, UINT8_MAX );
 		stage = r3InitColorStages( stage, r3_stageRelax, RELAX_ITERATIONS, activeColorCount, graphColorBlocks, graphBlockCounts,
 								   activeColorIndices );
@@ -2611,6 +2643,10 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 		}
 
 		// Free in reverse order
+		if ( srNormalBlocks != NULL )
+		{
+			r3StackFree( &world->stack, srNormalBlocks );
+		}
 		r3StackFree( &world->stack, graphBlocks );
 		r3StackFree( &world->stack, jointBlocks );
 		r3StackFree( &world->stack, meshBlocks );

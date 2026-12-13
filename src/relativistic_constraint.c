@@ -94,7 +94,7 @@ static double r3AngularContactSpeed( const r3MomentumBody* side,
 			   : 0.0;
 }
 
-r3Vec4d r3ConstraintMomentum( const r3MomentumBody* side, r3Vec3d delta )
+static inline r3Vec4d r3ComputeConstraintMomentum( const r3MomentumBody* side, r3Vec3d delta )
 {
 	if ( side->sim == NULL )
 	{
@@ -108,10 +108,13 @@ r3Vec4d r3ConstraintMomentum( const r3MomentumBody* side, r3Vec3d delta )
 	}
 
 	// Lab-fixed motion locks act as guide reactions through the center.
-	delta = r3ApplyLinearMotionLocks( side->state->flags, delta );
-	if ( delta.x == 0.0 && delta.y == 0.0 && delta.z == 0.0 )
+	if ( ( side->state->flags & ( r3_lockLinearX | r3_lockLinearY | r3_lockLinearZ ) ) != 0 )
 	{
-		return old;
+		delta = r3ApplyLinearMotionLocks( side->state->flags, delta );
+		if ( delta.x == 0.0 && delta.y == 0.0 && delta.z == 0.0 )
+		{
+			return old;
+		}
 	}
 	r3Vec3d p = r3Add3d( r3SpatialMomentum( old ), delta );
 	double p2 = r3Dot3d( p, p );
@@ -120,6 +123,11 @@ r3Vec4d r3ConstraintMomentum( const r3MomentumBody* side, r3Vec3d delta )
 	// there and retain the scaled norm for the exceptional range.
 	double w = w2 >= DBL_MIN && isfinite( w2 ) ? sqrt( w2 ) : hypot( sqrt( p2 ), side->restMomentum );
 	return (r3Vec4d){ p.x, p.y, p.z, w };
+}
+
+r3Vec4d r3ConstraintMomentum( const r3MomentumBody* side, r3Vec3d delta )
+{
+	return r3ComputeConstraintMomentum( side, delta );
 }
 
 double r3MomentumAxisProjection( r3Vec4d p, r3Vec3d normal, double c )
@@ -148,8 +156,8 @@ double r3MomentumAxisSpeed( const r3MomentumAxis* row, double impulse, double c,
 							double* derivative )
 {
 	r3Vec3d p = r3Scale3d( impulse, row->normal );
-	r3Vec4d a = r3ConstraintMomentum( &row->a, r3Scale3d( -1.0, p ) );
-	r3Vec4d b = r3ConstraintMomentum( &row->b, p );
+	r3Vec4d a = r3ComputeConstraintMomentum( &row->a, r3Scale3d( -1.0, p ) );
+	r3Vec4d b = r3ComputeConstraintMomentum( &row->b, p );
 	double va = r3MomentumAxisProjection( a, row->normal, c );
 	double vb = r3MomentumAxisProjection( b, row->normal, c );
 	double angularDerivative =
@@ -160,16 +168,207 @@ double r3MomentumAxisSpeed( const r3MomentumAxis* row, double impulse, double c,
 		   r3AngularContactSpeed( &row->a, &row->angularA ) + impulse * angularDerivative;
 }
 
+typedef struct r3NormalTrialBody
+{
+	double projected;
+	double norm;
+	double axisSquared;
+} r3NormalTrialBody;
+
+static inline r3NormalTrialBody r3MakeNormalTrialBody( const r3MomentumBody* side,
+													   r3Vec3d direction, double directionSquared )
+{
+	if ( side->sim == NULL )
+	{
+		return (r3NormalTrialBody){ 0 };
+	}
+
+	r3Vec4d momentum = side->sim->momentum;
+	double projected = r3Dot3d( r3SpatialMomentum( momentum ), direction );
+	double axisSquared = 0.0;
+	if ( side->restMomentum > 0.0 )
+	{
+		axisSquared = directionSquared;
+		if ( ( side->state->flags & ( r3_lockLinearX | r3_lockLinearY | r3_lockLinearZ ) ) != 0 )
+		{
+			r3Vec3d axis = r3ApplyLinearMotionLocks( side->state->flags, direction );
+			axisSquared = r3Dot3d( axis, axis );
+		}
+	}
+	return (r3NormalTrialBody){ projected, momentum.w, axisSquared };
+}
+
+typedef struct r3NormalTrial
+{
+	const r3MomentumAxis* row;
+	r3NormalTrialBody a, b;
+	double angularDerivative;
+	double constantSpeed;
+	double c;
+} r3NormalTrial;
+
+static inline double r3InitialNormalSpeed( const r3NormalTrialBody* body, double c, double* slope )
+{
+	if ( body->norm == 0.0 )
+	{
+		return 0.0;
+	}
+	// Keep velocity ratios finite even for a subnormal mass shell.
+	double inverseNorm = body->norm >= DBL_MIN ? 1.0 / body->norm : 0.0;
+	double beta = inverseNorm > 0.0 ? body->projected * inverseNorm : body->projected / body->norm;
+	double gradient = body->axisSquared - beta * beta;
+	if ( gradient > 0.0 )
+	{
+		double rate = inverseNorm > 0.0 ? c * inverseNorm : c / body->norm;
+		*slope += rate * gradient;
+	}
+	return c * beta;
+}
+
+static inline bool r3SampleNormalTrialBody( const r3NormalTrialBody* body, double impulse, double c,
+											double* speed, double* slope )
+{
+	if ( body->axisSquared == 0.0 )
+	{
+		return true;
+	}
+
+	// Expand |p + j n|² around the current mass shell. Most Newton
+	// trials are small. Rebuild from spatial momentum if subtracting
+	// a large correction would lose the transverse term.
+	double projected = body->projected + impulse * body->axisSquared;
+	double base = body->norm * body->norm;
+	double squared = base + impulse * ( projected + body->projected );
+	if ( base < DBL_MIN || squared < 0.5 * base || !isfinite( squared ) )
+	{
+		return false;
+	}
+	double inverseNorm = 1.0 / sqrt( squared );
+	double beta = projected * inverseNorm;
+	*speed += c * beta;
+	double gradient = body->axisSquared - beta * beta;
+	*slope += ( c * inverseNorm ) * ( gradient > 0.0 ? gradient : 0.0 );
+	return true;
+}
+
+static double r3NormalTrialSpeed( const r3NormalTrial* trial, double impulse, double* derivative )
+{
+	double speed = trial->constantSpeed + impulse * trial->angularDerivative;
+	double slope = trial->angularDerivative;
+	if ( !r3SampleNormalTrialBody( &trial->a, impulse, trial->c, &speed, &slope ) ||
+		 !r3SampleNormalTrialBody( &trial->b, impulse, trial->c, &speed, &slope ) )
+	{
+		return r3MomentumAxisSpeed( trial->row, impulse, trial->c, derivative );
+	}
+	*derivative = slope;
+	return speed;
+}
+
+double r3SolveNormalImpulse( const r3MomentumAxis* row, double accumulated, double target,
+							 double c )
+{
+	// Fix the axis and angular terms for this row solve. The signed
+	// projections account for the opposite impulse on each endpoint.
+	double directionSquared = r3Dot3d( row->normal, row->normal );
+	r3NormalTrial trial = {
+		.row = row,
+		.a = r3MakeNormalTrialBody( &row->a, r3Scale3d( -1.0, row->normal ), directionSquared ),
+		.b = r3MakeNormalTrialBody( &row->b, row->normal, directionSquared ),
+		.c = c,
+		.angularDerivative = r3AngularContactDerivative( &row->angularA ) +
+							 r3AngularContactDerivative( &row->angularB ),
+		.constantSpeed = r3AngularContactSpeed( &row->b, &row->angularB ) -
+						 r3AngularContactSpeed( &row->a, &row->angularA ),
+	};
+	double derivative = trial.angularDerivative;
+	double speedA = r3InitialNormalSpeed( &trial.a, c, &derivative );
+	double speedB = r3InitialNormalSpeed( &trial.b, c, &derivative );
+	double speed = ( speedA + speedB ) + trial.constantSpeed;
+	double tolerance = 1.0e-10 * ( 1.0 + fabs( target ) );
+	if ( fabs( speed - target ) <= tolerance || derivative <= 0.0 ||
+		 ( speed > target && accumulated == 0.0 ) )
+	{
+		return 0.0;
+	}
+	trial.constantSpeed += ( trial.a.axisSquared == 0.0 ? speedA : 0.0 ) +
+						   ( trial.b.axisSquared == 0.0 ? speedB : 0.0 );
+
+	double guess = ( target - speed ) / derivative;
+	double lower = -accumulated;
+	double upper = 0.0;
+	double impulse, error;
+	if ( guess > 0.0 )
+	{
+		lower = 0.0;
+		upper = guess;
+		// Most support impulses have a good initial Newton estimate.
+		// Try a second nearby estimate before expanding the bracket.
+		for ( int i = 0;; ++i )
+		{
+			error = r3NormalTrialSpeed( &trial, upper, &derivative ) - target;
+			if ( fabs( error ) <= tolerance || error >= 0.0 )
+			{
+				break;
+			}
+			if ( i == 24 )
+			{
+				// No reachable root along this row. Position recovery is separate.
+				return 0.0;
+			}
+			double next = i == 0 && derivative > 0.0 ? upper - error / derivative : 0.0;
+			lower = upper;
+			upper = upper < next && next < 2.0 * upper ? next : 2.0 * upper;
+		}
+		impulse = upper;
+	}
+	else
+	{
+		impulse = guess > lower ? guess : lower;
+		error = r3NormalTrialSpeed( &trial, impulse, &derivative ) - target;
+		if ( error > tolerance && impulse != lower &&
+			 r3NormalTrialSpeed( &trial, lower, &(double){ 0.0 } ) >= target )
+		{
+			return lower;
+		}
+		if ( impulse == lower && error >= 0.0 )
+		{
+			return lower;
+		}
+	}
+
+	for ( int i = 0; i < 20 && fabs( error ) > tolerance; ++i )
+	{
+		if ( error > 0.0 )
+		{
+			upper = impulse;
+		}
+		else
+		{
+			lower = impulse;
+		}
+		double next = derivative > 0.0 ? impulse - error / derivative : lower;
+		impulse = lower < next && next < upper ? next : 0.5 * ( lower + upper );
+		error = r3NormalTrialSpeed( &trial, impulse, &derivative ) - target;
+	}
+	return impulse;
+}
+
+static void r3ApplyConstraintImpulse( const r3MomentumBody* side,
+									  const r3AngularImpulseAxis* angular, r3Vec3d direction,
+									  double impulse )
+{
+	side->sim->momentum = r3ComputeConstraintMomentum( side, r3Scale3d( impulse, direction ) );
+	side->state->angularVelocity = r3Add(
+		side->state->angularVelocity, r3Vec3From3d( r3Scale3d( impulse, angular->spinDelta ) ) );
+}
+
 void r3ApplyBodyAxisImpulse( const r3MomentumBody* side, const r3AngularImpulseAxis* angular,
 							 r3Vec3d direction, double impulse, double c )
 {
 	if ( side->restMomentum > 0.0 )
 	{
-		side->sim->momentum = r3ConstraintMomentum( side, r3Scale3d( impulse, direction ) );
+		r3ApplyConstraintImpulse( side, angular, direction, impulse );
 		side->state->linearVelocity = r3SolverVelocityFromMomentum( side->sim->momentum, c );
-		side->state->angularVelocity =
-			r3Add( side->state->angularVelocity,
-				   r3Vec3From3d( r3Scale3d( impulse, angular->spinDelta ) ) );
 	}
 }
 
@@ -182,6 +381,22 @@ void r3ApplyMomentumAxisImpulse( const r3MomentumAxis* row, double impulse, doub
 
 	r3ApplyBodyAxisImpulse( &row->a, &row->angularA, row->normal, -impulse, c );
 	r3ApplyBodyAxisImpulse( &row->b, &row->angularB, row->normal, impulse, c );
+}
+
+void r3ApplyNormalImpulse( const r3MomentumAxis* row, double impulse )
+{
+	if ( impulse == 0.0 )
+	{
+		return;
+	}
+	if ( row->a.restMomentum > 0.0 )
+	{
+		r3ApplyConstraintImpulse( &row->a, &row->angularA, row->normal, -impulse );
+	}
+	if ( row->b.restMomentum > 0.0 )
+	{
+		r3ApplyConstraintImpulse( &row->b, &row->angularB, row->normal, impulse );
+	}
 }
 
 // The endpoints are the impulses that put the body's spatial momentum on the

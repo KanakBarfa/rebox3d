@@ -186,7 +186,7 @@ Complete the Box3D feature parity checklist for supported bodies, shapes, compou
 
 The solver parity work includes native moving-wall materials, jointed and locked persistent contacts, and rolling and conveyor responses. The supported swept paths use projected wall reflection or hand off to the coupled contact solver. Massless endpoints and overconstrained kinematic sweeps have explicit diagnostics. [Solver parity and scope](docs/stage7-audit.md#solver-parity-follow-up)
 
-The [local performance baseline](docs/stage7-audit.md#performance-baseline) covers scalar and AVX2 builds. Revisit the serial SR contact solver before deciding the performance gate for default workloads.
+The SR normal solver reuses momentum terms across impulse trials and runs independent contact islands on the solver workers. Use the matched scalar and AVX2 results to set the release performance gate for representative workloads. [Performance measurements](docs/stage7-audit.md#performance-baseline)
 
 Replay and determinism development for the documented quasi-rigid mode can proceed alongside the causal mechanics track. Use the verified SR dispatch behavior and energy and momentum V1 contract when versioning the replay format.
 

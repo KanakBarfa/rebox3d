@@ -74,6 +74,7 @@ typedef enum r3SolverStageType
 	r3_stageIntegrateVelocities,
 	r3_stageWarmStart,
 	r3_stageSolve,
+	r3_stageSolveSrContacts,
 	r3_stageIntegratePositions,
 	r3_stageRelax,
 	r3_stageRestitution,
@@ -106,6 +107,7 @@ typedef enum r3SolverBlockType
 
 	// Block for processing overflow constraints
 	r3_overflowBlock,
+	r3_srContactBlock,
 } r3SolverBlockType;
 
 // Solver block describes a multithreaded unit of work.
@@ -214,6 +216,9 @@ typedef struct r3StepContext
 	struct r3SleepingImpacts* sleepingImpacts;
 	struct r3RelativisticNormalConstraint* relativisticNormals;
 	int relativisticNormalCount;
+	struct r3NormalRange* srNormalRanges;
+	int srNormalRangeCount;
+	bool firstSrSubstep;
 	struct r3JointSim** coupledSrJoints;
 	bool* coupledSrJointMask;
 	int coupledSrJointCount;

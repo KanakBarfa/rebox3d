@@ -1313,6 +1313,50 @@ static int RelativisticRestingStackTest( void )
 	return 0;
 }
 
+static int FastPersistentNormalTest( void )
+{
+	r3WorldDef def = ImpactWorldDef();
+	def.enableContinuous = false;
+	def.relativityFallbackPolicy = r3_relativityFallbackStrict;
+	r3WorldId world = r3CreateWorld( &def );
+
+	r3BodyDef body = r3DefaultBodyDef();
+	body.position.x = -0.5;
+	r3BodyId wall = r3CreateBody( world, &body );
+	r3BoxHull floor = r3MakeBoxHull( 0.5f, 2.0f, 2.0f );
+	r3ShapeDef shape = r3DefaultShapeDef();
+	shape.density = 1.0f;
+	shape.baseMaterial.friction = 0.0f;
+	shape.baseMaterial.restitution = 0.0f;
+	r3CreateHullShape( wall, &shape, &floor.base );
+
+	body.type = r3_dynamicBody;
+	body.position.x = 0.06;
+	body.linearVelocity = (r3Vec3){ -99.0f, 1.0f, 0.0f };
+	body.motionLocks.angularX = true;
+	body.motionLocks.angularY = true;
+	body.motionLocks.angularZ = true;
+	r3BodyId ball = r3CreateBody( world, &body );
+	r3Sphere sphere = { .radius = 0.5f };
+	r3CreateSphereShape( ball, &shape, &sphere );
+
+	r3EnergyMomentumV1 before = r3Body_GetEnergyMomentumV1( ball );
+	r3World_Step( world, 1.0f / 120.0f, 1 );
+	r3EnergyMomentumV1 after = r3Body_GetEnergyMomentumV1( ball );
+	// The impulse takes the ball from high gamma to nearly rest along
+	// the normal. The tangential canonical momentum stays the same.
+	ENSURE( fabs( before.momentum[0] ) > 100.0 );
+	ENSURE_SMALL( after.momentum[0], 1e-7 );
+	ENSURE_SMALL( after.momentum[1] - before.momentum[1], 2e-6 );
+	r3RelativityFallbackReport report = r3World_GetRelativityFallbackReport( world );
+	for ( int i = 0; i < r3_relativityFallbackReasonCount; ++i )
+	{
+		ENSURE( report.entries[i].classicalCount == 0 && report.entries[i].skippedCount == 0 );
+	}
+	r3DestroyWorld( world );
+	return 0;
+}
+
 static int InitialConvexPenetrationTest( void )
 {
 	r3WorldDef def = ImpactWorldDef();
@@ -3388,6 +3432,7 @@ int RelativisticImpactTest( void )
 	RUN_SUBTEST( ContractedStaticTriangleSweepTest );
 	RUN_SUBTEST( ContractedManifoldRefreshTest );
 	RUN_SUBTEST( RelativisticRestingStackTest );
+	RUN_SUBTEST( FastPersistentNormalTest );
 	RUN_SUBTEST( InitialConvexPenetrationTest );
 	RUN_SUBTEST( SimultaneousConvexRestitutionTest );
 	RUN_SUBTEST( DistinctImpactTimesAtHighSpeedTest );
