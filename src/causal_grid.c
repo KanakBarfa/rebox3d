@@ -1,27 +1,14 @@
 // SPDX-FileCopyrightText: 2026 ReBox3d contributors
 // SPDX-License-Identifier: MIT
 
+#include "causal_grid.h"
+
 #include "core.h"
 
 #include "rebox3d/causal.h"
 
 #include <math.h>
 #include <string.h>
-
-typedef struct r3GridConserved
-{
-	double energy;		// T00 divided by relaxed energy density.
-	double momentum[3]; // T0i divided by relaxed energy density.
-	double gradient[3][3];
-} r3GridConserved;
-
-typedef struct r3GridPrimitive
-{
-	double beta[3];
-	double stress[3][3];
-	double materialFlux[3];
-	double properDensity, properEnergy;
-} r3GridPrimitive;
 
 struct r3ElasticGrid
 {
@@ -152,7 +139,7 @@ static void r3FillGridFields( const r3GridConserved* cell, const r3GridMaterial*
 	}
 }
 
-static bool r3RecoverGridFields( const r3GridConserved* cell, r3GridPrimitive* field )
+bool r3RecoverGridFields( const r3GridConserved* cell, r3GridPrimitive* field )
 {
 	r3GridMaterial material;
 	if ( !r3PrepareGridMaterial( cell->gradient, &material ) )
@@ -210,6 +197,36 @@ static bool r3RecoverGridFields( const r3GridConserved* cell, r3GridPrimitive* f
 		return false;
 	}
 	r3FillGridFields( cell, &material, labDustEnergy, field );
+	return true;
+}
+
+bool r3SetGridFields( const r3ElasticGridCell* cell, r3GridConserved* conserved,
+					  r3GridPrimitive* field )
+{
+	r3GridMaterial material;
+	double betaSquared = r3GridDot( cell->beta, cell->beta );
+	if ( !( betaSquared <= r3_elasticMaxBetaSquared ) ||
+		 !r3PrepareGridMaterial( cell->labelGradient, &material ) )
+	{
+		return false;
+	}
+	double dustGamma =
+		( 1.0 - r3_elasticFraction ) * material.spatialDensity / sqrt( 1.0 - betaSquared );
+	for ( int i = 0; i < 3; ++i )
+	{
+		conserved->momentum[i] =
+			2.0 * material.zeroVelocityElasticEnergy * r3GridDot( material.q[i], cell->beta ) +
+			dustGamma * cell->beta[i];
+	}
+	memcpy( conserved->gradient, cell->labelGradient, sizeof( conserved->gradient ) );
+	memcpy( field->beta, cell->beta, sizeof( field->beta ) );
+	double vmv = 0.0;
+	for ( int i = 0; i < 3; ++i )
+	{
+		vmv += cell->beta[i] * r3GridDot( material.q[i], cell->beta );
+	}
+	conserved->energy = material.zeroVelocityElasticEnergy * ( 1.0 + vmv ) + dustGamma;
+	r3FillGridFields( conserved, &material, dustGamma, field );
 	return true;
 }
 
@@ -277,34 +294,8 @@ bool r3ElasticGrid_SetCell( r3ElasticGrid* grid, int x, int y, int z,
 		return false;
 	}
 
-	r3GridMaterial material;
-	double betaSquared = r3GridDot( cell->beta, cell->beta );
-	if ( !( betaSquared <= r3_elasticMaxBetaSquared ) ||
-		 !r3PrepareGridMaterial( cell->labelGradient, &material ) )
-	{
-		return false;
-	}
 	int index = r3ElasticGridIndex( grid, x, y, z );
-	r3GridConserved* conserved = grid->current + index;
-	r3GridPrimitive* field = grid->fields + index;
-	double dustGamma =
-		( 1.0 - r3_elasticFraction ) * material.spatialDensity / sqrt( 1.0 - betaSquared );
-	for ( int i = 0; i < 3; ++i )
-	{
-		conserved->momentum[i] =
-			2.0 * material.zeroVelocityElasticEnergy * r3GridDot( material.q[i], cell->beta ) +
-			dustGamma * cell->beta[i];
-	}
-	memcpy( conserved->gradient, cell->labelGradient, sizeof( conserved->gradient ) );
-	memcpy( field->beta, cell->beta, sizeof( field->beta ) );
-	double vmv = 0.0;
-	for ( int i = 0; i < 3; ++i )
-	{
-		vmv += cell->beta[i] * r3GridDot( material.q[i], cell->beta );
-	}
-	conserved->energy = material.zeroVelocityElasticEnergy * ( 1.0 + vmv ) + dustGamma;
-	r3FillGridFields( conserved, &material, dustGamma, field );
-	return true;
+	return r3SetGridFields( cell, grid->current + index, grid->fields + index );
 }
 
 bool r3ElasticGrid_GetCell( const r3ElasticGrid* grid, int x, int y, int z, r3ElasticGridCell* cell,

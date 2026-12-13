@@ -265,7 +265,7 @@ r3BodyId r3CreateBody( r3WorldId worldId, const r3BodyDef* def )
 
 	r3World* world = r3GetUnlockedWorldFromId( worldId );
 
-	if ( world == NULL || world->prismWorld != NULL )
+	if ( world == NULL || r3WorldHasCausalSolver( world ) )
 	{
 		return r3_nullBodyId;
 	}

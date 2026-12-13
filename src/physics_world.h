@@ -311,9 +311,12 @@ typedef struct r3World
 	void* userData;
 
 	r3PrismWorld* prismWorld;
-	double prismTargetCT;
+	double causalTargetCT;
 	int prismEventLimit;
 	r3PrismStepResult prismStepResult;
+	r3ElasticBlockPair* elasticBlocks;
+	int elasticStepLimit;
+	r3ElasticAdvanceResult elasticAdvanceResult;
 
 	// Non-NULL while a recording session is active. Set by r3World_StartRecording,
 	// cleared by r3World_StopRecording. Hooks in mutators check this before writing.
@@ -340,6 +343,11 @@ typedef struct r3World
 	bool enableSpeculative;
 	bool inUse;
 } r3World;
+
+static inline bool r3WorldHasCausalSolver( const r3World* world )
+{
+	return world->prismWorld != NULL || world->elasticBlocks != NULL;
+}
 
 r3World* r3GetUnlockedWorldFromId( r3WorldId id );
 r3World* r3GetWorldFromId( r3WorldId id );

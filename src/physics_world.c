@@ -454,6 +454,15 @@ r3WorldId r3CreateWorld( const r3WorldDef* def )
 	return (r3WorldId){ (uint16_t)( worldId + 1 ), world->generation };
 }
 
+static r3WorldId r3CreateCausalEngineWorld( double speedOfLight )
+{
+	r3WorldDef def = r3DefaultWorldDef();
+	def.gravityModel = r3_gravityModelOff;
+	def.relativityMode = r3_relativitySpecial;
+	def.speedOfLight = speedOfLight;
+	return r3CreateWorld( &def );
+}
+
 r3WorldId r3CreateWorldWithPrisms( const r3PrismBodyDef* bodies, int bodyCount, double width, double height,
 								  double speedOfLight, int eventLimit )
 {
@@ -467,11 +476,7 @@ r3WorldId r3CreateWorldWithPrisms( const r3PrismBodyDef* bodies, int bodyCount, 
 		return r3_nullWorldId;
 	}
 
-	r3WorldDef def = r3DefaultWorldDef();
-	def.gravityModel = r3_gravityModelOff;
-	def.relativityMode = r3_relativitySpecial;
-	def.speedOfLight = speedOfLight;
-	r3WorldId id = r3CreateWorld( &def );
+	r3WorldId id = r3CreateCausalEngineWorld( speedOfLight );
 	if ( id.index1 == 0 )
 	{
 		r3DestroyPrismWorld( prisms );
@@ -495,6 +500,35 @@ r3PrismStepResult r3World_GetPrismStepResult( r3WorldId worldId )
 	return world == NULL || world->prismWorld == NULL ? r3_prismStepInvalid : world->prismStepResult;
 }
 
+r3WorldId r3CreateWorldWithElasticBlocks( r3ElasticBlockPair* pair, double speedOfLight, int stepLimit )
+{
+	if ( pair == NULL || !( isfinite( speedOfLight ) && speedOfLight > 0.0 ) || stepLimit <= 0 )
+	{
+		return r3_nullWorldId;
+	}
+	r3WorldId id = r3CreateCausalEngineWorld( speedOfLight );
+	if ( id.index1 != 0 )
+	{
+		r3World* world = r3GetUnlockedWorldFromId( id );
+		world->elasticBlocks = pair;
+		world->elasticStepLimit = stepLimit;
+		world->causalTargetCT = r3ElasticBlock_GetTime( r3ElasticBlockPair_GetBlock( pair, 0 ) );
+	}
+	return id;
+}
+
+const r3ElasticBlockPair* r3World_GetElasticBlocks( r3WorldId worldId )
+{
+	r3World* world = r3World_IsValid( worldId ) ? r3GetUnlockedWorldFromId( worldId ) : NULL;
+	return world == NULL ? NULL : world->elasticBlocks;
+}
+
+r3ElasticAdvanceResult r3World_GetElasticAdvanceResult( r3WorldId worldId )
+{
+	r3World* world = r3World_IsValid( worldId ) ? r3GetUnlockedWorldFromId( worldId ) : NULL;
+	return world == NULL || world->elasticBlocks == NULL ? r3_elasticAdvanceInvalid : world->elasticAdvanceResult;
+}
+
 void r3DestroyWorld( r3WorldId worldId )
 {
 	r3AtomicFetchAddInt( &r3_worldCount, -1 );
@@ -508,6 +542,7 @@ void r3DestroyWorld( r3WorldId worldId )
 	world->locked = true;
 
 	r3DestroyPrismWorld( world->prismWorld );
+	r3DestroyElasticBlockPair( world->elasticBlocks );
 
 	// Detach any recording before teardown. The user owns and frees the recording buffer.
 	r3StopRecordingInternal( world );
@@ -1210,18 +1245,29 @@ void r3World_Step( r3WorldId worldId, float timeStep, int subStepCount )
 		return;
 	}
 
-	if ( world->prismWorld != NULL )
+	if ( r3WorldHasCausalSolver( world ) )
 	{
-		double target = world->prismTargetCT + (double)timeStep * world->speedOfLight;
+		double target = world->causalTargetCT + (double)timeStep * world->speedOfLight;
 		if ( !( timeStep >= 0.0f && isfinite( target ) ) )
 		{
 			world->prismStepResult = r3_prismStepInvalid;
+			world->elasticAdvanceResult = r3_elasticAdvanceInvalid;
 			return;
 		}
 		world->locked = true;
-		world->prismStepResult = r3PrismWorld_StepTo( world->prismWorld, target, world->prismEventLimit );
-		world->prismTargetCT =
-			world->prismStepResult == r3_prismStepInvalid ? r3PrismWorld_GetTime( world->prismWorld ) : target;
+		if ( world->prismWorld != NULL )
+		{
+			world->prismStepResult = r3PrismWorld_StepTo( world->prismWorld, target, world->prismEventLimit );
+			world->causalTargetCT =
+				world->prismStepResult == r3_prismStepInvalid ? r3PrismWorld_GetTime( world->prismWorld ) : target;
+		}
+		else
+		{
+			world->elasticAdvanceResult = r3ElasticBlockPair_AdvanceTo( world->elasticBlocks, target, world->elasticStepLimit );
+			const r3ElasticBlock* block = r3ElasticBlockPair_GetBlock( world->elasticBlocks, 0 );
+			world->causalTargetCT =
+				world->elasticAdvanceResult == r3_elasticAdvanceInvalid ? r3ElasticBlock_GetTime( block ) : target;
+		}
 		world->locked = false;
 		return;
 	}
@@ -2431,7 +2477,7 @@ void r3World_SetRelativityMode( r3WorldId worldId, r3RelativityMode mode )
 	R3_ASSERT( mode == r3_relativityOff || mode == r3_relativitySpecial );
 
 	r3World* world = r3GetUnlockedWorldFromId( worldId );
-	if ( world == NULL || world->prismWorld != NULL )
+	if ( world == NULL || r3WorldHasCausalSolver( world ) )
 	{
 		return;
 	}
@@ -2509,7 +2555,7 @@ void r3World_SetSpeedOfLight( r3WorldId worldId, double speedOfLight )
 	R3_ASSERT( speedOfLight > 0.0 );
 
 	r3World* world = r3GetUnlockedWorldFromId( worldId );
-	if ( world == NULL || world->prismWorld != NULL )
+	if ( world == NULL || r3WorldHasCausalSolver( world ) )
 	{
 		return;
 	}
@@ -2734,7 +2780,7 @@ void r3World_StartRecording( r3WorldId worldId, r3Recording* recording )
 	// Must be a step boundary, so refuse a locked world
 	r3World* world = r3GetUnlockedWorldFromId( worldId );
 
-	if ( world == NULL || world->prismWorld != NULL || recording == NULL || world->recording != NULL )
+	if ( world == NULL || r3WorldHasCausalSolver( world ) || recording == NULL || world->recording != NULL )
 	{
 		return;
 	}

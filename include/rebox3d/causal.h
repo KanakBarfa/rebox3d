@@ -151,3 +151,69 @@ R3_API bool r3ElasticGrid_GetCell( const r3ElasticGrid* grid, int x, int y, int 
 /// supported numerical range, returns false and keeps the previous slice.
 R3_API bool r3ElasticGrid_Step( r3ElasticGrid* grid );
 R3_API double r3ElasticGrid_GetTime( const r3ElasticGrid* grid );
+
+/// A finite 3D cuboid of near-relaxed elastic material with moving, traction-free
+/// faces. The grid follows the material. Mass, energy, and momentum densities
+/// use the same material law and ct units as the periodic elastic grid.
+typedef struct r3ElasticBlock r3ElasticBlock;
+
+/// Cell centers start at h*(i+1/2,j+1/2,k+1/2). All geometry uses double precision.
+R3_API r3ElasticBlock* r3CreateElasticBlock( int nx, int ny, int nz, double h,
+											 double relaxedEnergyDensity );
+R3_API void r3DestroyElasticBlock( r3ElasticBlock* block );
+
+/// Set an initial velocity before the first successful step.
+R3_API bool r3ElasticBlock_SetVelocity( r3ElasticBlock* block, int i, int j, int k,
+										const double beta[3] );
+
+/// Advance by 1.25h in ct. Check physical light-cone dependencies as the
+/// grid moves. Failure leaves the previous slice available.
+R3_API bool r3ElasticBlock_Step( r3ElasticBlock* block );
+R3_API double r3ElasticBlock_GetTime( const r3ElasticBlock* block );
+
+/// Query a material cell's current center and state.
+R3_API bool r3ElasticBlock_GetCell( const r3ElasticBlock* block, int i, int j, int k,
+									double center[3], r3ElasticGridCell* cell );
+
+/// Integrate energy and momentum times c over the whole material block.
+R3_API void r3ElasticBlock_GetEnergyMomentum( const r3ElasticBlock* block,
+											  double energyMomentum[4] );
+
+/// Two finite elastic blocks with matching y-z face grids and independent
+/// densities and lengths. The facing cells exchange frictionless contact
+/// traction using an acoustic boundary flux in the near-relaxed regime.
+typedef struct r3ElasticBlockPair r3ElasticBlockPair;
+
+R3_API r3ElasticBlockPair* r3CreateElasticBlockPair( int leftNx, int rightNx, int ny, int nz,
+													 double h, double leftDensity,
+													 double rightDensity, double initialGap );
+R3_API void r3DestroyElasticBlockPair( r3ElasticBlockPair* pair );
+R3_API bool r3ElasticBlockPair_SetVelocity( r3ElasticBlockPair* pair, int side, int i, int j, int k,
+											const double beta[3] );
+R3_API const r3ElasticBlock* r3ElasticBlockPair_GetBlock( const r3ElasticBlockPair* pair,
+														  int side );
+
+/// Reset both initially relaxed blocks to uniform axial motion. Their
+/// initial lab lengths are contracted according to their velocities.
+R3_API bool r3ElasticBlockPair_SetIncomingMotion( r3ElasticBlockPair* pair, double leftBeta,
+												  double rightBeta );
+
+/// Attach two initially coincident patches in their common normal direction.
+/// An attached patch can transmit tension. Tangential motion stays frictionless.
+R3_API bool r3ElasticBlockPair_AttachPatch( r3ElasticBlockPair* pair, int j, int k );
+
+/// Advance both blocks and their face traces atomically. The contact faces
+/// must retain correspondence between their opposing y-z patches.
+R3_API bool r3ElasticBlockPair_Step( r3ElasticBlockPair* pair );
+R3_API bool r3ElasticBlockPair_GetGap( const r3ElasticBlockPair* pair, int j, int k, double* gap );
+
+typedef enum r3ElasticAdvanceResult
+{
+	r3_elasticAdvanceComplete,
+	r3_elasticAdvanceStepLimit,
+	r3_elasticAdvanceInvalid,
+} r3ElasticAdvanceResult;
+
+/// Advance all complete material steps through the given ct target.
+R3_API r3ElasticAdvanceResult r3ElasticBlockPair_AdvanceTo( r3ElasticBlockPair* pair,
+															double targetCT, int stepLimit );

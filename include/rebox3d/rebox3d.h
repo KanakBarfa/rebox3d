@@ -50,6 +50,17 @@ R3_API const r3PrismWorld* r3World_GetPrismWorld( r3WorldId worldId );
 /// result, a zero-duration step continues toward the outstanding target.
 R3_API r3PrismStepResult r3World_GetPrismStepResult( r3WorldId worldId );
 
+/// Create an engine world that owns a prepared numerical block pair. On
+/// failure, ownership stays with the caller. An engine step accumulates
+/// seconds until it can run a whole material step.
+R3_API r3WorldId r3CreateWorldWithElasticBlocks( r3ElasticBlockPair* pair, double speedOfLight, int stepLimit );
+
+/// Borrow the numerical contact state for read-only queries.
+R3_API const r3ElasticBlockPair* r3World_GetElasticBlocks( r3WorldId worldId );
+
+/// A zero-duration step resumes when the previous step reached the step limit.
+R3_API r3ElasticAdvanceResult r3World_GetElasticAdvanceResult( r3WorldId worldId );
+
 /// Destroy a world
 R3_API void r3DestroyWorld( r3WorldId worldId );
 

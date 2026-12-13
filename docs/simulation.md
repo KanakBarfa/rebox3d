@@ -709,9 +709,44 @@ velocities to a neighborhood of the relaxed state.
 localized impulse, conservation of the periodic energy-momentum
 integral, and the constitutive tensor against the material formula.
 It also checks convergence of oblique shear and longitudinal waves
-and moving-frame longitudinal waves under mesh refinement. Free
-surfaces and contact between separate bodies remain to be implemented
-in this numerical solver.
+and moving-frame longitudinal waves under mesh refinement.
+
+### Moving elastic blocks and local contact
+
+`r3CreateElasticBlock` evolves a finite cuboid using material
+coordinates. Its boundary travels with the material and free faces carry
+zero energy-momentum flux. The solver transforms the interior fluxes to
+each moving reference cell and advances conserved energy and momentum
+with shared face fluxes. Before publishing a step, it compares the
+actual spatial displacement from each dependency to its destination
+against the step's light-travel distance. The numerical timestep is
+`1.25 h/c`. Excessive strain or a spacelike dependency rejects the step.
+
+`r3CreateElasticBlockPair` steps two deformable blocks with matching
+opposing face grids. Each face patch tracks its gap and resolves normal
+contact locally. The acoustic flux estimates a common normal rapidity
+and transmits equal-and-opposite momentum and work. When a gap closes
+within a step, the solver registers the contact on the next slice and
+only transmits its load in a later update. An optional normal
+attachment carries tension at a selected patch. The tangential
+traction is zero. This mode requires near-relaxed material and
+corresponding, nearly aligned face patches. Large sliding, arbitrary
+surface orientation, and changing patch correspondences require a
+more general contact geometry implementation.
+
+Pass a prepared pair to `r3CreateWorldWithElasticBlocks` to advance it
+through `r3World_Step`. The engine accumulates requested time until a
+whole material step is available. `r3World_GetElasticAdvanceResult`
+reports the configured step limit or a rejected material update.
+
+`CausalBlockTest` checks a local off-axis strike and a traction-free
+standing wave, delayed contact across a gap, local tension, conserved
+four-momentum, and the engine's stepping behavior. A small-amplitude
+contact fixture runs independently in two axially boosted frames. On
+meshes with `h = 1/12` and `1/24`, the mismatch in transformed axial
+impulse is about `1.6e-5` and `3.5e-6` of the reference impulse. The
+work mismatch with the same normalization stays below `4e-6` in
+both fixtures.
 
 ### Cross-frame validation
 
