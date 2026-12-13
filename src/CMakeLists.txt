@@ -15,6 +15,9 @@ set(RBOX3D_SOURCE_FILES
 	broad_phase.c
 	broad_phase.h
 	capsule.c
+	causal_material.c
+	causal_material.h
+	causal_prism.c
 	compound.c
 	compound.h
 	constraint_graph.c
@@ -117,6 +120,7 @@ set(RBOX3D_SOURCE_FILES
 
 set(RBOX3D_INCLUDE_FILES
 	../include/rebox3d/base.h
+	../include/rebox3d/causal.h
 	../include/rebox3d/compat_box3d.h
 	../include/rebox3d/rebox3d.h
 	../include/rebox3d/collision.h

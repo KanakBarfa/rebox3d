@@ -4,6 +4,7 @@
 #pragma once
 
 #include "base.h"
+#include "causal.h"
 #include "collision.h"
 #include "id.h"
 #include "math_functions.h"

@@ -31,6 +31,7 @@ extern int BodyTest( void );
 extern int BodyQueryTest( void );
 extern int BroadPhaseTest( void );
 extern int CausalBarTest( void );
+extern int CausalPrismTest( void );
 extern int CausalRodTest( void );
 extern int CollisionTest( void );
 extern int CompatTest( void );
@@ -118,6 +119,7 @@ int main( int argc, char** argv )
 	MAYBE_RUN_TEST( BodyQueryTest );
 	MAYBE_RUN_TEST( BroadPhaseTest );
 	MAYBE_RUN_TEST( CausalBarTest );
+	MAYBE_RUN_TEST( CausalPrismTest );
 	MAYBE_RUN_TEST( CausalRodTest );
 	MAYBE_RUN_TEST( CollisionTest );
 	MAYBE_RUN_TEST( CompatTest );

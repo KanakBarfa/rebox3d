@@ -166,7 +166,9 @@ The **A · 1D prototype** covers a prescribed piston, free-end reflection, local
 
 The **A · 3D elastic bar** establishes a discrete causality test in the material rest frame with a localized off-axis load. `CausalBarTest` checks axial and diagonal dependencies at their staggered update times, the far face's response across three meshes, longitudinal and shear dispersion, and the work and momentum balance. [3D prototype and test scope](docs/simulation.md#three-dimensional-causal-bar-prototype)
 
-The next causal milestone is local contact between deformable bodies. It needs a material law and stress-energy formulation valid under boosts, plus contact tractions that exchange momentum and energy at a shared local event. Validate contact under refinement and across inertial frames. Any later boundary motion, remapping, or joint interface must preserve the numerical domain of dependence.
+The **A · relativistic prism contact reference** provides a full material stress-energy evaluator and exact face contact between finite coextensive rectangular prisms. `CausalPrismTest` checks local traction and front flux, reflected release, transformed material states, and conservation on tilted inertial slices. [Prism contact scope](docs/simulation.md#relativistic-prism-contact)
+
+Extend contact to a tracked system with repeated interactions and local attachments. General 3D geometry and off-axis loading still need a numerical material update, collision boundaries, and tests under refinement and boosts. Boundary motion, remapping, and joint interfaces must preserve the numerical domain of dependence before the integrated world can offer the corresponding causal guarantees.
 
 ## Stage 7 · SR release and default transition
 

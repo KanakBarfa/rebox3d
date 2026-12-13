@@ -622,6 +622,36 @@ The prototype covers small strain in one fixed rest frame. Moving-body
 contact, finite deformation, a covariant material stress-energy law,
 and integration with the world solver are future milestones.
 
+### Relativistic prism contact
+
+`rebox3d/causal.h` exposes `r3EvaluateElasticState` for the Brotas solid.
+Given gradients of three material labels, it evaluates the proper material
+density, proper energy density, and all components of the stress-energy
+tensor. For the spacetime Gram matrix `B` of those gradients, the proper
+energy density is `rho0 det(I+B)/8`. The label gradients must span a
+spacelike subspace so that the material's local velocity is timelike.
+Coordinates use `ct` and velocities use `v/c`.
+[Rigid elastic solids in relativity](https://arxiv.org/abs/1912.08221)
+
+`r3SamplePrismImpact` solves head-on contact between rectangular prisms
+with identical cross sections and independently specified proper lengths,
+rest energy densities, and incoming axial velocities. For uniaxial
+strain this material has pressure `rho0 (n²-1)/2` along the axis and zero
+traction on the four side faces. The local contact solution matches
+pressure and normal material velocity. A compression wave propagates
+from the contact into each prism at light speed, and the far face reflects
+it as a release wave. For simultaneous returns the prisms separate into
+relaxed states. With asymmetric returns, `r3GetPrismImpactHorizon` reports
+the last supported reference time.
+
+The collision sampler takes point events and a three-component Lorentz
+boost. `CausalPrismTest` checks the energy-momentum flux across the
+contact and each compression front, free lateral traction, release and
+separation, and equal-time four-momentum integrals in boosted frames.
+The exact solution is a reference for planar contact. General contact
+geometry, repeated interactions, and the world solver use their own
+implementation milestones.
+
 ### Cross-frame validation
 
 Run the test executable with `RelativisticFramesTest`. Fixtures build
