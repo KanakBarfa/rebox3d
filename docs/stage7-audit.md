@@ -35,7 +35,7 @@ Sources for dispatch and semantics include [rigid-world configuration, queries a
 
 | Reasons in `r3RelativityFallbackReason` | Trigger | Verification and release disposition |
 | --- | --- | --- |
-| `ContactRollingResistance`, `ContactTangentVelocity`, `ContactLinearLock` | Active persistent contact with rolling resistance, a conveyor tangent velocity, or a dynamic endpoint with a linear lock. | `PersistentContactFallbackTest` covers both policies and `OverflowFallbackTest` covers the overflow path. Verify each independently and extend SR response or enforce a clear feature boundary. |
+| `ContactRollingResistance`, `ContactTangentVelocity`, `ContactLinearLock` | Active persistent contact with unsupported rolling resistance or conveyor drive, or a dynamic endpoint with a linear lock. Eligible convex kinematic contacts support both materials. | `PersistentContactFallbackTest` covers both policies and `OverflowFallbackTest` covers the overflow path. Verify each independently and extend SR response or enforce a clear feature boundary. |
 | `ContactJointedBody` | A nonstatic endpoint has an attached joint. | `ChangingMeshContactSupportTest` covers attaching and removing a distance joint. The filter-joint probe below shows that the condition also rejects a harmless pair-control joint. Resolve both cases. |
 | `ContactMasslessBody`, `ContactUnsupportedPair` | A dynamic endpoint has nonpositive mass, or the active pair lacks an eligible awake/dynamic endpoint. | No dedicated present API fixture for these contact reasons was found. Verify reachability with body/filter transitions, distinguish misuse from a valid runtime state, and cover each reachable case. |
 | `JointLinearLock`, `JointMasslessBody` | A supported velocity-solving joint sees a linear lock or a massless dynamic endpoint. | `JointFallbackTest` checks both policies. Test constrained momentum with locked endpoints or explicitly reject those configurations under the default contract. |
@@ -66,7 +66,8 @@ These are public-API probes on the standard Debug build. Use one worker, zero gr
 - Filter-only joints enforce collision pair exclusions. An unrelated filter joint leaves both persistent SR mesh contact and swept convex response eligible.
 - Eligible dynamic and kinematic sweeps run the preSolve callback at the hit. Tests accept and veto the same setup. Dynamic frictional sweeps preserve the contact boundary for the persistent SR solver, including bullet and sleeper cases. Fast kinematic crossings that require the legacy path now report a classical or skipped clamp for ordinary fast bodies as well as bullets.
 - Rotating body capsule casts advance against the contracted target throughout the supplied rotation. A test covers a contracted hit and an uncontracted-only hit at high speed.
-- Remaining default gates include mechanical joint and linear-lock contact configurations, and a native swept response for unsupported moving-wall materials. The current strict policy can still skip an unsupported response. The documented production default remains classical.
+- Swept convex kinematic walls apply sliding friction, conveyor drive, and rolling resistance in strict SR. Tests cover bullets, non-bullets, sleepers, inelastic impacts, persistent contact after TOI, preSolve vetoes, and work and heat accounting. The worker matrix compares these hits across 1, 2, 4, and 5 workers.
+- Remaining default gates include mechanical joint and linear-lock contact configurations, and rolling or conveyor responses outside the supported kinematic pairs. The current strict policy can still skip an unsupported response. The documented production default remains classical.
 
 ## Performance baseline
 

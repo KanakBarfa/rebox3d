@@ -197,8 +197,7 @@ void r3TransportRestFrame( r3BodyState* state, r3Vec4d before, double beforeMass
 }
 
 // Intrinsic spin is expressed in the canonical boost axes per unit proper time.
-static void r3DriftRestSpin( const r3BodySim* sim, r3BodyState* state, r3Vec3 spin,
-							 float properStep )
+void r3DriftRestSpin( const r3BodySim* sim, r3BodyState* state, r3Vec3 spin, float properStep )
 {
 	r3Vec3 rotation = r3MulSV( properStep, spin );
 	if ( r3LengthSquared( rotation ) == 0.0f )
@@ -477,7 +476,7 @@ static void r3IntegratePositionsTask( r3SolverBlock block, r3StepContext* contex
 				sim->properTime += elapsed;
 				if ( useRestSpin )
 				{
-					spinTime = elapsed;
+					spinTime = elapsed - context->impactDrifts[i].spinDriftTime;
 				}
 			}
 			if ( useRestSpin && body->mass > 0.0f )

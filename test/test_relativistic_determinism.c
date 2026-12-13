@@ -297,6 +297,28 @@ static SrLane CreateLane( r3WorldId world, const r3MeshData* mesh, int index )
 	joint.length = 1.1f;
 	r3CreateDistanceJoint( world, &joint );
 
+	// These isolated lanes exercise the moving-wall material response in the
+	// same state, event, audit and fallback comparison as the other paths.
+	shape.baseMaterial.friction = 0.35f;
+	shape.baseMaterial.restitution = 1.0f;
+	shape.baseMaterial.rollingResistance = 0.01f;
+	shape.baseMaterial.tangentVelocity.y = 5.0f;
+	shape.baseMaterial.userMaterialId = 1000;
+	body = r3DefaultBodyDef();
+	body.position = (r3Pos){ -40.0, 3.0, origin.z };
+	body.type = r3_kinematicBody;
+	body.linearVelocity.x = 15.0f;
+	r3BoxHull wall = r3MakeBoxHull( 0.5f, 2.0f, 2.0f );
+	r3CreateHullShape( r3CreateBody( world, &body ), &shape, &wall.base );
+	body.type = r3_dynamicBody;
+	body.position.x += 3.0;
+	body.linearVelocity = r3Vec3_zero;
+	body.gravityScale = 0.0f;
+	body.isBullet = ( index & 1 ) == 0;
+	shape.baseMaterial.tangentVelocity = r3Vec3_zero;
+	shape.baseMaterial.userMaterialId = 1001;
+	r3CreateSphereShape( r3CreateBody( world, &body ), &shape, &ball );
+
 	return (SrLane){ compound, projectile, sleeper, terrain, child };
 }
 
@@ -320,8 +342,8 @@ static int RunSupportedScene( SrStepSignature reference[stepCount], int workers,
 	}
 
 	int sensorBegins = 0, sensorEnds = 0, contactBegins = 0, contactEnds = 0;
-	int sweptHits = 0, persistentHits = 0, jointEvents = 0, sleepEvents = 0, terrainRays = 0,
-		projectileRays = 0;
+	int materialHits = 0, sweptHits = 0, persistentHits = 0, jointEvents = 0, sleepEvents = 0,
+		terrainRays = 0, projectileRays = 0;
 	int maxTasks = 0;
 	bool woke = false;
 	bool heated = false;
@@ -371,7 +393,10 @@ static int RunSupportedScene( SrStepSignature reference[stepCount], int workers,
 		woke = woke || r3Body_IsAwake( lanes[0].sleeper );
 		for ( int i = 0; i < contacts.hitCount; ++i )
 		{
-			sweptHits += contacts.hitEvents[i].hasImpactTime;
+			const r3ContactHitEvent* hit = contacts.hitEvents + i;
+			sweptHits += hit->hasImpactTime;
+			materialHits +=
+				hit->hasImpactTime && hit->userMaterialIdA == 1000 && hit->userMaterialIdB == 1001;
 			persistentHits += !contacts.hitEvents[i].hasImpactTime;
 		}
 		for ( int i = 0; i < moves.moveCount; ++i )
@@ -411,7 +436,7 @@ static int RunSupportedScene( SrStepSignature reference[stepCount], int workers,
 
 	ENSURE( sensorBegins > 0 && sensorEnds > 0 );
 	ENSURE( contactBegins > 0 && contactEnds > 0 );
-	ENSURE( sweptHits > 0 && persistentHits > 0 );
+	ENSURE( materialHits == laneCount && sweptHits > materialHits && persistentHits > 0 );
 	ENSURE( jointEvents > 0 && sleepEvents > 0 && terrainRays > 0 && projectileRays > 0 );
 	ENSURE( woke && heated );
 	*peakTasks = maxTasks;
@@ -449,9 +474,11 @@ static int RunFallbackScene( SrStepSignature reference[3], int workers,
 		body.type = r3_dynamicBody;
 		body.position.x = -4.0;
 		body.linearVelocity.x = 40.0f;
+		body.motionLocks.linearZ = true;
 		body.isBullet = ( i & 1 ) == 0;
 		r3ShapeId bullet = r3CreateSphereShape( r3CreateBody( world, &body ), &shape, &ball );
 
+		body.motionLocks.linearZ = false;
 		body.type = r3_staticBody;
 		body.position.x = -12.0;
 		body.linearVelocity = r3Vec3_zero;

@@ -27,9 +27,11 @@ typedef struct r3ImpactDrift
 	r3RestFrameSample restFrame;
 	double inverseGamma;
 	double elapsedProperTime;
+	double spinDriftTime;
 	double restMomentum;
 	double radius;
 	bool hadSphereImpact;
+	bool splitSpinDrift;
 	bool analyticSphere;
 	bool blockedForContact;
 } r3ImpactDrift;
@@ -43,6 +45,7 @@ bool r3PairUsesPersistentContact( const r3World* world, const r3Shape* a, const 
 bool r3KinematicWallSupportsSweep( const r3World* world, const r3Shape* moving,
 								   const r3Shape* wall );
 struct r3Contact;
+bool r3ContactUsesKinematicMaterial( const r3World* world, const struct r3Contact* contact );
 bool r3ContactUsesSweptWall( r3World* world, const struct r3Contact* contact, int triangleIndex );
 void r3PrepareSleepingImpacts( r3StepContext* context, int awakeCount );
 void r3FinishSleepingImpacts( r3StepContext* context );
@@ -85,6 +88,12 @@ typedef struct r3StaticFlight
 r3StaticImpact r3SweepImpactAgainstStatics( r3World* world, r3BodySim* sim, int shapeId,
 											r3StaticFlight flight );
 struct r3EnergyStepWork;
+struct r3MomentumAxis;
+void r3SolveSweptWallMaterial( r3World* world, struct r3MomentumAxis* normal, double impulse,
+							   r3Vec3 wallAnchor, r3Vec3 bodyAnchor, r3Vec3 conveyor,
+							   double friction, double rollingLength,
+							   struct r3EnergyStepWork* budget );
+void r3DriftRestSpin( const r3BodySim* sim, r3BodyState* state, r3Vec3 spin, float properStep );
 void r3KickRelativisticBody( const r3World* world, const r3Body* body, r3BodySim* sim,
 							 r3BodyState* state, float h, struct r3EnergyStepWork* budget );
 void r3SyncRelativisticSolverVelocity( const r3World* world, const r3Body* body, r3BodySim* sim,

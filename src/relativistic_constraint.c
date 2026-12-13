@@ -42,7 +42,7 @@ static r3Vec3d r3LockContactSpin( uint32_t flags, r3Vec3d v )
 	return v;
 }
 
-static r3AngularImpulseAxis r3MakeTorqueAxis( const r3MomentumBody* side, r3Vec3d torque )
+r3AngularImpulseAxis r3MakeTorqueAxis( const r3MomentumBody* side, r3Vec3d torque )
 {
 	if ( side->state == NULL )
 	{

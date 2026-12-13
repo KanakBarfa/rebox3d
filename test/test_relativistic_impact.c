@@ -1884,6 +1884,131 @@ static int KinematicWallEnergyTest( void )
 	return 0;
 }
 
+static int KinematicWallMaterialTest( void )
+{
+	// Oblique sliding, a conveyor at a swept sleeping body, rolling resistance,
+	// and inelastic impacts with and without energy accounting.
+	for ( int trial = 0; trial < 6; ++trial )
+	{
+		r3WorldDef def = ImpactWorldDef();
+		def.relativityFallbackPolicy = r3_relativityFallbackStrict;
+		def.enableEnergyAccounting = trial != 3;
+		def.enableSleep = trial == 1;
+		r3WorldId world = r3CreateWorld( &def );
+
+		r3ShapeDef shapeDef = r3DefaultShapeDef();
+		shapeDef.density = 1.0f;
+		shapeDef.enableHitEvents = true;
+		shapeDef.baseMaterial.friction = trial == 2 ? 0.0f : 0.4f;
+		shapeDef.baseMaterial.restitution = trial == 5 ? 0.0f : ( trial >= 3 ? 0.4f : 1.0f );
+		shapeDef.baseMaterial.rollingResistance = trial == 2 ? 0.006f : 0.0f;
+		// The normal component should be projected out.
+		shapeDef.baseMaterial.tangentVelocity =
+			( trial == 1 || trial == 5 ) ? (r3Vec3){ 40.0f, 6.0f, 0.0f } : r3Vec3_zero;
+		r3BodyDef bodyDef = r3DefaultBodyDef();
+		bodyDef.type = r3_kinematicBody;
+		bodyDef.linearVelocity.x = 20.0f;
+		r3BodyId wall = r3CreateBody( world, &bodyDef );
+		r3BoxHull box = r3MakeBoxHull( 0.5f, 2.0f, 2.0f );
+		r3ShapeId wallShape = r3CreateHullShape( wall, &shapeDef, &box.base );
+
+		bodyDef = r3DefaultBodyDef();
+		bodyDef.type = r3_dynamicBody;
+		bodyDef.position.x = 4.0;
+		bodyDef.isAwake = trial != 1;
+		bodyDef.isBullet = trial >= 2;
+		bodyDef.linearVelocity.y = trial == 0 || trial == 3 || trial == 4 ? 6.0f : 0.0f;
+		bodyDef.angularVelocity.z = ( trial == 2 || trial == 4 ) ? 3.0f : 0.0f;
+		r3BodyId ball = r3CreateBody( world, &bodyDef );
+		shapeDef.baseMaterial.tangentVelocity = r3Vec3_zero;
+		shapeDef.baseMaterial.rollingResistance = 0.0f;
+		r3Sphere sphere = { .radius = 0.5f };
+		r3ShapeId ballShape = r3CreateSphereShape( ball, &shapeDef, &sphere );
+		ENSURE( trial != 1 || !r3Body_IsAwake( ball ) );
+
+		float dt = 0.20f;
+		r3World_Step( world, dt, 1 );
+		ENSURE( r3Body_IsAwake( ball ) );
+		ENSURE_SMALL( r3Body_GetPosition( wall ).x - 20.0 * dt, 2e-6 );
+		ENSURE( r3Body_GetPosition( ball ).x >
+				r3Body_GetPosition( wall ).x + ( trial == 5 ? 0.98 : 1.1 ) );
+		ENSURE( r3Body_GetLinearVelocity( ball ).x > ( trial == 5 ? 19.99f : 20.0f ) );
+		r3ContactEvents events = r3World_GetContactEvents( world );
+		ENSURE( events.hitCount == 1 );
+		const r3ContactHitEvent* hit = events.hitEvents;
+		ENSURE( hit->hasImpactTime && hit->impactTime > 0.15 && hit->impactTime < 0.152 );
+		ENSURE( R3_ID_EQUALS( hit->shapeIdA, wallShape ) &&
+				R3_ID_EQUALS( hit->shapeIdB, ballShape ) );
+		ENSURE_SMALL( hit->normal.x - 1.0, 1e-5 );
+		ENSURE( hit->approachSpeed > 19.9f );
+		r3Vec3 v = r3Body_GetLinearVelocity( ball );
+		r3Vec3 spin = r3Body_GetAngularVelocity( ball );
+		if ( trial == 0 || trial == 3 || trial == 4 )
+		{
+			ENSURE( v.y < 5.0f && v.y > 0.0f && spin.z > 1.0f );
+		}
+		else if ( trial == 1 || trial == 5 )
+		{
+			ENSURE( v.y > 1.0f && v.y < 6.0f && spin.z < -1.0f );
+			ENSURE( r3Body_GetRotation( ball ).v.z < -0.02f );
+		}
+		else
+		{
+			ENSURE( fabsf( v.y ) < 1e-5f && spin.z > 0.0f && spin.z < 2.0f );
+			// Apply the old spin before TOI and the reduced spin on the residual drift.
+			double angle =
+				3.0 * hit->impactTime + spin.z * ( r3Body_GetProperTime( ball ) - hit->impactTime );
+			ENSURE_SMALL( r3Body_GetRotation( ball ).v.z - sin( 0.5 * angle ), 2e-6 );
+		}
+
+		r3RelativityFallbackReport report = r3World_GetRelativityFallbackReport( world );
+		for ( int reason = 0; reason < r3_relativityFallbackReasonCount; ++reason )
+		{
+			ENSURE( report.entries[reason].classicalCount == 0 &&
+					report.entries[reason].skippedCount == 0 );
+		}
+		if ( def.enableEnergyAccounting )
+		{
+			r3EnergyAuditV1 audit = r3World_GetEnergyAuditV1( world );
+			ENSURE( audit.valid && audit.heatAdded > 0.01 && audit.externalWork > 0.0 );
+			ENSURE_SMALL( audit.unresolvedEnergy, 4e-5 );
+			ENSURE_SMALL( audit.heatAdded - r3Body_GetInternalEnergy( ball ), 1e-8 );
+			if ( trial == 1 )
+			{
+				ENSURE( audit.speedCapLoss > 0.0 );
+				// No initial tangential slip and no prescribed wall translation along y.
+				// The surface drive does work on the ball's acquired y momentum.
+				double expectedWork =
+					20.0 * audit.after.momentum[0] + 6.0 * audit.after.momentum[1];
+				ENSURE_SMALL( audit.externalWork - expectedWork, 1e-5 );
+			}
+		}
+		else
+		{
+			ENSURE( r3Body_GetInternalEnergy( ball ) == 0.0 );
+		}
+		if ( trial == 5 )
+		{
+			// Load the contact after an inelastic swept hit while the conveyor
+			// continues to run through the persistent contact solver.
+			r3Pos position = r3Body_GetPosition( ball );
+			position.x = r3Body_GetPosition( wall ).x + 0.978;
+			r3Body_SetTransform( ball, position, r3Body_GetRotation( ball ) );
+			r3Body_ApplyForceToCenter( ball, (r3Vec3){ -20.0f, 0.0f, 0.0f }, true );
+			r3World_Step( world, 1.0f / 64.0f, 1 );
+			ENSURE( r3Body_GetLinearVelocity( ball ).x > 19.9f );
+			report = r3World_GetRelativityFallbackReport( world );
+			for ( int reason = 0; reason < r3_relativityFallbackReasonCount; ++reason )
+			{
+				ENSURE( report.entries[reason].classicalCount == 0 &&
+						report.entries[reason].skippedCount == 0 );
+			}
+		}
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
 static int SweptImpactIntoTouchingPairTest( void )
 {
 	r3WorldDef def = ImpactWorldDef();
@@ -2602,7 +2727,8 @@ static int PreSolveSweptImpactTest( void )
 			r3World_SetPreSolveCallback( world, TestSweptPreSolve, &callback );
 			r3ShapeDef shapeDef = r3DefaultShapeDef();
 			shapeDef.density = 1.0f;
-			shapeDef.baseMaterial.friction = 0.0f;
+			shapeDef.baseMaterial.friction = kinematic ? 0.4f : 0.0f;
+			shapeDef.baseMaterial.tangentVelocity.y = kinematic ? 5.0f : 0.0f;
 			shapeDef.baseMaterial.restitution = 1.0f;
 			shapeDef.enablePreSolveEvents = true;
 			shapeDef.enableHitEvents = true;
@@ -2611,6 +2737,7 @@ static int PreSolveSweptImpactTest( void )
 			bodyDef.type = kinematic ? r3_kinematicBody : r3_dynamicBody;
 			r3BodyId target = r3CreateBody( world, &bodyDef );
 			r3CreateSphereShape( target, &shapeDef, &sphere );
+			shapeDef.baseMaterial.tangentVelocity.y = 0.0f;
 			bodyDef.type = r3_dynamicBody;
 			bodyDef.position.x = -4.0;
 			bodyDef.linearVelocity.x = 40.0f;
@@ -2624,11 +2751,14 @@ static int PreSolveSweptImpactTest( void )
 			if ( allow )
 			{
 				ENSURE( hits.hitEvents[0].hasImpactTime );
-				ENSURE( kinematic ? r3Body_GetLinearVelocity( incoming ).x < -39.0f : r3Body_GetLinearVelocity( target ).x > 39.0f );
+				ENSURE( kinematic ? r3Body_GetLinearVelocity( incoming ).x < -39.0f &&
+										r3Body_GetLinearVelocity( incoming ).y > 1.0f
+								  : r3Body_GetLinearVelocity( target ).x > 39.0f );
 			}
 			else
 			{
 				ENSURE( r3Body_GetPosition( incoming ).x > 3.9 );
+				ENSURE( r3Body_GetLinearVelocity( incoming ).y == 0.0f );
 			}
 			r3RelativityFallbackReport report = r3World_GetRelativityFallbackReport( world );
 			ENSURE( report.entries[r3_fallbackContinuousPoseClamp].skippedCount == 0 );
@@ -2709,6 +2839,7 @@ int RelativisticImpactTest( void )
 	RUN_SUBTEST( RotatingSupportFrictionTest );
 	RUN_SUBTEST( PairFrictionEnergyTest );
 	RUN_SUBTEST( KinematicWallEnergyTest );
+	RUN_SUBTEST( KinematicWallMaterialTest );
 	RUN_SUBTEST( StaticWallImpactBoundaryTest );
 	RUN_SUBTEST( SleepingKinematicImpactTest );
 	RUN_SUBTEST( SleepingImpactCascadeTest );

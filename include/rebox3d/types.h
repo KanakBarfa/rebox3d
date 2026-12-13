@@ -685,7 +685,7 @@ typedef struct r3EnergyAuditV1
 	double externalWork;
 	/// Positive energy removed by the audited linear and angular damping operators.
 	double dampingLoss;
-	/// Positive energy removed by audited translational speed caps.
+	/// Positive energy removed by audited translational speed caps and swept angular caps.
 	double speedCapLoss;
 	/// Net signed energy change during SR joint responses, including warm starts and bias.
 	double jointWork;
@@ -709,7 +709,7 @@ typedef struct r3EnergyBudget
 	double dampingLoss;
 	/// Lab-frame energy removed by speed caps after integration or relativistic contacts.
 	double speedCapLoss;
-	/// Sum of rest-frame heat from supported swept impacts and persistent sliding contacts.
+	/// Sum of rest-frame heat from supported swept impacts and persistent friction responses.
 	double heatAdded;
 } r3EnergyBudget;
 

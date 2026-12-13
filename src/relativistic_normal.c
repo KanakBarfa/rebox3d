@@ -32,11 +32,15 @@ typedef struct r3RelativisticNormalConstraint
 static uint32_t r3MomentumContactFallbackReasons( const r3World* world, const r3Contact* contact )
 {
 	uint32_t reasons = 0;
-	if ( contact->rollingResistance != 0.0f )
+	bool hasRolling = contact->rollingResistance != 0.0f;
+	bool hasConveyor = r3LengthSquared( contact->tangentVelocity ) != 0.0f;
+	bool kinematic =
+		( hasRolling || hasConveyor ) && r3ContactUsesKinematicMaterial( world, contact );
+	if ( hasRolling && !kinematic )
 	{
 		reasons |= 1u << r3_fallbackContactRollingResistance;
 	}
-	if ( r3LengthSquared( contact->tangentVelocity ) != 0.0f )
+	if ( hasConveyor && !kinematic )
 	{
 		reasons |= 1u << r3_fallbackContactTangentVelocity;
 	}
@@ -363,14 +367,9 @@ static bool r3PrepareFrictionHeat( const r3MomentumBody* side, const r3FrictionT
 		c * ( lostMomentumSquared /
 			  ( hypot( effectiveMomentum, sqrt( lostMomentumSquared ) ) + effectiveMomentum ) );
 
-	// Heat scales inertia uniformly. Holding angular momentum fixed reduces
-	// spin energy by the same factor, so the required heat solves a quadratic.
-	double d = energyGrowth / restEnergy;
-	double b = 1.0 - trial->spinEnergy / restEnergy - d;
-	double discriminant = hypot( b, 2.0 * sqrt( d ) );
-	double massFraction = b >= 0.0 ? 2.0 * d / ( discriminant + b ) : 0.5 * ( discriminant - b );
 	double oldHeat = side->sim->internalEnergy;
-	double newHeat = oldHeat + massFraction * restEnergy;
+	double newHeat =
+		oldHeat + r3HeatAtFixedSpinMomentum( restEnergy, trial->spinEnergy, energyGrowth );
 	double mass = side->body->mass + ( newHeat / c ) / c;
 	double scale = mass / side->body->mass;
 	if ( newHeat <= oldHeat || !isfinite( newHeat ) || mass > FLT_MAX || scale > FLT_MAX ||
@@ -384,7 +383,7 @@ static bool r3PrepareFrictionHeat( const r3MomentumBody* side, const r3FrictionT
 	return isfinite( r3TotalEnergy( momentum, c ) );
 }
 
-static void r3CommitFrictionHeat( r3StepContext* context, r3MomentumBody* side,
+static void r3CommitFrictionHeat( r3World* world, r3EnergyStepWork* budget, r3MomentumBody* side,
 								  const r3FrictionHeat* heat )
 {
 	if ( heat->restMomentum == 0.0 )
@@ -392,9 +391,7 @@ static void r3CommitFrictionHeat( r3StepContext* context, r3MomentumBody* side,
 		return;
 	}
 
-	r3World* world = context->world;
-	context->energyBudgets[side->body->localIndex].legacy.heatAdded +=
-		heat->energy - side->sim->internalEnergy;
+	budget->legacy.heatAdded += heat->energy - side->sim->internalEnergy;
 	side->sim->internalEnergy = heat->energy;
 	side->sim->momentum = heat->momentum;
 	side->state->linearVelocity =
@@ -406,7 +403,7 @@ static void r3CommitFrictionHeat( r3StepContext* context, r3MomentumBody* side,
 }
 
 static r3Contraction r3FrictionFrame( const r3FrictionBody* a, const r3FrictionBody* b, double c,
-									  r3Vec3d* beta, bool pair )
+									  r3Vec3d* beta, bool pair, bool driven )
 {
 	r3Vec3d p;
 	double w;
@@ -437,8 +434,8 @@ static r3Contraction r3FrictionFrame( const r3FrictionBody* a, const r3FrictionB
 		const r3FrictionBody* support = a->body->restMomentum > 0.0 ? b : a;
 		// A rotating support uses the instantaneous inertial frame of the
 		// material point. The translating case can read gamma from momentum.
-		if ( support->body->state != NULL &&
-			 r3LengthSquared( support->body->state->angularVelocity ) > 0.0f )
+		if ( driven || ( support->body->state != NULL &&
+						 r3LengthSquared( support->body->state->angularVelocity ) > 0.0f ) )
 		{
 			p = support->velocity;
 			w = c;
@@ -483,31 +480,53 @@ static double r3SupportHeat( const r3FrictionBody* side, const r3FrictionTrial* 
 		   trial->spinMomentumSquaredChange;
 }
 
-static void r3SolveSlidingFriction( r3StepContext* context, r3RelativisticNormalConstraint* row )
+typedef struct r3SlidingContact
 {
-	if ( row->skip || row->impulse <= 0.0 )
+	r3Vec3 anchorA, anchorB;
+	r3Vec3d conveyor;
+	double friction, normalImpulse;
+	r3EnergyStepWork* budgetA;
+	r3EnergyStepWork* budgetB;
+} r3SlidingContact;
+
+static r3Vec3 r3SolveSlidingFriction( r3World* world, r3MomentumAxis* normal,
+									  r3SlidingContact contact )
+{
+	if ( contact.normalImpulse <= 0.0 || contact.friction <= 0.0 )
 	{
-		return;
+		return r3Vec3_zero;
 	}
 
-	r3World* world = context->world;
 	double c = world->speedOfLight;
-	r3MomentumAxis* normal = &row->velocity;
-	r3FrictionBody a = r3MakeFrictionBody( world, &normal->a, row->point->anchorA );
-	r3FrictionBody b = r3MakeFrictionBody( world, &normal->b, row->point->anchorB );
+	r3FrictionBody a = r3MakeFrictionBody( world, &normal->a, contact.anchorA );
+	r3FrictionBody b = r3MakeFrictionBody( world, &normal->b, contact.anchorB );
+	bool pair = a.body->restMomentum > 0.0 && b.body->restMomentum > 0.0;
+	bool driven = r3Dot3d( contact.conveyor, contact.conveyor ) > 0.0;
+	if ( driven )
+	{
+		// The material velocities prescribe relative slip. Attribute the drive's
+		// work to the kinematic support in the audit.
+		if ( a.body->restMomentum == 0.0 )
+		{
+			a.velocity = r3Add3d( a.velocity, contact.conveyor );
+		}
+		else
+		{
+			b.velocity = r3Sub3d( b.velocity, contact.conveyor );
+		}
+	}
 	if ( r3Length3d( a.velocity ) >= c || r3Length3d( b.velocity ) >= c )
 	{
 		// The frozen-boost geometry can overestimate a fast surface speed.
-		return;
+		return r3Vec3_zero;
 	}
-	bool pair = a.body->restMomentum > 0.0 && b.body->restMomentum > 0.0;
 	r3Vec3d beta;
-	r3Contraction frame = r3FrictionFrame( &a, &b, c, &beta, pair );
+	r3Contraction frame = r3FrictionFrame( &a, &b, c, &beta, pair, driven );
 	double rateA = 1.0 - r3Dot3d( a.velocity, beta ) / c;
 	double rateB = 1.0 - r3Dot3d( b.velocity, beta ) / c;
 	if ( frame.inverseGamma <= 0.0 || rateA <= 0.0 || rateB <= 0.0 )
 	{
-		return;
+		return r3Vec3_zero;
 	}
 
 	// A plane moving with the contact frame has a rest normal parallel to
@@ -524,7 +543,7 @@ static void r3SolveSlidingFriction( r3StepContext* context, r3RelativisticNormal
 	double slipSpeed = r3Length3d( slip );
 	if ( slipSpeed <= 1.0e-9 )
 	{
-		return;
+		return r3Vec3_zero;
 	}
 
 	// The Coulomb disk is in the contact frame. Apply an equal and opposite
@@ -533,20 +552,21 @@ static void r3SolveSlidingFriction( r3StepContext* context, r3RelativisticNormal
 	r3Vec3d labDirection = r3RemoveContraction( frame, restDirection );
 	double tangentScale = r3Length3d( labDirection );
 	r3Vec3d direction = r3Scale3d( 1.0 / tangentScale, labDirection );
-	double limit = row->contact->friction * row->impulse * normalScale * tangentScale;
+	double limit = contact.friction * contact.normalImpulse * normalScale * tangentScale;
 	r3MomentumAxis tangent = {
 		.a = *a.body,
 		.b = *b.body,
 		.normal = direction,
-		.angularA = r3MakeAngularImpulseAxis( world, a.body, row->point->anchorA, direction ),
-		.angularB = r3MakeAngularImpulseAxis( world, b.body, row->point->anchorB, direction ),
+		.angularA = r3MakeAngularImpulseAxis( world, a.body, contact.anchorA, direction ),
+		.angularB = r3MakeAngularImpulseAxis( world, b.body, contact.anchorB, direction ),
 	};
 	double lower = 0.0;
 	r3MomentumAxisLimits( world, &tangent, &lower, &limit );
-	double impulse = r3SolveMomentumAxis( &tangent, c, 0.0, 0.0, lower, limit );
+	double target = r3Dot3d( contact.conveyor, direction );
+	double impulse = r3SolveMomentumAxis( &tangent, c, target, 0.0, lower, limit );
 	if ( impulse <= 0.0 )
 	{
-		return;
+		return r3Vec3_zero;
 	}
 
 	r3FrictionTrial trialA =
@@ -562,7 +582,7 @@ static void r3SolveSlidingFriction( r3StepContext* context, r3RelativisticNormal
 		double share = -0.5 * ( trialA.labEnergyOverCChange + trialB.labEnergyOverCChange );
 		if ( share <= 0.0 )
 		{
-			return;
+			return r3Vec3_zero;
 		}
 		heatA = share * ( 2.0 * trialA.effectiveW + share );
 		heatB = share * ( 2.0 * trialB.effectiveW + share );
@@ -581,28 +601,97 @@ static void r3SolveSlidingFriction( r3StepContext* context, r3RelativisticNormal
 	if ( !isfinite( heatA ) || !isfinite( heatB ) || heatA < 0.0 || heatB < 0.0 ||
 		 heatA + heatB <= 0.0 )
 	{
-		return;
+		return r3Vec3_zero;
 	}
 
 	r3FrictionHeat updateA = { 0 };
 	r3FrictionHeat updateB = { 0 };
-	if ( context->energyBudgets != NULL &&
+	if ( ( contact.budgetA != NULL || contact.budgetB != NULL ) &&
 		 ( !r3PrepareFrictionHeat( a.body, &trialA, heatA, c, &updateA ) ||
 		   !r3PrepareFrictionHeat( b.body, &trialB, heatB, c, &updateB ) ) )
 	{
-		return;
+		return r3Vec3_zero;
 	}
 
 	r3ApplyMomentumAxisImpulse( &tangent, impulse, c );
-	r3CommitFrictionHeat( context, a.body, &updateA );
-	r3CommitFrictionHeat( context, b.body, &updateB );
-	if ( context->energyBudgets != NULL && workOverC != 0.0 )
+	r3CommitFrictionHeat( world, contact.budgetA, a.body, &updateA );
+	r3CommitFrictionHeat( world, contact.budgetB, b.body, &updateB );
+	r3EnergyStepWork* supportWork = a.body->restMomentum > 0.0 ? contact.budgetA : contact.budgetB;
+	if ( supportWork != NULL )
 	{
-		const r3Body* dynamic = a.body->restMomentum > 0.0 ? a.body->body : b.body->body;
-		context->energyBudgets[dynamic->localIndex].legacy.externalWork += workOverC * c;
+		supportWork->legacy.externalWork += workOverC * c;
 	}
-	r3Vec3 tangentImpulse = r3Vec3From3d( r3Scale3d( impulse, direction ) );
-	row->manifold->frictionImpulse = r3Add( row->manifold->frictionImpulse, tangentImpulse );
+	return r3Vec3From3d( r3Scale3d( impulse, direction ) );
+}
+
+static r3Vec3 r3SolveKinematicRolling( r3World* world, const r3MomentumAxis* normal, double limit,
+									   r3EnergyStepWork* budget )
+{
+	if ( limit <= 0.0 )
+	{
+		return r3Vec3_zero;
+	}
+	bool dynamicB = normal->b.body->type == r3_dynamicBody;
+	r3MomentumBody dynamic = dynamicB ? normal->b : normal->a;
+	const r3MomentumBody* wall = dynamicB ? &normal->a : &normal->b;
+	r3FrictionBody body = r3MakeFrictionBody( world, &dynamic, r3Vec3_zero );
+	r3Vec3d wallSpin = r3ToVec3d( wall->state->angularVelocity );
+	double inverseGamma = dynamic.restMomentum / body.before.w;
+	r3Vec3d slip =
+		r3Sub3d( r3Scale3d( inverseGamma, r3ToVec3d( dynamic.state->angularVelocity ) ), wallSpin );
+	slip = r3Sub3d( slip, r3Scale3d( r3Dot3d( slip, normal->normal ), normal->normal ) );
+	double speed = r3Length3d( slip );
+	if ( speed <= 1e-9 )
+	{
+		return r3Vec3_zero;
+	}
+
+	r3Vec3d axis = r3Scale3d( -1.0 / speed, slip );
+	r3AngularImpulseAxis angular = r3MakeTorqueAxis( &dynamic, axis );
+	double derivative = inverseGamma * r3Dot3d( axis, angular.spinDelta );
+	if ( derivative <= 0.0 )
+	{
+		return r3Vec3_zero;
+	}
+	double impulse = fmin( limit, speed / derivative );
+	double c = world->speedOfLight;
+	r3FrictionTrial trial = r3TrialFrictionImpulse( &body, &angular, (r3Vec3d){ 0 }, impulse, c );
+	double workOverC = impulse * r3Dot3d( angular.torque, wallSpin ) / c;
+	double loss = workOverC - trial.labEnergyOverCChange;
+	r3FrictionHeat heat = { 0 };
+	if ( loss <= 0.0 ||
+		 ( budget != NULL && !r3PrepareFrictionHeat( &dynamic, &trial,
+													 loss * ( 2.0 * body.effectiveW + workOverC +
+															  trial.labEnergyOverCChange ),
+													 c, &heat ) ) )
+	{
+		return r3Vec3_zero;
+	}
+	r3ApplyBodyAxisImpulse( &dynamic, &angular, (r3Vec3d){ 0 }, impulse, c );
+	r3CommitFrictionHeat( world, budget, &dynamic, &heat );
+	if ( budget != NULL )
+	{
+		budget->legacy.externalWork += c * workOverC;
+	}
+	return r3Vec3From3d( r3Scale3d( dynamicB ? impulse : -impulse, angular.torque ) );
+}
+
+void r3SolveSweptWallMaterial( r3World* world, r3MomentumAxis* normal, double impulse,
+							   r3Vec3 wallAnchor, r3Vec3 bodyAnchor, r3Vec3 conveyor,
+							   double friction, double rollingLength, r3EnergyStepWork* budget )
+{
+	r3Vec3d drive = r3ToVec3d( conveyor );
+	drive = r3Sub3d( drive, r3Scale3d( r3Dot3d( drive, normal->normal ), normal->normal ) );
+	r3SolveSlidingFriction( world, normal,
+							(r3SlidingContact){
+								.anchorA = wallAnchor,
+								.anchorB = bodyAnchor,
+								.conveyor = drive,
+								.friction = friction,
+								.normalImpulse = impulse,
+								.budgetB = budget,
+							} );
+	r3SolveKinematicRolling( world, normal, impulse * rollingLength, budget );
 }
 
 static double r3NormalSeparation( const r3RelativisticNormalConstraint* row )
@@ -744,9 +833,36 @@ void r3SolveRelativisticNormals( r3StepContext* context, bool firstSubstep )
 	for ( int i = 0; i < count; ++i )
 	{
 		r3RelativisticNormalConstraint* row = rows + i;
-		if ( row->contact->friction > 0.0f )
+		if ( row->skip || row->impulse <= 0.0 ||
+			 ( row->contact->friction <= 0.0f && row->contact->rollingResistance <= 0.0f ) )
 		{
-			r3SolveSlidingFriction( context, row );
+			continue;
+		}
+		r3MomentumAxis* axis = &row->velocity;
+		r3EnergyStepWork* a = context->energyBudgets != NULL && axis->a.restMomentum > 0.0
+								  ? context->energyBudgets + axis->a.body->localIndex
+								  : NULL;
+		r3EnergyStepWork* b = context->energyBudgets != NULL && axis->b.restMomentum > 0.0
+								  ? context->energyBudgets + axis->b.body->localIndex
+								  : NULL;
+		r3Vec3d drive = r3ToVec3d( row->contact->tangentVelocity );
+		drive = r3Sub3d( drive, r3Scale3d( r3Dot3d( drive, axis->normal ), axis->normal ) );
+		r3Vec3 tangent = r3SolveSlidingFriction( world, axis,
+												 (r3SlidingContact){
+													 .anchorA = row->point->anchorA,
+													 .anchorB = row->point->anchorB,
+													 .conveyor = drive,
+													 .friction = row->contact->friction,
+													 .normalImpulse = row->impulse,
+													 .budgetA = a,
+													 .budgetB = b,
+												 } );
+		row->manifold->frictionImpulse = r3Add( row->manifold->frictionImpulse, tangent );
+		if ( row->contact->rollingResistance > 0.0f )
+		{
+			r3Vec3 rolling = r3SolveKinematicRolling(
+				world, axis, row->impulse * row->contact->rollingResistance, a != NULL ? a : b );
+			row->manifold->rollingImpulse = r3Add( row->manifold->rollingImpulse, rolling );
 		}
 	}
 

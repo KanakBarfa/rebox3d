@@ -293,6 +293,7 @@ static int ContinuousFallbackTest( void )
 			bodyDef.type = r3_dynamicBody;
 			bodyDef.position.x = -4.0;
 			bodyDef.linearVelocity.x = 40.0f;
+			bodyDef.motionLocks.linearZ = true;
 			bodyDef.isBullet = ( i & 1 ) == 0;
 			movers[i] = r3CreateBody( world, &bodyDef );
 			r3ShapeId b = r3CreateSphereShape( movers[i], &shapeDef, &sphere );

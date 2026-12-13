@@ -447,6 +447,18 @@ ID, and an `impactTime` measured in seconds from the start of the latest
 `r3World_Step`. A simultaneous elastic group shares its solver event time.
 Persistent and speculative hits have `hasImpactTime == false`.
 
+For a convex kinematic wall, the swept response also applies sliding friction,
+conveyor drive, and rolling resistance at the impact witness. The conveyor's
+shape-local velocity is rotated to lab axes and projected onto the contact
+plane. The rolling impulse opposes relative spin tangent to that plane and
+is bounded by the normal load times the mixed rolling-resistance length.
+An impulse can wake and spin up a sleeping target. The post-impact
+translation and spin advance over the remainder of the substep. With energy
+accounting enabled, the audit includes prescribed wall and conveyor work,
+stored heat, and any angular speed-cap loss from the swept drift. With
+accounting disabled, the kinematic sweep dissipates inelastic and frictional
+losses without storing heat.
+
 For eligible dynamic and kinematic convex sweeps, `preSolve` receives the
 lab-frame witness and normal and can veto the impact. Filter-only joints apply
 their pair exclusions without affecting eligibility of unrelated collisions.
@@ -462,9 +474,11 @@ multipoint clipping on the affine geometry, and support-based contacts
 provide a single point when clipping is unavailable. Contraction invalidates
 rigid-pose recycling. Warm starting reuses contact features when their
 normals and anchors still agree. Persistent restitution uses lab normal
-point-speed targets at fixed rest mass. Conveyor velocities, rolling
-resistance, translational locks, massless dynamic endpoints, and jointed
-dynamic bodies can require the compatibility policy.
+point-speed targets at fixed rest mass. Eligible convex kinematic contacts
+also support conveyor velocity and rolling resistance during persistent
+contact. Other conveyor and rolling contacts, translational locks, massless
+dynamic endpoints, and jointed dynamic bodies can require the compatibility
+policy.
 
 #### Sliding friction in the contact frame
 
@@ -481,7 +495,7 @@ stop the projected slip, and restricts the impulse to the common range
 allowed by the bodies' speed caps. An oblique boost can give this lab
 impulse a component along the lab normal. The normal and tangential passes
 hold their geometry fixed for the substep. The approximation requires
-subluminal point velocities.
+subluminal point velocities, including the effective conveyor motion.
 
 The friction audit uses `hypot(c |p|, m c² + Kspin)`, where `m` includes
 stored heat and `Kspin` is the rest-frame rotational kinetic energy.

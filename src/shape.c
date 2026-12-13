@@ -758,6 +758,29 @@ float r3GetShapeProjectedArea( const r3Shape* shape, r3Vec3 planeNormal )
 	}
 }
 
+static float r3RollingRadius( const r3Shape* shape )
+{
+	switch ( shape->type )
+	{
+		case r3_sphereShape:
+			return shape->sphere.radius;
+		case r3_capsuleShape:
+			return shape->capsule.radius;
+		case r3_hullShape:
+			return 0.25f * shape->hull->innerRadius;
+		default:
+			return 0.0f;
+	}
+}
+
+float r3ContactRollingLength( const r3Shape* a, const r3Shape* b, const r3SurfaceMaterial* ma,
+							  const r3SurfaceMaterial* mb )
+{
+	float resistance = r3MaxFloat( ma->rollingResistance, mb->rollingResistance );
+	return resistance > 0.0f ? resistance * r3MaxFloat( r3RollingRadius( a ), r3RollingRadius( b ) )
+							 : 0.0f;
+}
+
 r3MassData r3ComputeShapeMass( const r3Shape* shape )
 {
 	switch ( shape->type )

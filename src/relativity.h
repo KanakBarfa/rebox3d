@@ -222,6 +222,18 @@ static inline double r3EnergyChangeFromSpin( r3Vec4d momentum, double restMoment
 	return ( to - from ) * ( 2.0 * restMomentum + ( from + to ) / c ) / ( a + b );
 }
 
+// Heating scales inertia with mass. At fixed angular momentum the spin
+// energy falls by the inverse mass ratio. Solve for the required heat.
+static inline double r3HeatAtFixedSpinMomentum( double restEnergy, double spinEnergy,
+												double growth )
+{
+	double d = growth / restEnergy;
+	double b = 1.0 - spinEnergy / restEnergy - d;
+	double discriminant = hypot( b, 2.0 * sqrt( d ) );
+	double fraction = b >= 0.0 ? 2.0 * d / ( discriminant + b ) : 0.5 * ( discriminant - b );
+	return fraction * restEnergy;
+}
+
 static inline double r3KineticEnergy( r3Vec4d momentum, double restMass, double speedOfLight )
 {
 	if ( restMass <= 0.0 || speedOfLight <= 0.0 )

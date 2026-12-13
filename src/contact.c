@@ -677,46 +677,7 @@ static bool r3UpdateConvexContact( r3World* world, int workerIndex, r3Contact* c
 	contact->restitution = world->restitutionCallback( materialA->restitution, materialA->userMaterialId, materialB->restitution,
 													   materialB->userMaterialId );
 
-	if ( materialA->rollingResistance > 0.0f || materialB->rollingResistance > 0.0f )
-	{
-		r3ShapeType typeA = shapeA->type;
-		r3ShapeType typeB = shapeB->type;
-
-		float radiusA = 0.0f;
-		if ( typeA == r3_sphereShape )
-		{
-			radiusA = shapeA->sphere.radius;
-		}
-		else if ( typeA == r3_capsuleShape )
-		{
-			radiusA = shapeA->capsule.radius;
-		}
-		else if ( typeA == r3_hullShape )
-		{
-			radiusA = 0.25f * shapeA->hull->innerRadius;
-		}
-
-		float radiusB = 0.0f;
-		if ( typeB == r3_sphereShape )
-		{
-			radiusB = shapeB->sphere.radius;
-		}
-		else if ( typeB == r3_capsuleShape )
-		{
-			radiusB = shapeB->capsule.radius;
-		}
-		else if ( typeB == r3_hullShape )
-		{
-			radiusB = 0.25f * shapeB->hull->innerRadius;
-		}
-
-		float maxRadius = r3MaxFloat( radiusA, radiusB );
-		contact->rollingResistance = r3MaxFloat( materialA->rollingResistance, materialB->rollingResistance ) * maxRadius;
-	}
-	else
-	{
-		contact->rollingResistance = 0.0f;
-	}
+	contact->rollingResistance = r3ContactRollingLength( shapeA, shapeB, materialA, materialB );
 
 	r3Vec3 tangentVelocityA = r3RotateVector( xfA.q, materialA->tangentVelocity );
 	r3Vec3 tangentVelocityB = r3RotateVector( xfB.q, materialB->tangentVelocity );

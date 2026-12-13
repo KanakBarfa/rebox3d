@@ -79,6 +79,8 @@ void r3DestroyShapeProxy( r3Shape* shape, r3BroadPhase* bp );
 
 void r3DestroyShapeAllocations( r3World* world, r3Shape* shape );
 
+float r3ContactRollingLength( const r3Shape* a, const r3Shape* b, const r3SurfaceMaterial* ma,
+							  const r3SurfaceMaterial* mb );
 r3MassData r3ComputeShapeMass( const r3Shape* shape );
 r3ShapeExtent r3ComputeShapeExtent( const r3Shape* shape, r3Vec3 localCenter );
 float r3ComputeShapeMinExtent( const r3Shape* shape, r3Vec3 localCenter );

@@ -38,6 +38,7 @@ typedef struct r3MomentumAxis
 
 r3MomentumBody r3MakeMomentumBody( r3StepContext* context, int bodyId );
 void r3SyncMomentumBody( r3World* world, r3MomentumBody* side );
+r3AngularImpulseAxis r3MakeTorqueAxis( const r3MomentumBody* side, r3Vec3d torque );
 r3AngularImpulseAxis r3MakeAngularImpulseAxis( const r3World* world, const r3MomentumBody* side,
 											   r3Vec3 anchor, r3Vec3d direction );
 r3Vec4d r3ConstraintMomentum( const r3MomentumBody* side, r3Vec3d delta );
