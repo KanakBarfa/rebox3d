@@ -32,6 +32,10 @@ typedef struct r3ImpactDrift
 	double radius;
 	bool hadSphereImpact;
 	bool splitSpinDrift;
+	bool integrated;
+	bool hasMechanicalJoint;
+	bool constrained;
+	bool reportedConstrainedWall;
 	bool analyticSphere;
 	bool blockedForContact;
 } r3ImpactDrift;
@@ -45,7 +49,6 @@ bool r3PairUsesPersistentContact( const r3World* world, const r3Shape* a, const 
 bool r3KinematicWallSupportsSweep( const r3World* world, const r3Shape* moving,
 								   const r3Shape* wall );
 struct r3Contact;
-bool r3ContactUsesKinematicMaterial( const r3World* world, const struct r3Contact* contact );
 bool r3ContactUsesSweptWall( r3World* world, const struct r3Contact* contact, int triangleIndex );
 void r3PrepareSleepingImpacts( r3StepContext* context, int awakeCount );
 void r3FinishSleepingImpacts( r3StepContext* context );
@@ -54,6 +57,7 @@ r3BodyState* r3ImpactState( r3StepContext* context, int index );
 void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepIndex );
 void r3PrepareRelativisticNormals( r3StepContext* context );
 void r3SolveRelativisticNormals( r3StepContext* context, bool firstSubstep );
+void r3RelaxRelativisticContactJoints( r3StepContext* context );
 void r3FinishRelativisticNormals( r3StepContext* context );
 
 typedef struct r3ImpactNormal

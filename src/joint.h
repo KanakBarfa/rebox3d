@@ -405,6 +405,7 @@ static inline bool r3JointSolverAuthorized( const r3JointSim* joint, r3Relativit
 void r3PrepareJoint( r3JointSim* joint, r3StepContext* context );
 void r3WarmStartJoint( r3JointSim* joint, r3StepContext* context );
 void r3SolveJoint( r3JointSim* joint, r3StepContext* context, bool useBias );
+void r3SolveGraphJoint( r3JointSim* joint, r3StepContext* context, bool useBias );
 
 void r3PrepareJoints_Overflow( r3StepContext* context );
 void r3WarmStartJoints_Overflow( r3StepContext* context );

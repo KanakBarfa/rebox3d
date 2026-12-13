@@ -277,9 +277,9 @@ has one solid sphere centered at its center of mass, the mixed friction is zero,
 both rolling resistances are zero, and mixed restitution is in `[0, 1]`.
 Set both shapes' friction to `0.0f` to select this response with the default
 material mixing. The default mix takes the higher of the two restitution
-values. Bodies with joints or linear motion locks and pairs with an active
-pre-solve callback use the classical contact path. Collision filters and
-enabled custom filtering apply.
+values. With CCD enabled, convex pairs involving joints or linear locks use the
+geometric handoff described below. Collision filters, enabled custom
+filtering, and an active preSolve callback can veto swept impacts.
 
 With continuous collision enabled, both centers advance at their current lab
 velocities until first contact. The scalar solver computes the outgoing
@@ -463,22 +463,38 @@ For eligible dynamic and kinematic convex sweeps, `preSolve` receives the
 lab-frame witness and normal and can veto the impact. Filter-only joints apply
 their pair exclusions without affecting eligibility of unrelated collisions.
 
+A translational lock acts as a fixed lab-frame guide through the center
+of mass. At a smooth wall, the sweep projects the reflection normal onto
+the allowed axes and uses the wall speed along that projected plane.
+If the wall requires motion along a fully blocked normal or beyond the
+speed limit in the allowed subspace, the sweep reports
+`r3_fallbackContinuousConstrainedKinematic` and skips the response in both
+policies. Kinematic swept impacts act locally. Native joint rows transfer the
+resulting load when the solver relaxes after the drift.
+
+Swept dynamic pairs with locks or mechanical joints, and jointed arrivals
+at static walls, use a geometric handoff. The sweep holds the struck bodies
+and their dynamic joint partners at a common time for the rest of the world
+step. The next step resolves their contact and joint impulses together.
+Prescribed bodies continue their own motion.
+
 Persistent contacts apply unilateral momentum impulses along lab-space
 normals. Each solver row uses the velocity of the contact point and applies
 the corresponding torque around the center of mass. Its spin response uses
 the boost frozen at the start of that substep. The scalar solver
-handles massive dynamic bodies with free translation and no active mechanical joints, and
-prescribed or static supports. Position correction recovers from overlap
-independently of momentum. Hull pairs can use
+handles massive dynamic bodies, including those with translational locks
+or supported mechanical joints, as well as prescribed and static supports.
+Locked directions receive guide reactions through the center of mass.
+The solver projects both impulse and position recovery onto permitted
+directions. Contacts and joints in an awake island share deterministic
+iterations before and after drift. Hull pairs can use
 multipoint clipping on the affine geometry, and support-based contacts
 provide a single point when clipping is unavailable. Contraction invalidates
 rigid-pose recycling. Warm starting reuses contact features when their
 normals and anchors still agree. Persistent restitution uses lab normal
-point-speed targets at fixed rest mass. Eligible convex kinematic contacts
-also support conveyor velocity and rolling resistance during persistent
-contact. Other conveyor and rolling contacts, translational locks, massless
-dynamic endpoints, and jointed dynamic bodies can require the compatibility
-policy.
+point-speed targets at fixed rest mass. Persistent dynamic pairs and
+prescribed supports both accept conveyor velocity and rolling resistance.
+Massless dynamic endpoints can require the compatibility policy.
 
 #### Sliding friction in the contact frame
 
@@ -499,9 +515,13 @@ subluminal point velocities, including the effective conveyor motion.
 
 The friction audit uses `hypot(c |p|, m c² + Kspin)`, where `m` includes
 stored heat and `Kspin` is the rest-frame rotational kinetic energy.
-Prescribed supports do lab work `v_contact · Δp`. A dynamic pair exchanges
-equal-and-opposite lab momentum and shares its loss as equal energy
-increments in the frozen contact frame. Heat increases rest mass and
+Prescribed supports do lab work `v_contact · Δp`. For a dynamic pair, the
+conveyor prescribes a lab-relative slip offset, mapped with the velocity
+transform linearized at the mean contact velocity. The drive's work is
+the requested impulse dotted with the relative conveyor velocity.
+A dynamic pair exchanges equal and opposite requested impulses, with any
+locked components taken by the lab-fixed guides. It shares dissipated
+sliding and rolling energy as equal energy increments in the audit. Heat increases rest mass and
 inertia while preserving the outgoing spatial and spin momenta.
 `r3Body_GetTotalEnergy` reports mass-shell energy including heat.
 
@@ -516,8 +536,8 @@ use contracted convex targets.
 ### Relativistic joints
 
 All velocity-solving joint types have scalar momentum rows for massive
-dynamic bodies with free translation. Static and prescribed
-kinematic endpoints are supported. Anchor positions are evaluated as
+dynamic bodies, including bodies with translational locks. Static and
+prescribed kinematic endpoints are supported. Anchor positions are evaluated as
 contracted offsets from each center of mass on the same lab-time slice.
 Angular constraints compare the instantaneous body rotations in their
 lab-aligned rest-frame axes. Motor velocity targets are relative lab-time
@@ -538,8 +558,8 @@ endpoints within their translational speed limits.
 
 Distance, prismatic, and pogo getters use the contracted anchors. The
 prismatic speed getter also accounts for rotation of its rail axis. Joint
-configurations with translational locks or massless dynamic endpoints
-can require the compatibility policy.
+configurations with massless dynamic endpoints can require the
+compatibility policy.
 
 The solver takes contraction and orientation as fixed when evaluating an
 impulse. Acceleration can change the contracted anchor separation between
@@ -561,7 +581,9 @@ every strict step when unsupported configurations must be surfaced.
 `r3World_GetRelativityFallbackReport` returns counts for the latest step.
 Each active contact or joint contributes once to each applicable reason.
 A legacy continuous clamp is counted once per moving body. Its entry identifies
-the pair that would have clipped the pose. Each reason keeps one representative
+the pair that would have clipped the pose. The constrained kinematic reason is
+counted once per dynamic body reached by an overconstrained swept impact,
+including stationary and sleeping bodies. Each reason keeps one representative
 pair or joint, chosen by lowest IDs, independent of worker completion order.
 A zero-duration step clears the diagnostics. Classical worlds leave the report
 empty.

@@ -73,6 +73,7 @@ r3BodyState* r3GetBodyState( r3World* world, r3Body* body )
 static void r3SetRelativisticVelocity( r3World* world, const r3Body* body, r3BodySim* sim,
 									   r3BodyState* state, r3Vec3d velocity )
 {
+	velocity = r3ApplyLinearMotionLocks( body->flags, velocity );
 	sim->momentum =
 		r3MomentumFromVelocity( velocity, r3BodyMomentumMass( body, sim, world->speedOfLight ),
 								world->speedOfLight, world->maxGamma, world->maxLinearSpeed );
@@ -3051,6 +3052,25 @@ void r3Body_SetMotionLocks( r3BodyId bodyId, r3MotionLocks locks )
 		if ( locks.angularZ )
 		{
 			state->angularVelocity.z = 0.0f;
+		}
+	}
+
+	if ( world->relativityMode == r3_relativitySpecial && body->type != r3_staticBody )
+	{
+		r3BodySim* sim = r3GetBodySim( world, body );
+		r3Vec3d before = r3SpatialMomentum( sim->momentum );
+		r3Vec3d after = r3ApplyLinearMotionLocks( body->flags, before );
+		if ( after.x != before.x || after.y != before.y || after.z != before.z )
+		{
+			// A newly installed stationary guide removes only the component
+			// along the locked axis. Publish the new canonical state immediately.
+			double c = world->speedOfLight;
+			sim->momentum = r3MomentumFromSpatial( after, r3BodyMomentumMass( body, sim, c ), c );
+			if ( state != NULL )
+			{
+				state->linearVelocity = r3SolverVelocityFromMomentum( sim->momentum, c );
+			}
+			r3RefreshBodyQueryBounds( world, body, sim );
 		}
 	}
 

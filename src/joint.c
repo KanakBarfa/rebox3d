@@ -1868,6 +1868,16 @@ void r3SolveJoint( r3JointSim* joint, r3StepContext* context, bool useBias )
 	}
 }
 
+void r3SolveGraphJoint( r3JointSim* joint, r3StepContext* context, bool useBias )
+{
+	// Mixed SR islands relax their contacts and joints together after drift.
+	if ( useBias || context->coupledSrJointMask == NULL ||
+		 !context->coupledSrJointMask[joint->jointId] )
+	{
+		r3SolveJoint( joint, context, useBias );
+	}
+}
+
 void r3PrepareJoints_Overflow( r3StepContext* context )
 {
 	r3TracyCZoneNC( prepare_joints, "PrepJoints", r3_colorOldLace, true );
@@ -1913,7 +1923,7 @@ void r3SolveJoints_Overflow( r3StepContext* context, bool useBias )
 	for ( int i = 0; i < jointCount; ++i )
 	{
 		r3JointSim* joint = joints + i;
-		r3SolveJoint( joint, context, useBias );
+		r3SolveGraphJoint( joint, context, useBias );
 	}
 
 	r3TracyCZoneEnd( solve_joints );

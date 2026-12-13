@@ -107,6 +107,12 @@ r3Vec4d r3ConstraintMomentum( const r3MomentumBody* side, r3Vec3d delta )
 		return old;
 	}
 
+	// Lab-fixed motion locks act as guide reactions through the center.
+	delta = r3ApplyLinearMotionLocks( side->state->flags, delta );
+	if ( delta.x == 0.0 && delta.y == 0.0 && delta.z == 0.0 )
+	{
+		return old;
+	}
 	r3Vec3d p = r3Add3d( r3SpatialMomentum( old ), delta );
 	double p2 = r3Dot3d( p, p );
 	double w2 = p2 + side->restMomentum * side->restMomentum;
@@ -121,10 +127,21 @@ double r3MomentumAxisProjection( r3Vec4d p, r3Vec3d normal, double c )
 	return p.w > 0.0 ? c * r3Dot3d( r3SpatialMomentum( p ), normal ) / p.w : 0.0;
 }
 
-static double r3NormalDerivative( r3Vec4d p, double speed, double restMomentum, double c )
+static double r3NormalDerivative( const r3MomentumBody* side, r3Vec4d p, r3Vec3d direction,
+								  double speed, double c )
 {
+	if ( side->restMomentum == 0.0 || r3Dot3d( direction, direction ) == 0.0 )
+	{
+		return 0.0;
+	}
 	double beta = speed / c;
-	return restMomentum > 0.0 ? ( c / p.w ) * ( 1.0 - beta ) * ( 1.0 + beta ) : 0.0;
+	if ( ( side->state->flags & ( r3_lockLinearX | r3_lockLinearY | r3_lockLinearZ ) ) == 0 )
+	{
+		return ( c / p.w ) * ( 1.0 - beta ) * ( 1.0 + beta );
+	}
+	r3Vec3d allowed = r3ApplyLinearMotionLocks( side->state->flags, direction );
+	double lengthSquared = r3Dot3d( allowed, allowed );
+	return ( c / p.w ) * fmax( 0.0, lengthSquared - beta * beta );
 }
 
 double r3MomentumAxisSpeed( const r3MomentumAxis* row, double impulse, double c,
@@ -137,8 +154,8 @@ double r3MomentumAxisSpeed( const r3MomentumAxis* row, double impulse, double c,
 	double vb = r3MomentumAxisProjection( b, row->normal, c );
 	double angularDerivative =
 		r3AngularContactDerivative( &row->angularA ) + r3AngularContactDerivative( &row->angularB );
-	*derivative = r3NormalDerivative( a, va, row->a.restMomentum, c ) +
-				  r3NormalDerivative( b, vb, row->b.restMomentum, c ) + angularDerivative;
+	*derivative = r3NormalDerivative( &row->a, a, row->normal, va, c ) +
+				  r3NormalDerivative( &row->b, b, row->normal, vb, c ) + angularDerivative;
 	return vb - va + r3AngularContactSpeed( &row->b, &row->angularB ) -
 		   r3AngularContactSpeed( &row->a, &row->angularA ) + impulse * angularDerivative;
 }
@@ -177,6 +194,17 @@ static void r3RestrictBodyImpulse( const r3World* world, const r3MomentumBody* s
 		return;
 	}
 
+	double length = 1.0;
+	if ( ( side->state->flags & ( r3_lockLinearX | r3_lockLinearY | r3_lockLinearZ ) ) != 0 )
+	{
+		direction = r3ApplyLinearMotionLocks( side->state->flags, direction );
+		length = r3Length3d( direction );
+		if ( length == 0.0 )
+		{
+			return;
+		}
+		direction = r3Scale3d( 1.0 / length, direction );
+	}
 	double limit = side->restMomentum * r3ProperSpeedLimit( world->speedOfLight, world->maxGamma,
 															world->maxLinearSpeed );
 	r3Vec3d p = r3SpatialMomentum( side->sim->momentum );
@@ -184,8 +212,8 @@ static void r3RestrictBodyImpulse( const r3World* world, const r3MomentumBody* s
 	r3Vec3d transverse = r3Sub3d( p, r3Scale3d( projection, direction ) );
 	double available = sqrt( fmax( 0.0, limit * limit - r3Dot3d( transverse, transverse ) ) );
 	available = fmax( available, fabs( projection ) );
-	*lower = fmax( *lower, -available - projection );
-	*upper = fmin( *upper, available - projection );
+	*lower = fmax( *lower, ( -available - projection ) / length );
+	*upper = fmin( *upper, ( available - projection ) / length );
 }
 
 void r3MomentumAxisLimits( const r3World* world, const r3MomentumAxis* row, double* lower,
@@ -271,10 +299,6 @@ uint32_t r3MomentumJointFallbackReasons( const r3World* world, const r3JointSim*
 	const r3Body* a = world->bodies.data + base->bodyIdA;
 	const r3Body* b = world->bodies.data + base->bodyIdB;
 	uint32_t reasons = 0;
-	if ( ( ( a->flags | b->flags ) & ( r3_lockLinearX | r3_lockLinearY | r3_lockLinearZ ) ) != 0 )
-	{
-		reasons |= 1u << r3_fallbackJointLinearLock;
-	}
 	if ( ( a->type == r3_dynamicBody && a->mass <= 0.0f ) ||
 		 ( b->type == r3_dynamicBody && b->mass <= 0.0f ) )
 	{

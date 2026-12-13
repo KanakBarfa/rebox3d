@@ -184,7 +184,7 @@ The [Stage 7 feature and release audit](docs/stage7-audit.md) covers the public 
 
 Complete the Box3D feature parity checklist for supported bodies, shapes, compounds, joints, queries, events, replay, and multithreading. Specify SR semantics wherever a compatible API name has different units or frame conventions.
 
-The [solver parity follow-up](docs/stage7-audit.md#solver-parity-follow-up) tracks the audited explosion, filter-joint, and swept-contact fixes and the configurations that still gate the default decision.
+The solver parity work includes native moving-wall materials, jointed and locked persistent contacts, and rolling and conveyor responses. The supported swept paths use projected wall reflection or hand off to the coupled contact solver. Massless endpoints and overconstrained kinematic sweeps have explicit diagnostics. [Solver parity and scope](docs/stage7-audit.md#solver-parity-follow-up)
 
 The [local performance baseline](docs/stage7-audit.md#performance-baseline) covers scalar and AVX2 builds. Revisit the serial SR contact solver before deciding the performance gate for default workloads.
 

@@ -4,6 +4,7 @@
 #include "relativistic_solver.h"
 
 #include "body.h"
+#include "joint.h"
 #include "physics_world.h"
 #include "relativistic_constraint.h"
 #include "relativistic_geometry.h"
@@ -20,19 +21,23 @@ static bool r3SphereCenterMatchesMassCenter( float center, float massCenter )
 	return fabs( (double)massCenter - center ) <= 2.0 * FLT_EPSILON * fabs( (double)center );
 }
 
-static bool r3IsRelativisticImpactShape( const r3World* world, const r3Body* body, const r3Shape* shape )
+static bool r3IsRelativisticImpactShape( const r3Body* body, const r3Shape* shape )
 {
 	return r3IsConvex( shape->type ) && shape->sensorIndex == R3_NULL_INDEX &&
-		   body->type == r3_dynamicBody && body->setIndex >= r3_awakeSet && body->mass > 0.0f &&
-		   !r3BodyHasMechanicalJoint( world, body ) &&
-		   ( body->flags & ( r3_lockLinearX | r3_lockLinearY | r3_lockLinearZ ) ) == 0;
+		   body->type == r3_dynamicBody && body->setIndex >= r3_awakeSet && body->mass > 0.0f;
+}
+
+static bool r3HasImpactConstraints( const r3World* world, const r3Body* body )
+{
+	return ( body->flags & ( r3_lockLinearX | r3_lockLinearY | r3_lockLinearZ ) ) != 0 ||
+		   r3BodyHasMechanicalJoint( world, body );
 }
 
 static bool r3IsRelativisticSphereBody( const r3World* world, const r3Body* body, const r3BodySim* sim,
 										const r3Shape* shape )
 {
 	return shape->type == r3_sphereShape && shape->sphere.radius > 0.0f && body->shapeCount == 1 &&
-		   r3IsRelativisticImpactShape( world, body, shape ) &&
+		   r3IsRelativisticImpactShape( body, shape ) && !r3HasImpactConstraints( world, body ) &&
 		   r3SphereCenterMatchesMassCenter( shape->sphere.center.x, sim->localCenter.x ) &&
 		   r3SphereCenterMatchesMassCenter( shape->sphere.center.y, sim->localCenter.y ) &&
 		   r3SphereCenterMatchesMassCenter( shape->sphere.center.z, sim->localCenter.z );
@@ -91,9 +96,13 @@ double r3GetRelativisticImpactRestitution( r3World* world, const r3Shape* a, con
 	const r3Body* bodyA = world->bodies.data + simA->bodyId;
 	const r3Body* bodyB = world->bodies.data + simB->bodyId;
 	if ( world->relativityMode != r3_relativitySpecial ||
-		 !r3IsRelativisticImpactShape( world, bodyA, a ) || !r3IsRelativisticImpactShape( world, bodyB, b ) )
+		 !r3IsRelativisticImpactShape( bodyA, a ) || !r3IsRelativisticImpactShape( bodyB, b ) )
 	{
 		return r3_impactUnsupported;
+	}
+	if ( r3HasImpactConstraints( world, bodyA ) || r3HasImpactConstraints( world, bodyB ) )
+	{
+		return world->enableContinuous ? r3_impactContactHandoff : r3_impactUnsupported;
 	}
 	bool spherePair = r3IsRelativisticSphereBody( world, bodyA, simA, a ) &&
 					  r3IsRelativisticSphereBody( world, bodyB, simB, b );
@@ -311,7 +320,7 @@ static r3ConvexImpact r3FindConvexImpact( r3World* world, const r3BodySim* simA,
 	{
 		const r3Shape* shapeA = world->shapes.data + idA;
 		idA = shapeA->nextShapeId;
-		if ( !r3IsRelativisticImpactShape( world, bodyA, shapeA ) )
+		if ( !r3IsRelativisticImpactShape( bodyA, shapeA ) )
 		{
 			continue;
 		}
@@ -322,7 +331,7 @@ static r3ConvexImpact r3FindConvexImpact( r3World* world, const r3BodySim* simA,
 		{
 			const r3Shape* shapeB = world->shapes.data + idB;
 			idB = shapeB->nextShapeId;
-			if ( !r3IsRelativisticImpactShape( world, bodyB, shapeB ) ||
+			if ( !r3IsRelativisticImpactShape( bodyB, shapeB ) ||
 				 !r3ShouldShapesCollide( shapeA->filter, shapeB->filter ) )
 			{
 				continue;
@@ -361,7 +370,7 @@ static const r3Shape* r3FirstImpactShape( const r3World* world, const r3Body* bo
 	for ( int id = body->headShapeId; id != R3_NULL_INDEX; )
 	{
 		const r3Shape* shape = world->shapes.data + id;
-		if ( r3IsRelativisticImpactShape( world, body, shape ) )
+		if ( r3IsRelativisticImpactShape( body, shape ) )
 		{
 			return shape;
 		}
@@ -497,6 +506,9 @@ void r3PrepareSleepingImpacts( r3StepContext* context, int awakeCount )
 		sleeper->drift = (r3ImpactDrift){
 			.shape = shape,
 			.analyticSphere = sphere,
+			.integrated = true,
+			.hasMechanicalJoint = r3BodyHasMechanicalJoint( world, body ),
+			.constrained = r3HasImpactConstraints( world, body ),
 			.restFrame = { sim->momentum, r3BodyMomentumMass( body, sim, world->speedOfLight ) *
 											  world->speedOfLight },
 			.positionRoundoff = r3SpherePositionRoundoff( sim->center, (r3Vec3d){ 0 } ),
@@ -570,7 +582,7 @@ static void r3AdvanceImpactBodies( r3StepContext* context, double time )
 	{
 		int i = r3ImpactActiveIndex( context, awakeCount, k );
 		r3ImpactDrift* drift = r3GetImpactDrift( context, i );
-		if ( drift->shape != NULL )
+		if ( drift->integrated )
 		{
 			if ( !drift->blockedForContact )
 			{
@@ -752,9 +764,8 @@ static bool r3IsKinematicWallPair( const r3World* world, const r3Shape* moving,
 {
 	const r3Body* mover = world->bodies.data + moving->bodyId;
 	const r3Body* target = world->bodies.data + wall->bodyId;
-	return target->type == r3_kinematicBody && !r3BodyHasMechanicalJoint( world, target ) &&
-		   r3IsRelativisticImpactShape( world, mover, moving ) && r3IsConvex( wall->type ) &&
-		   wall->sensorIndex == R3_NULL_INDEX;
+	return target->type == r3_kinematicBody && r3IsRelativisticImpactShape( mover, moving ) &&
+		   r3IsConvex( wall->type ) && wall->sensorIndex == R3_NULL_INDEX;
 }
 
 bool r3KinematicWallSupportsSweep( const r3World* world, const r3Shape* moving,
@@ -767,15 +778,6 @@ bool r3KinematicWallSupportsSweep( const r3World* world, const r3Shape* moving,
 	const r3Shape* a = moving->id < wall->id ? moving : wall;
 	const r3Shape* b = a == moving ? wall : moving;
 	return r3MixWallRestitution( world, &a->material, &b->material ) >= 0.0;
-}
-
-bool r3ContactUsesKinematicMaterial( const r3World* world, const r3Contact* contact )
-{
-	const r3Shape* a = world->shapes.data + contact->shapeIdA;
-	const r3Shape* b = world->shapes.data + contact->shapeIdB;
-	return world->bodies.data[a->bodyId].type == r3_kinematicBody
-			   ? r3IsKinematicWallPair( world, b, a )
-			   : r3IsKinematicWallPair( world, a, b );
 }
 
 bool r3ContactUsesSweptWall( r3World* world, const r3Contact* contact, int triangleIndex )
@@ -795,9 +797,20 @@ bool r3ContactUsesSweptWall( r3World* world, const r3Contact* contact, int trian
 	const r3Body* moving = bodyA->type == r3_dynamicBody ? bodyA : bodyB;
 	const r3Shape* mover = bodyA->type == r3_dynamicBody ? a : b;
 	const r3Shape* wall = mover == a ? b : a;
-	if ( !r3IsRelativisticImpactShape( world, moving, mover ) )
+	if ( !r3IsRelativisticImpactShape( moving, mover ) ||
+		 r3BodyHasMechanicalJoint( world, moving ) )
 	{
 		return false;
+	}
+	if ( ( moving->flags & ( r3_lockLinearX | r3_lockLinearY | r3_lockLinearZ ) ) != 0 &&
+		 contact->manifoldCount > 0 )
+	{
+		r3Vec3d allowed =
+			r3ApplyLinearMotionLocks( moving->flags, r3ToVec3d( contact->manifolds[0].normal ) );
+		if ( r3Dot3d( allowed, allowed ) == 0.0 )
+		{
+			return false;
+		}
 	}
 
 	if ( ( mover == a ? bodyB : bodyA )->type == r3_kinematicBody )
@@ -863,16 +876,71 @@ static bool r3ReflectLabWallMomentum( const r3World* world, double restitution, 
 	return true;
 }
 
+static bool r3ReflectConstrainedLabWallMomentum(
+	const r3World* world, uint32_t flags, double restitution, r3Vec3d normal, r3Vec3d wallVelocity,
+	double mass, r3Vec4d incoming, r3Vec4d* outgoing, double* heat, r3Vec3d* reflectNormalOut,
+	double* wallNormalSpeedOut, double* allowedLengthOut, bool* blockedByLock )
+{
+	r3Vec3d allowed = r3ApplyLinearMotionLocks( flags, normal );
+	double allowedLength = r3Length3d( allowed );
+	if ( allowedLength == 0.0 )
+	{
+		if ( blockedByLock != NULL )
+		{
+			*blockedByLock = r3Dot3d( wallVelocity, normal ) > 0.0;
+		}
+		return false;
+	}
+
+	r3Vec3d reflectNormal = r3Scale3d( 1.0 / allowedLength, allowed );
+	double wallNormalSpeed = r3Dot3d( wallVelocity, normal ) / allowedLength;
+	if ( blockedByLock != NULL )
+	{
+		*blockedByLock = false;
+		if ( ( flags & ( r3_lockLinearX | r3_lockLinearY | r3_lockLinearZ ) ) != 0 )
+		{
+			// An oblique guide can require more speed along its free axis
+			// than the world allows, even for a subluminal wall.
+			double c = world->speedOfLight;
+			double properLimit = r3ProperSpeedLimit( c, world->maxGamma, world->maxLinearSpeed );
+			double speedLimit = properLimit / hypot( 1.0, properLimit / c );
+			*blockedByLock = wallNormalSpeed > speedLimit;
+			if ( *blockedByLock )
+			{
+				return false;
+			}
+		}
+	}
+	if ( reflectNormalOut != NULL )
+	{
+		*reflectNormalOut = reflectNormal;
+	}
+	if ( wallNormalSpeedOut != NULL )
+	{
+		*wallNormalSpeedOut = wallNormalSpeed;
+	}
+	if ( allowedLengthOut != NULL )
+	{
+		*allowedLengthOut = allowedLength;
+	}
+	return r3ReflectLabWallMomentum( world, restitution, reflectNormal, wallNormalSpeed, mass,
+									 incoming, outgoing, heat );
+}
+
 typedef struct r3KinematicImpact
 {
 	r3ConvexImpact contact;
 	r3Vec4d outgoing;
+	r3Vec3d wallNormal;
+	double wallNormalSpeed;
+	double wallAllowedLength;
 	double heat;
 	double approachSpeed;
 	r3Vec3 wallAnchor;
 	r3Vec3 conveyor;
 	double friction;
 	double rollingLength;
+	bool blockedByLock;
 } r3KinematicImpact;
 
 static r3KinematicImpact r3CastKinematicImpact( r3World* world, const r3BodySim* movingSim,
@@ -893,7 +961,7 @@ static r3KinematicImpact r3CastKinematicImpact( r3World* world, const r3BodySim*
 	{
 		const r3Shape* a = world->shapes.data + idA;
 		idA = a->nextShapeId;
-		if ( !r3IsRelativisticImpactShape( world, moving, a ) )
+		if ( !r3IsRelativisticImpactShape( moving, a ) )
 		{
 			continue;
 		}
@@ -917,12 +985,22 @@ static r3KinematicImpact r3CastKinematicImpact( r3World* world, const r3BodySim*
 			const r3SurfaceMaterial* first = a->id < b->id ? &a->material : &b->material;
 			const r3SurfaceMaterial* second = a->id < b->id ? &b->material : &a->material;
 			double restitution = r3MixWallRestitution( world, first, second );
-			r3Vec4d reflected;
-			double reflectedHeat;
+			if ( restitution < 0.0 )
+			{
+				continue;
+			}
+			r3Vec4d reflected = { 0 };
+			double reflectedHeat = 0.0;
+			r3Vec3d wallNormal = { 0 };
+			double wallNormalSpeed = 0.0;
+			double wallAllowedLength = 1.0;
+			bool blockedByLock = false;
 			double mass = r3BodyMomentumMass( moving, movingSim, world->speedOfLight );
-			if ( !r3ReflectLabWallMomentum( world, restitution, hit.normal,
-											r3Dot3d( wallVelocity, hit.normal ), mass,
-											movingSim->momentum, &reflected, &reflectedHeat ) ||
+			bool reflectedOk = r3ReflectConstrainedLabWallMomentum(
+				world, moving->flags, restitution, hit.normal, wallVelocity, mass,
+				movingSim->momentum, &reflected, &reflectedHeat, &wallNormal, &wallNormalSpeed,
+				&wallAllowedLength, &blockedByLock );
+			if ( ( !reflectedOk && !blockedByLock ) ||
 				 !r3FilterRelativisticImpactPair( world, a, b ) )
 			{
 				continue;
@@ -941,6 +1019,9 @@ static r3KinematicImpact r3CastKinematicImpact( r3World* world, const r3BodySim*
 			best = (r3KinematicImpact){
 				.contact = { hit, a, b, restitution },
 				.outgoing = reflected,
+				.wallNormal = wallNormal,
+				.wallNormalSpeed = wallNormalSpeed,
+				.wallAllowedLength = wallAllowedLength,
 				.heat = reflectedHeat,
 				.approachSpeed = approachSpeed,
 				.wallAnchor = wallAnchor,
@@ -949,6 +1030,7 @@ static r3KinematicImpact r3CastKinematicImpact( r3World* world, const r3BodySim*
 				.friction = world->frictionCallback( first->friction, first->userMaterialId,
 													 second->friction, second->userMaterialId ),
 				.rollingLength = r3ContactRollingLength( a, b, &a->material, &b->material ),
+				.blockedByLock = blockedByLock,
 			};
 			horizon = hit.time;
 		}
@@ -1330,6 +1412,68 @@ static r3AABB r3ImpactDriftBounds( const r3BodySim* sim, const r3ImpactDrift* dr
 	return r3OffsetAABB( bounds, sim->center );
 }
 
+typedef struct r3ConstrainedWallHit
+{
+	const r3Shape* moving;
+	const r3Shape* wall;
+	double time;
+} r3ConstrainedWallHit;
+
+static void r3HoldImpactComponent( r3StepContext* context, r3ImpactBroadPhase* broadPhase,
+								   int first, int* queue, double remaining )
+{
+	r3World* world = context->world;
+	r3ActivateImpactSleeper( context, first );
+	r3ImpactDrift* firstDrift = r3GetImpactDrift( context, first );
+	if ( firstDrift->constrained && !firstDrift->blockedForContact )
+	{
+		r3AdvanceImpactSpin( context, first );
+	}
+	firstDrift->blockedForContact = true;
+	queue[0] = first;
+	int count = 1;
+	for ( int k = 0; k < count; ++k )
+	{
+		int index = queue[k];
+		const r3Body* body = world->bodies.data + r3ImpactSim( context, index )->bodyId;
+		r3ImpactState( context, index )->flags |= r3_hadTimeOfImpact;
+		r3ImpactDrift* drift = r3GetImpactDrift( context, index );
+		if ( drift->shape != NULL )
+		{
+			r3UpdateImpactProxy( context, broadPhase, index, remaining );
+		}
+		// Dormant joint partners have no active drift yet. Wake the island
+		// through its struck body when the temporary CCD records are committed.
+		if ( body->setIndex != r3_awakeSet )
+		{
+			continue;
+		}
+		for ( int key = body->headJointKey; key != R3_NULL_INDEX; )
+		{
+			const r3Joint* joint = world->joints.data + ( key >> 1 );
+			int edge = key & 1;
+			key = joint->edges[edge].nextKey;
+			if ( joint->type == r3_filterJoint || joint->setIndex != r3_awakeSet )
+			{
+				continue;
+			}
+			const r3Body* other = world->bodies.data + joint->edges[edge ^ 1].bodyId;
+			if ( other->type != r3_dynamicBody || other->setIndex != r3_awakeSet )
+			{
+				continue;
+			}
+			int otherIndex = other->localIndex;
+			r3ImpactDrift* otherDrift = r3GetImpactDrift( context, otherIndex );
+			if ( otherDrift->integrated && !otherDrift->blockedForContact )
+			{
+				r3AdvanceImpactSpin( context, otherIndex );
+				otherDrift->blockedForContact = true;
+				queue[count++] = otherIndex;
+			}
+		}
+	}
+}
+
 void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepIndex )
 {
 	r3World* world = context->world;
@@ -1356,11 +1500,16 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepInde
 		}
 		drift->analyticSphere = shape != NULL && r3IsRelativisticSphereBody( world, body, sim, shape );
 		drift->shape = world->enableContinuous || drift->analyticSphere ? shape : NULL;
+		drift->hasMechanicalJoint =
+			body->type == r3_dynamicBody && r3BodyHasMechanicalJoint( world, body );
+		drift->constrained = body->type == r3_dynamicBody && r3HasImpactConstraints( world, body );
+		drift->integrated = drift->shape != NULL ||
+							( world->enableContinuous && drift->constrained && body->mass > 0.0f );
 		drift->hadSphereImpact = false;
 		drift->elapsedProperTime = 0.0;
 		drift->spinDriftTime = 0.0;
 		drift->splitSpinDrift = false;
-		if ( drift->shape != NULL )
+		if ( drift->integrated )
 		{
 			drift->displacement = r3ToVec3d( state->deltaPosition );
 			drift->positionRoundoff = r3SpherePositionRoundoff( sim->center, drift->displacement );
@@ -1421,6 +1570,23 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepInde
 		}
 	}
 
+	r3ConstrainedWallHit* wallSkips = NULL;
+	if ( world->enableContinuous && world->broadPhase.trees[r3_kinematicBody].proxyCount > 0 )
+	{
+		for ( int i = 0; i < count; ++i )
+		{
+			const r3ImpactDrift* drift = r3GetImpactDrift( context, i );
+			if ( drift->shape != NULL && !drift->reportedConstrainedWall &&
+				 ( world->bodies.data[r3ImpactSim( context, i )->bodyId].flags &
+				   ( r3_lockLinearX | r3_lockLinearY | r3_lockLinearZ ) ) != 0 )
+			{
+				wallSkips = r3StackAlloc( &world->stack, count * sizeof( r3ConstrainedWallHit ),
+										  "constrained kinematic hits" );
+				break;
+			}
+		}
+	}
+
 	for ( int event = 0; event < maxImpacts; ++event )
 	{
 		int hitA = R3_NULL_INDEX;
@@ -1433,6 +1599,10 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepInde
 		double approachSpeed = 0.0;
 		bool reflectStatic = false;
 		uint64_t staticMaterialId = 0;
+		if ( wallSkips != NULL )
+		{
+			memset( wallSkips, 0, count * sizeof( r3ConstrainedWallHit ) );
+		}
 
 		// Query lab-static geometry along the current segment. Non-elastic
 		// or unsupported wall contacts stop the drift for constraint handoff.
@@ -1460,7 +1630,7 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepInde
 				{
 					const r3Shape* shape = world->shapes.data + index;
 					index = shape->nextShapeId;
-					if ( !r3IsRelativisticImpactShape( world, body, shape ) )
+					if ( !r3IsRelativisticImpactShape( body, shape ) )
 					{
 						continue;
 					}
@@ -1486,7 +1656,7 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepInde
 					r3Vec3d normal = r3ToVec3d( hit.normal );
 					double length = r3Length3d( normal );
 					reflectStatic = false;
-					if ( length > 0.0 )
+					if ( length > 0.0 && !drift->hasMechanicalJoint )
 					{
 						normal = r3Scale3d( 1.0 / length, normal );
 						const r3SurfaceMaterial* target = NULL;
@@ -1499,9 +1669,9 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepInde
 						double mass = r3BodyMomentumMass( body, sim, world->speedOfLight );
 						double restitution = r3GetStaticWallRestitution(
 							world, &shape->material, target, shape->id < hit.shape->id );
-						reflectStatic =
-							r3ReflectLabWallMomentum( world, restitution, normal, 0.0, mass,
-													  sim->momentum, &outgoingA, &heatA );
+						reflectStatic = r3ReflectConstrainedLabWallMomentum(
+							world, body->flags, restitution, normal, (r3Vec3d){ 0 }, mass,
+							sim->momentum, &outgoingA, &heatA, NULL, NULL, NULL, NULL );
 						if ( reflectStatic )
 						{
 							staticMaterialId = target->userMaterialId;
@@ -1558,6 +1728,23 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepInde
 					}
 					r3KinematicImpact candidate = r3FindKinematicWallImpact(
 						context, i, wallIndex, wallDisplacement, wallVelocity, elapsed, earliest );
+					if ( candidate.blockedByLock )
+					{
+						if ( !drift->reportedConstrainedWall && candidate.contact.cast.hit )
+						{
+							R3_ASSERT( wallSkips != NULL );
+							r3ConstrainedWallHit* skip = wallSkips + i;
+							if ( skip->wall == NULL || candidate.contact.cast.time < skip->time )
+							{
+								*skip = (r3ConstrainedWallHit){
+									candidate.contact.shapeA,
+									candidate.contact.shapeB,
+									candidate.contact.cast.time,
+								};
+							}
+						}
+						continue;
+					}
 					if ( candidate.contact.cast.hit &&
 						 ( hitA == R3_NULL_INDEX || candidate.contact.cast.time < earliest ) )
 					{
@@ -1650,6 +1837,22 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepInde
 			}
 		}
 
+		if ( wallSkips != NULL )
+		{
+			// Only report hits reached on the current trajectory, before any
+			// earlier impact changes that trajectory.
+			for ( int i = 0; i < count; ++i )
+			{
+				const r3ConstrainedWallHit* skip = wallSkips + i;
+				if ( skip->wall != NULL && skip->time <= earliest )
+				{
+					r3RelativityFallbackEntry* entry = world->relativityFallbackReport.entries +
+													   r3_fallbackContinuousConstrainedKinematic;
+					r3ReportShapeFallback( entry, world->worldId, skip->moving, skip->wall, true );
+					r3GetImpactDrift( context, i )->reportedConstrainedWall = true;
+				}
+			}
+		}
 
 		if ( hitA == R3_NULL_INDEX )
 		{
@@ -1671,22 +1874,14 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepInde
 		r3AdvanceImpactBodies( context, earliest );
 		if ( hitB != R3_NULL_INDEX && impact.restitution == r3_impactContactHandoff )
 		{
-			// Keep the bodies at the swept boundary so the persistent SR solver can apply
-			// the coupled normal and sliding response on the next step.
-			r3ActivateImpactSleeper( context, hitA );
-			r3ActivateImpactSleeper( context, hitB );
-			r3GetImpactDrift( context, hitA )->blockedForContact = true;
-			r3GetImpactDrift( context, hitB )->blockedForContact = true;
-			r3ImpactState( context, hitA )->flags |= r3_hadTimeOfImpact;
-			r3ImpactState( context, hitB )->flags |= r3_hadTimeOfImpact;
-			r3UpdateImpactProxy( context, &broadPhase, hitA, remaining );
-			r3UpdateImpactProxy( context, &broadPhase, hitB, remaining );
+			// Hold contact poses and their dynamic joint partners at the same
+			// drift time. The next step's manifold solve supplies impulses.
+			r3HoldImpactComponent( context, &broadPhase, hitA, candidates, remaining );
+			r3HoldImpactComponent( context, &broadPhase, hitB, candidates, remaining );
 		}
 		else if ( hitB == R3_NULL_INDEX && !reflectStatic )
 		{
-			r3GetImpactDrift( context, hitA )->blockedForContact = true;
-			r3ImpactState( context, hitA )->flags |= r3_hadTimeOfImpact;
-			r3UpdateImpactProxy( context, &broadPhase, hitA, remaining );
+			r3HoldImpactComponent( context, &broadPhase, hitA, candidates, remaining );
 		}
 		else
 		{
@@ -1699,13 +1894,6 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepInde
 				kinematic && ( wallImpact.friction > 0.0 || wallImpact.rollingLength > 0.0 );
 			r3BodySim* simA = r3ImpactSim( context, hitA );
 			r3Vec3d incoming = r3SpatialMomentum( simA->momentum );
-			r3Vec3d wallVelocity = { 0 };
-			if ( kinematic )
-			{
-				const r3BodySim* wall =
-					r3GetBodySim( world, world->bodies.data + impact.shapeB->bodyId );
-				wallVelocity = r3VelocityFromMomentum( wall->momentum, world->speedOfLight );
-			}
 			if ( wallMaterial )
 			{
 				r3GetImpactDrift( context, hitA )->splitSpinDrift = true;
@@ -1721,13 +1909,13 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepInde
 					// The material response uses the same effective energy as the
 					// audit. Reflect the spin-inclusive four-momentum, then recover
 					// the translational shell with spin and heat stored separately.
-					r3Vec3d normal = r3Scale3d( -1.0, impact.cast.normal );
 					r3Vec4d before = r3MomentumWithSpin( simA->momentum, mass * c, spin, c );
 					r3Vec4d after;
 					double internalGrowth;
-					if ( r3ReflectLabWallMomentum(
-							 world, impact.restitution, normal, r3Dot3d( wallVelocity, normal ),
-							 mass + ( spin / c ) / c, before, &after, &internalGrowth ) )
+					if ( r3ReflectLabWallMomentum( world, impact.restitution, wallImpact.wallNormal,
+												   wallImpact.wallNormalSpeed,
+												   mass + ( spin / c ) / c, before, &after,
+												   &internalGrowth ) )
 					{
 						heatA =
 							internalGrowth > 0.0
@@ -1744,7 +1932,7 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepInde
 			if ( kinematic && context->energyBudgets != NULL )
 			{
 				r3ImpactBudget( context, hitA )->legacy.externalWork +=
-					r3Dot3d( normalDelta, wallVelocity );
+					r3Dot3d( normalDelta, wallImpact.wallNormal ) * wallImpact.wallNormalSpeed;
 			}
 
 			r3SetImpactMomentum( context, hitA, outgoingA, heatA );
@@ -1757,7 +1945,8 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepInde
 					.b = { .body = body, .sim = sim, .state = r3ImpactState( context, hitA ) },
 					.normal = r3Scale3d( -1.0, impact.cast.normal ),
 				};
-				double normalImpulse = r3Dot3d( normal.normal, normalDelta );
+				double normalImpulse =
+					r3Dot3d( wallImpact.wallNormal, normalDelta ) / wallImpact.wallAllowedLength;
 				r3SolveSweptWallMaterial(
 					world, &normal, normalImpulse, wallImpact.wallAnchor,
 					r3Vec3From3d( impact.cast.point ), wallImpact.conveyor, wallImpact.friction,
@@ -1774,6 +1963,10 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepInde
 		}
 	}
 	r3DynamicTree_Destroy( &broadPhase.tree );
+	if ( wallSkips != NULL )
+	{
+		r3StackFree( &world->stack, wallSkips );
+	}
 	r3StackFree( &world->stack, groupSlots );
 	r3StackFree( &world->stack, proxyIds );
 	r3StackFree( &world->stack, candidates );
@@ -1782,10 +1975,12 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepInde
 	for ( int k = 0; k < r3ImpactActiveCount( context, awakeCount ); ++k )
 	{
 		int i = r3ImpactActiveIndex( context, awakeCount, k );
-		if ( r3GetImpactDrift( context, i )->shape != NULL )
+		if ( r3GetImpactDrift( context, i )->integrated )
 		{
 			r3BodyState* state = r3ImpactState( context, i );
-			if ( i >= awakeCount || r3GetImpactDrift( context, i )->splitSpinDrift )
+			if ( !( r3GetImpactDrift( context, i )->blockedForContact &&
+					r3GetImpactDrift( context, i )->constrained ) &&
+				 ( i >= awakeCount || r3GetImpactDrift( context, i )->splitSpinDrift ) )
 			{
 				r3AdvanceImpactSpin( context, i );
 			}

@@ -2802,6 +2802,584 @@ static int FilterJointSweptImpactTest( void )
 	return 0;
 }
 
+static int LinearLockContactAndJointTest( void )
+{
+	// 1. Sloped static wall CCD reflection with linearZ lock preserves pz == 0 and energy.
+	{
+		r3WorldDef def = ImpactWorldDef();
+		def.relativityFallbackPolicy = r3_relativityFallbackStrict;
+		def.enableEnergyAccounting = true;
+		r3WorldId world = r3CreateWorld( &def );
+
+		r3BodyDef wallDef = r3DefaultBodyDef();
+		wallDef.position = (r3Pos){ 1.0, 0.0, 0.0 };
+		wallDef.rotation = r3MakeQuatFromAxisAngle( r3Vec3_axisY, 0.25f * R3_PI );
+		r3BodyId wall = r3CreateBody( world, &wallDef );
+		r3ShapeDef shapeDef = r3DefaultShapeDef();
+		shapeDef.baseMaterial.friction = 0.0f;
+		shapeDef.baseMaterial.restitution = 1.0f;
+		r3BoxHull box = r3MakeBoxHull( 0.2f, 2.0f, 2.0f );
+		r3CreateHullShape( wall, &shapeDef, &box.base );
+
+		r3BodyDef moverDef = r3DefaultBodyDef();
+		moverDef.type = r3_dynamicBody;
+		moverDef.position = (r3Pos){ -3.0, 0.0, 0.0 };
+		moverDef.linearVelocity = (r3Vec3){ 40.0f, 0.0f, 6.0f };
+		moverDef.isBullet = true;
+		r3BodyId mover = r3CreateBody( world, &moverDef );
+		shapeDef.density = 1.0f;
+		shapeDef.enableHitEvents = true;
+		r3Sphere sphere = { .radius = 0.5f };
+		r3CreateSphereShape( mover, &shapeDef, &sphere );
+		r3EnergyMomentumV1 beforeLock = r3Body_GetEnergyMomentumV1( mover );
+		r3Body_SetMotionLocks( mover, (r3MotionLocks){ .linearZ = true } );
+		r3EnergyMomentumV1 afterLock = r3Body_GetEnergyMomentumV1( mover );
+		ENSURE( beforeLock.momentum[2] > 1.0 && afterLock.momentum[2] == 0.0 );
+		ENSURE( beforeLock.momentum[0] == afterLock.momentum[0] );
+
+		r3World_Step( world, 0.2f, 4 );
+		r3RelativityFallbackReport report = r3World_GetRelativityFallbackReport( world );
+		for ( int i = 0; i < r3_relativityFallbackReasonCount; ++i )
+		{
+			ENSURE( report.entries[i].classicalCount == 0 && report.entries[i].skippedCount == 0 );
+		}
+		r3Vec3 v = r3Body_GetLinearVelocity( mover );
+		ENSURE( v.x < -39.0f );
+		ENSURE_SMALL( v.z, 1e-6 );
+		ENSURE_SMALL( r3Body_GetEnergyMomentumV1( mover ).momentum[2], 1e-9 );
+		ENSURE_SMALL( r3Body_GetPosition( mover ).z, 1e-6 );
+		r3EnergyAuditV1 audit = r3World_GetEnergyAuditV1( world );
+		ENSURE( audit.valid );
+		ENSURE_SMALL( audit.unresolvedEnergy, 1e-8 );
+		ENSURE( r3World_GetContactEvents( world ).hitCount == 1 );
+		r3DestroyWorld( world );
+	}
+
+	// 2. Moving kinematic wall CCD with linearZ lock + friction/conveyor/rolling + energy audit.
+	{
+		r3WorldDef def = ImpactWorldDef();
+		def.relativityFallbackPolicy = r3_relativityFallbackStrict;
+		def.enableEnergyAccounting = true;
+		r3WorldId world = r3CreateWorld( &def );
+
+		r3BodyDef wallDef = r3DefaultBodyDef();
+		wallDef.type = r3_kinematicBody;
+		wallDef.position = (r3Pos){ 0.0, 0.0, 0.0 };
+		wallDef.linearVelocity = (r3Vec3){ 5.0f, 0.0f, 0.0f };
+		r3BodyId wall = r3CreateBody( world, &wallDef );
+		r3ShapeDef shapeDef = r3DefaultShapeDef();
+		shapeDef.baseMaterial.restitution = 0.5f;
+		shapeDef.baseMaterial.friction = 0.3f;
+		shapeDef.baseMaterial.rollingResistance = 0.005f;
+		shapeDef.baseMaterial.tangentVelocity = (r3Vec3){ 0.0f, 3.0f, 0.0f };
+		r3Sphere sphere = { .radius = 0.5f };
+		r3CreateSphereShape( wall, &shapeDef, &sphere );
+
+		r3BodyDef moverDef = r3DefaultBodyDef();
+		moverDef.type = r3_dynamicBody;
+		moverDef.position = (r3Pos){ -4.0, 0.0, 0.0 };
+		moverDef.linearVelocity = (r3Vec3){ 40.0f, 0.0f, 0.0f };
+		moverDef.motionLocks.linearZ = true;
+		r3BodyId mover = r3CreateBody( world, &moverDef );
+		shapeDef.density = 1.0f;
+		shapeDef.baseMaterial.tangentVelocity = r3Vec3_zero;
+		shapeDef.enableHitEvents = true;
+		r3CreateSphereShape( mover, &shapeDef, &sphere );
+
+		r3World_Step( world, 0.2f, 4 );
+		r3RelativityFallbackReport report = r3World_GetRelativityFallbackReport( world );
+		for ( int i = 0; i < r3_relativityFallbackReasonCount; ++i )
+		{
+			ENSURE( report.entries[i].classicalCount == 0 && report.entries[i].skippedCount == 0 );
+		}
+		r3Vec3 v = r3Body_GetLinearVelocity( mover );
+		ENSURE( v.x < -10.0f );
+		ENSURE( v.y > 0.5f );
+		ENSURE_SMALL( v.z, 1e-6 );
+		ENSURE( r3LengthSquared( r3Body_GetAngularVelocity( mover ) ) > 0.0f );
+		ENSURE( r3Body_GetInternalEnergy( mover ) > 0.0 );
+		r3EnergyAuditV1 audit = r3World_GetEnergyAuditV1( world );
+		ENSURE( audit.valid );
+		ENSURE( audit.heatAdded > 0.0 );
+		ENSURE_SMALL( audit.unresolvedEnergy, 1e-8 );
+		ENSURE( r3World_GetContactEvents( world ).hitCount == 1 );
+		r3DestroyWorld( world );
+	}
+
+	// 3. Persistent off-center contact + distance joint with linearZ lock.
+	{
+		r3WorldDef def = ImpactWorldDef();
+		def.relativityFallbackPolicy = r3_relativityFallbackStrict;
+		def.enableEnergyAccounting = true;
+		def.enableContinuous = false;
+		r3WorldId world = r3CreateWorld( &def );
+
+		r3BodyDef staticDef = r3DefaultBodyDef();
+		r3BodyId ground = r3CreateBody( world, &staticDef );
+		r3ShapeDef shapeDef = r3DefaultShapeDef();
+		shapeDef.baseMaterial.restitution = 0.0f;
+		shapeDef.baseMaterial.friction = 0.2f;
+		r3BoxHull floorBox = r3MakeBoxHull( 4.0f, 0.5f, 4.0f );
+		r3CreateHullShape( ground, &shapeDef, &floorBox.base );
+
+		staticDef.position = (r3Pos){ 2.0, 2.0, 2.0 };
+		r3BodyId anchor = r3CreateBody( world, &staticDef );
+
+		r3BodyDef boxDef = r3DefaultBodyDef();
+		boxDef.type = r3_dynamicBody;
+		boxDef.position = (r3Pos){ 0.0, 0.95, 0.0 };
+		boxDef.linearVelocity = (r3Vec3){ 0.0f, -4.0f, 0.0f };
+		boxDef.rotation = r3MakeQuatFromAxisAngle( r3Vec3_axisX, 0.2f );
+		boxDef.motionLocks.linearZ = true;
+		r3BodyId boxBody = r3CreateBody( world, &boxDef );
+		shapeDef.density = 1.0f;
+		r3BoxHull bodyHull = r3MakeBoxHull( 0.5f, 0.5f, 0.5f );
+		r3CreateHullShape( boxBody, &shapeDef, &bodyHull.base );
+
+		r3DistanceJointDef joint = r3DefaultDistanceJointDef();
+		joint.base.bodyIdA = anchor;
+		joint.base.bodyIdB = boxBody;
+		joint.length = 2.0f;
+		joint.enableSpring = true;
+		joint.hertz = 4.0f;
+		joint.dampingRatio = 0.5f;
+		r3CreateDistanceJoint( world, &joint );
+
+		for ( int s = 0; s < 16; ++s )
+		{
+			r3World_Step( world, 1.0f / 60.0f, 4 );
+			r3RelativityFallbackReport report = r3World_GetRelativityFallbackReport( world );
+			for ( int i = 0; i < r3_relativityFallbackReasonCount; ++i )
+			{
+				ENSURE( report.entries[i].classicalCount == 0 &&
+						report.entries[i].skippedCount == 0 );
+			}
+		}
+		ENSURE_SMALL( r3Body_GetPosition( boxBody ).z, 1e-6 );
+		ENSURE_SMALL( r3Body_GetEnergyMomentumV1( boxBody ).momentum[2], 1e-9 );
+		ENSURE( r3Body_GetPosition( boxBody ).y > 0.7 );
+		ENSURE( r3LengthSquared( r3Body_GetAngularVelocity( boxBody ) ) > 0.0f );
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
+static int CoupledContactJointTest( void )
+{
+	// 1. Coupled contact + distance joint island solves together without fallback.
+	{
+		r3WorldDef def = ImpactWorldDef();
+		def.relativityFallbackPolicy = r3_relativityFallbackStrict;
+		def.gravityModel = r3_gravityModelUniformForce;
+		def.gravity = (r3Vec3){ 0.0f, -10.0f, 0.0f };
+		def.enableEnergyAccounting = true;
+		r3WorldId world = r3CreateWorld( &def );
+
+		r3BodyDef staticDef = r3DefaultBodyDef();
+		r3BodyId ground = r3CreateBody( world, &staticDef );
+		r3ShapeDef shapeDef = r3DefaultShapeDef();
+		shapeDef.baseMaterial.friction = 0.3f;
+		r3BoxHull floorBox = r3MakeBoxHull( 6.0f, 0.5f, 6.0f );
+		r3CreateHullShape( ground, &shapeDef, &floorBox.base );
+
+		staticDef.position = (r3Pos){ 0.0, 3.0, 0.0 };
+		r3BodyId pivot = r3CreateBody( world, &staticDef );
+
+		r3BodyDef ballDef = r3DefaultBodyDef();
+		ballDef.type = r3_dynamicBody;
+		ballDef.position = (r3Pos){ 0.0, 1.0, 0.0 };
+		ballDef.linearVelocity = (r3Vec3){ 4.0f, -2.0f, 0.0f };
+		r3BodyId a = r3CreateBody( world, &ballDef );
+		shapeDef.density = 1.0f;
+		r3Sphere sphere = { .radius = 0.5f };
+		r3CreateSphereShape( a, &shapeDef, &sphere );
+
+		ballDef.position = (r3Pos){ 2.0, 1.0, 0.0 };
+		ballDef.linearVelocity = r3Vec3_zero;
+		r3BodyId b = r3CreateBody( world, &ballDef );
+		r3CreateSphereShape( b, &shapeDef, &sphere );
+
+		r3DistanceJointDef joint = r3DefaultDistanceJointDef();
+		joint.base.bodyIdA = pivot;
+		joint.base.bodyIdB = a;
+		joint.length = 2.0f;
+		r3CreateDistanceJoint( world, &joint );
+
+		joint.base.bodyIdA = a;
+		joint.base.bodyIdB = b;
+		joint.length = 2.0f;
+		r3CreateDistanceJoint( world, &joint );
+
+		for ( int s = 0; s < 30; ++s )
+		{
+			r3World_Step( world, 1.0f / 60.0f, 4 );
+			r3RelativityFallbackReport report = r3World_GetRelativityFallbackReport( world );
+			for ( int i = 0; i < r3_relativityFallbackReasonCount; ++i )
+			{
+				ENSURE( report.entries[i].classicalCount == 0 &&
+						report.entries[i].skippedCount == 0 );
+			}
+		}
+		ENSURE( r3Body_GetPosition( a ).y >= 0.95 );
+		ENSURE( r3Body_GetPosition( b ).y >= 0.95 );
+		ENSURE( r3Body_GetLinearVelocity( b ).x > 0.5f );
+		double span =
+			r3Distance( r3ToVec3( r3Body_GetPosition( a ) ), r3ToVec3( r3Body_GetPosition( b ) ) );
+		ENSURE_SMALL( span - 2.0, 0.05 );
+		r3DestroyWorld( world );
+	}
+
+	// 2. Swept impact on a jointed body wakes a sleeping partner and shares momentum via handoff.
+	{
+		for ( int sleeping = 0; sleeping < 2; ++sleeping )
+		{
+			r3WorldDef def = ImpactWorldDef();
+			def.relativityFallbackPolicy = r3_relativityFallbackStrict;
+			def.enableSleep = true;
+			r3WorldId world = r3CreateWorld( &def );
+
+			r3BodyDef staticDef = r3DefaultBodyDef();
+			staticDef.position = (r3Pos){ 4.0, 0.0, 0.0 };
+			r3BodyId wall = r3CreateBody( world, &staticDef );
+			r3ShapeDef shapeDef = r3DefaultShapeDef();
+			shapeDef.baseMaterial.restitution = 0.0f;
+			r3Sphere sphere = { .radius = 0.5f };
+			r3CreateSphereShape( wall, &shapeDef, &sphere );
+
+			r3BodyDef bodyDef = r3DefaultBodyDef();
+			bodyDef.type = r3_dynamicBody;
+			bodyDef.position = (r3Pos){ 0.0, 0.0, 0.0 };
+			bodyDef.linearVelocity = (r3Vec3){ 30.0f, 0.0f, 0.0f };
+			r3BodyId lead = r3CreateBody( world, &bodyDef );
+			shapeDef.density = 1.0f;
+			r3CreateSphereShape( lead, &shapeDef, &sphere );
+
+			bodyDef.position = (r3Pos){ -2.0, 0.0, 0.0 };
+			bodyDef.linearVelocity = sleeping ? r3Vec3_zero : (r3Vec3){ 30.0f, 0.0f, 0.0f };
+			bodyDef.isAwake = sleeping == 0;
+			r3BodyId partner = r3CreateBody( world, &bodyDef );
+			r3CreateSphereShape( partner, &shapeDef, &sphere );
+
+			r3DistanceJointDef joint = r3DefaultDistanceJointDef();
+			joint.base.bodyIdA = lead;
+			joint.base.bodyIdB = partner;
+			joint.length = 2.0f;
+			r3CreateDistanceJoint( world, &joint );
+
+			r3World_Step( world, 0.2f, 4 );
+			ENSURE( r3Body_IsAwake( partner ) );
+			ENSURE( r3Body_GetPosition( lead ).x <= 3.05 );
+			r3RelativityFallbackReport report = r3World_GetRelativityFallbackReport( world );
+			for ( int i = 0; i < r3_relativityFallbackReasonCount; ++i )
+			{
+				ENSURE( report.entries[i].classicalCount == 0 &&
+						report.entries[i].skippedCount == 0 );
+			}
+
+			r3World_Step( world, 1.0f / 60.0f, 4 );
+			ENSURE( r3Body_GetPosition( lead ).x <= 3.05 );
+			ENSURE( r3Body_GetLinearVelocity( lead ).x < 5.0f );
+			r3DestroyWorld( world );
+		}
+	}
+
+	// 3. Jointed dynamic body struck by moving kinematic wall resolves natively with energy audit.
+	{
+		r3WorldDef def = ImpactWorldDef();
+		def.relativityFallbackPolicy = r3_relativityFallbackStrict;
+		def.enableEnergyAccounting = true;
+		r3WorldId world = r3CreateWorld( &def );
+
+		r3BodyDef staticDef = r3DefaultBodyDef();
+		staticDef.position = (r3Pos){ 0.0, 2.0, 0.0 };
+		r3BodyId anchor = r3CreateBody( world, &staticDef );
+
+		r3BodyDef bobDef = r3DefaultBodyDef();
+		bobDef.type = r3_dynamicBody;
+		bobDef.position = (r3Pos){ 0.0, 0.0, 0.0 };
+		r3BodyId bob = r3CreateBody( world, &bobDef );
+		r3ShapeDef shapeDef = r3DefaultShapeDef();
+		shapeDef.density = 1.0f;
+		shapeDef.baseMaterial.restitution = 0.8f;
+		shapeDef.baseMaterial.friction = 0.3f;
+		shapeDef.enableHitEvents = true;
+		r3Sphere sphere = { .radius = 0.5f };
+		r3CreateSphereShape( bob, &shapeDef, &sphere );
+
+		r3BodyDef partnerDef = r3DefaultBodyDef();
+		partnerDef.type = r3_dynamicBody;
+		partnerDef.position = (r3Pos){ 0.0, 2.0, 2.0 };
+		r3BodyId partner = r3CreateBody( world, &partnerDef );
+		r3CreateSphereShape( partner, &shapeDef, &sphere );
+
+		r3DistanceJointDef joint = r3DefaultDistanceJointDef();
+		joint.base.bodyIdA = anchor;
+		joint.base.bodyIdB = bob;
+		joint.length = 2.0f;
+		r3CreateDistanceJoint( world, &joint );
+
+		joint.base.bodyIdA = bob;
+		joint.base.bodyIdB = partner;
+		joint.length = sqrtf( 8.0f );
+		r3CreateDistanceJoint( world, &joint );
+
+		r3BodyDef paddleDef = r3DefaultBodyDef();
+		paddleDef.type = r3_kinematicBody;
+		paddleDef.position = (r3Pos){ -2.5, 0.0, 0.0 };
+		paddleDef.linearVelocity = (r3Vec3){ 25.0f, 0.0f, 0.0f };
+		r3BodyId paddle = r3CreateBody( world, &paddleDef );
+		r3BoxHull box = r3MakeBoxHull( 0.5f, 1.0f, 1.0f );
+		r3CreateHullShape( paddle, &shapeDef, &box.base );
+
+		r3World_Step( world, 0.08f, 4 );
+		r3RelativityFallbackReport report = r3World_GetRelativityFallbackReport( world );
+		for ( int i = 0; i < r3_relativityFallbackReasonCount; ++i )
+		{
+			ENSURE( report.entries[i].classicalCount == 0 && report.entries[i].skippedCount == 0 );
+		}
+		ENSURE( r3World_GetContactEvents( world ).hitCount >= 1 );
+		ENSURE( r3Length( r3Body_GetLinearVelocity( bob ) ) > 10.0f );
+		ENSURE( r3Body_GetLinearVelocity( bob ).x > 5.0f );
+		ENSURE( r3Length( r3Body_GetLinearVelocity( partner ) ) > 0.5f );
+		r3EnergyAuditV1 audit = r3World_GetEnergyAuditV1( world );
+		ENSURE( audit.valid && audit.externalWork > 0.0 && audit.heatAdded > 0.0 );
+		ENSURE_SMALL( audit.unresolvedEnergy, 1e-8 );
+		r3DestroyWorld( world );
+	}
+
+	// 4. Breakable joint in a coupled contact+joint island triggers on the step contact loads it.
+	{
+		r3WorldDef def = ImpactWorldDef();
+		def.relativityFallbackPolicy = r3_relativityFallbackStrict;
+		def.enableContinuous = false;
+		r3WorldId world = r3CreateWorld( &def );
+
+		r3BodyDef staticDef = r3DefaultBodyDef();
+		r3BodyId ground = r3CreateBody( world, &staticDef );
+		r3ShapeDef shapeDef = r3DefaultShapeDef();
+		r3BoxHull floorBox = r3MakeBoxHull( 4.0f, 0.5f, 4.0f );
+		r3CreateHullShape( ground, &shapeDef, &floorBox.base );
+
+		staticDef.position = (r3Pos){ 0.0, 3.0, 0.0 };
+		r3BodyId anchor = r3CreateBody( world, &staticDef );
+
+		r3BodyDef ballDef = r3DefaultBodyDef();
+		ballDef.type = r3_dynamicBody;
+		ballDef.position = (r3Pos){ 0.0, 0.99, 0.0 };
+		ballDef.linearVelocity = (r3Vec3){ 0.0f, -10.0f, 0.0f };
+		r3BodyId ball = r3CreateBody( world, &ballDef );
+		shapeDef.density = 1.0f;
+		r3Sphere sphere = { .radius = 0.5f };
+		r3CreateSphereShape( ball, &shapeDef, &sphere );
+
+		r3DistanceJointDef joint = r3DefaultDistanceJointDef();
+		joint.base.bodyIdA = anchor;
+		joint.base.bodyIdB = ball;
+		joint.length = 2.0f;
+		joint.base.forceThreshold = 1.0f;
+		r3CreateDistanceJoint( world, &joint );
+
+		r3World_Step( world, 1.0f / 60.0f, 4 );
+		ENSURE( r3World_GetJointEvents( world ).count == 1 );
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
+static int DynamicPairRollingAndConveyorTest( void )
+{
+	// 1. Dynamic-dynamic rolling resistance conserves four-momentum and turns spin into heat.
+	{
+		double referenceEnergyChange = 0.0;
+		double referenceUnresolved = 0.0;
+		for ( int trial = 0; trial < 2; ++trial )
+		{
+			r3WorldDef def = ImpactWorldDef();
+			def.relativityFallbackPolicy = r3_relativityFallbackStrict;
+			def.enableEnergyAccounting = true;
+			def.enableContinuous = false;
+			r3WorldId world = r3CreateWorld( &def );
+
+			r3ShapeDef shapeDef = r3DefaultShapeDef();
+			shapeDef.density = 1.0f;
+			shapeDef.baseMaterial.friction = 0.0f;
+			shapeDef.baseMaterial.rollingResistance = trial == 0 ? 0.0f : 0.3f;
+			r3Sphere sphere = { .radius = 0.5f };
+
+			r3BodyDef defA = r3DefaultBodyDef();
+			defA.type = r3_dynamicBody;
+			defA.position = (r3Pos){ 0.0, 0.0, 0.0 };
+			defA.linearVelocity = (r3Vec3){ 20.0f, 0.2f, 0.0f };
+			defA.angularVelocity = (r3Vec3){ 0.0f, 0.0f, 12.0f };
+			r3BodyId a = r3CreateBody( world, &defA );
+			r3CreateSphereShape( a, &shapeDef, &sphere );
+
+			r3BodyDef defB = r3DefaultBodyDef();
+			defB.type = r3_dynamicBody;
+			defB.position = (r3Pos){ 0.0, 0.99, 0.0 };
+			defB.linearVelocity = (r3Vec3){ 20.0f, -0.2f, 0.0f };
+			defB.angularVelocity = (r3Vec3){ 0.0f, 0.0f, -8.0f };
+			r3BodyId b = r3CreateBody( world, &defB );
+			r3CreateSphereShape( b, &shapeDef, &sphere );
+
+			float initialDeltaSpin =
+				fabsf( r3Body_GetAngularVelocity( b ).z - r3Body_GetAngularVelocity( a ).z );
+			r3World_Step( world, 1.0f / 60.0f, 1 );
+			r3RelativityFallbackReport report = r3World_GetRelativityFallbackReport( world );
+			for ( int i = 0; i < r3_relativityFallbackReasonCount; ++i )
+			{
+				ENSURE( report.entries[i].classicalCount == 0 &&
+						report.entries[i].skippedCount == 0 );
+			}
+			r3EnergyAuditV1 audit = r3World_GetEnergyAuditV1( world );
+			ENSURE( audit.valid );
+			for ( int axis = 0; axis < 3; ++axis )
+			{
+				ENSURE_SMALL( audit.after.momentum[axis] - audit.before.momentum[axis], 1e-9 );
+			}
+			if ( trial == 0 )
+			{
+				referenceEnergyChange = audit.energyChange;
+				referenceUnresolved = audit.unresolvedEnergy;
+			}
+			else
+			{
+				float finalDeltaSpin =
+					fabsf( r3Body_GetAngularVelocity( b ).z - r3Body_GetAngularVelocity( a ).z );
+				ENSURE( finalDeltaSpin < initialDeltaSpin - 0.1f );
+				ENSURE( audit.heatAdded > 0.0 );
+				// Spin, inertia and the orientation used by the audit are floats.
+				ENSURE_SMALL( audit.energyChange - referenceEnergyChange, 2e-6 );
+				ENSURE_SMALL( audit.unresolvedEnergy - referenceUnresolved, 2e-6 );
+			}
+			r3DestroyWorld( world );
+		}
+	}
+
+	// 2. Dynamic-dynamic conveyor drive conserves spatial momentum and audits drive work + heat.
+	{
+		double referenceEnergyChange = 0.0;
+		double referenceUnresolved = 0.0;
+		for ( int trial = 0; trial < 2; ++trial )
+		{
+			r3WorldDef def = ImpactWorldDef();
+			def.relativityFallbackPolicy = r3_relativityFallbackStrict;
+			def.enableEnergyAccounting = true;
+			def.enableContinuous = false;
+			r3WorldId world = r3CreateWorld( &def );
+
+			r3ShapeDef shapeDef = r3DefaultShapeDef();
+			shapeDef.density = 1.0f;
+			shapeDef.baseMaterial.friction = trial == 0 ? 0.0f : 0.6f;
+			r3Sphere sphere = { .radius = 0.5f };
+
+			r3BodyDef defA = r3DefaultBodyDef();
+			defA.type = r3_dynamicBody;
+			defA.position = (r3Pos){ 0.0, 0.0, 0.0 };
+			defA.linearVelocity = (r3Vec3){ 15.0f, 0.4f, 0.0f };
+			r3BodyId a = r3CreateBody( world, &defA );
+			shapeDef.baseMaterial.tangentVelocity = (r3Vec3){ 6.0f, 0.0f, 0.0f };
+			r3CreateSphereShape( a, &shapeDef, &sphere );
+
+			r3BodyDef defB = r3DefaultBodyDef();
+			defB.type = r3_dynamicBody;
+			defB.position = (r3Pos){ 0.0, 0.99, 0.0 };
+			defB.linearVelocity = (r3Vec3){ 15.0f, -0.4f, 0.0f };
+			r3BodyId b = r3CreateBody( world, &defB );
+			shapeDef.baseMaterial.tangentVelocity = r3Vec3_zero;
+			r3CreateSphereShape( b, &shapeDef, &sphere );
+
+			r3World_Step( world, 1.0f / 60.0f, 1 );
+			r3RelativityFallbackReport report = r3World_GetRelativityFallbackReport( world );
+			for ( int i = 0; i < r3_relativityFallbackReasonCount; ++i )
+			{
+				ENSURE( report.entries[i].classicalCount == 0 &&
+						report.entries[i].skippedCount == 0 );
+			}
+			r3EnergyAuditV1 audit = r3World_GetEnergyAuditV1( world );
+			ENSURE( audit.valid );
+			for ( int axis = 0; axis < 3; ++axis )
+			{
+				ENSURE_SMALL( audit.after.momentum[axis] - audit.before.momentum[axis], 1e-9 );
+			}
+			if ( trial == 0 )
+			{
+				referenceEnergyChange = audit.energyChange;
+				referenceUnresolved = audit.unresolvedEnergy;
+			}
+			else
+			{
+				ENSURE( r3Body_GetLinearVelocity( b ).x > 15.1f );
+				ENSURE( r3Body_GetLinearVelocity( a ).x < 14.9f );
+				ENSURE( audit.externalWork > 0.0 && audit.heatAdded > 0.0 );
+				ENSURE_SMALL( ( audit.energyChange - referenceEnergyChange ) - audit.externalWork,
+							  2e-6 );
+				ENSURE_SMALL( audit.unresolvedEnergy - referenceUnresolved, 2e-6 );
+			}
+			r3DestroyWorld( world );
+		}
+	}
+
+	// 3. Static support rolling resistance + conveyor drive in strict SR.
+	{
+		double referenceEnergyChange = 0.0;
+		double referenceUnresolved = 0.0;
+		for ( int trial = 0; trial < 2; ++trial )
+		{
+			r3WorldDef def = ImpactWorldDef();
+			def.relativityFallbackPolicy = r3_relativityFallbackStrict;
+			def.enableEnergyAccounting = true;
+			def.enableContinuous = false;
+			r3WorldId world = r3CreateWorld( &def );
+
+			r3BodyDef groundDef = r3DefaultBodyDef();
+			r3BodyId ground = r3CreateBody( world, &groundDef );
+			r3ShapeDef shapeDef = r3DefaultShapeDef();
+			shapeDef.baseMaterial.friction = trial == 0 ? 0.0f : 0.5f;
+			shapeDef.baseMaterial.rollingResistance = trial == 0 ? 0.0f : 0.3f;
+			shapeDef.baseMaterial.tangentVelocity = (r3Vec3){ 7.0f, 0.0f, 0.0f };
+			r3BoxHull floorBox = r3MakeBoxHull( 4.0f, 0.5f, 4.0f );
+			r3CreateHullShape( ground, &shapeDef, &floorBox.base );
+
+			r3BodyDef ballDef = r3DefaultBodyDef();
+			ballDef.type = r3_dynamicBody;
+			ballDef.position = (r3Pos){ 0.0, 0.99, 0.0 };
+			ballDef.linearVelocity = (r3Vec3){ 0.0f, -2.0f, 0.0f };
+			ballDef.angularVelocity = (r3Vec3){ 0.0f, 0.0f, 10.0f };
+			r3BodyId ball = r3CreateBody( world, &ballDef );
+			shapeDef.density = 1.0f;
+			shapeDef.baseMaterial.tangentVelocity = r3Vec3_zero;
+			r3Sphere sphere = { .radius = 0.5f };
+			r3CreateSphereShape( ball, &shapeDef, &sphere );
+
+			r3World_Step( world, 1.0f / 60.0f, 1 );
+			r3RelativityFallbackReport report = r3World_GetRelativityFallbackReport( world );
+			for ( int i = 0; i < r3_relativityFallbackReasonCount; ++i )
+			{
+				ENSURE( report.entries[i].classicalCount == 0 &&
+						report.entries[i].skippedCount == 0 );
+			}
+			r3EnergyAuditV1 audit = r3World_GetEnergyAuditV1( world );
+			ENSURE( audit.valid );
+			if ( trial == 0 )
+			{
+				referenceEnergyChange = audit.energyChange;
+				referenceUnresolved = audit.unresolvedEnergy;
+			}
+			else
+			{
+				ENSURE( r3Body_GetLinearVelocity( ball ).x > 0.05f );
+				ENSURE( audit.externalWork > 0.0 && audit.heatAdded > 0.0 );
+				ENSURE_SMALL( ( audit.energyChange - referenceEnergyChange ) - audit.externalWork,
+							  2e-6 );
+				ENSURE_SMALL( audit.unresolvedEnergy - referenceUnresolved, 2e-6 );
+			}
+			r3DestroyWorld( world );
+		}
+	}
+	return 0;
+}
+
 int RelativisticImpactTest( void )
 {
 	RUN_SUBTEST( ScalarBoostedObliqueTest );
@@ -2854,5 +3432,8 @@ int RelativisticImpactTest( void )
 	RUN_SUBTEST( SweptFrictionHandoffTest );
 	RUN_SUBTEST( PreSolveSweptImpactTest );
 	RUN_SUBTEST( FilterJointSweptImpactTest );
+	RUN_SUBTEST( LinearLockContactAndJointTest );
+	RUN_SUBTEST( CoupledContactJointTest );
+	RUN_SUBTEST( DynamicPairRollingAndConveyorTest );
 	return 0;
 }

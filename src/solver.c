@@ -446,7 +446,7 @@ static void r3IntegratePositionsTask( r3SolverBlock block, r3StepContext* contex
 		{
 			const r3Body* body = world->bodies.data + sim->bodyId;
 			useRestSpin = body->type == r3_dynamicBody;
-			if ( context->impactDrifts == NULL || context->impactDrifts[i].shape == NULL )
+			if ( context->impactDrifts == NULL || !context->impactDrifts[i].integrated )
 			{
 				r3SyncRelativisticSolverVelocity( world, body, sim, state );
 				double c = world->speedOfLight;
@@ -476,7 +476,10 @@ static void r3IntegratePositionsTask( r3SolverBlock block, r3StepContext* contex
 				sim->properTime += elapsed;
 				if ( useRestSpin )
 				{
-					spinTime = elapsed - context->impactDrifts[i].spinDriftTime;
+					const r3ImpactDrift* drift = context->impactDrifts + i;
+					spinTime = drift->blockedForContact && drift->constrained
+								   ? 0.0
+								   : elapsed - drift->spinDriftTime;
 				}
 			}
 			if ( useRestSpin && body->mass > 0.0f )
@@ -594,7 +597,7 @@ static void r3SolveJointsTask( r3SolverBlock block, r3StepContext* context, bool
 	for ( int i = block.startIndex; i < block.startIndex + block.count; ++i )
 	{
 		r3JointSim* joint = joints + i;
-		r3SolveJoint( joint, context, useBias );
+		r3SolveGraphJoint( joint, context, useBias );
 
 		if ( r3JointSolverAuthorized( joint, context->world->relativityMode ) && useBias &&
 			 ( joint->forceThreshold < FLT_MAX || joint->torqueThreshold < FLT_MAX ) &&
@@ -1861,6 +1864,7 @@ static void r3SolverTask( void* taskContext )
 				graphSyncIndex += 1;
 			}
 
+			r3RelaxRelativisticContactJoints( context );
 			profile->relaxImpulses += r3GetMillisecondsAndReset( &ticks );
 		}
 
@@ -2092,10 +2096,10 @@ void r3Solve( r3World* world, r3StepContext* stepContext )
 
 		stepContext->sims = awakeSet->bodySims.data;
 		stepContext->states = awakeSet->bodyStates.data;
-		r3PrepareRelativisticNormals( stepContext );
 		if ( world->relativityMode == r3_relativitySpecial )
 		{
 			r3PrepareJointFallbacks( world );
+			r3PrepareRelativisticNormals( stepContext );
 		}
 
 		// count contacts, joints, and colors

@@ -726,12 +726,15 @@ typedef enum r3RelativityFallbackReason
 	r3_fallbackJointMasslessBody,
 	r3_fallbackJointUnsupportedType,
 	r3_fallbackContinuousPoseClamp,
+	/// A moving kinematic sweep required a blocked or superluminal velocity along the unlocked
+	/// axes. Both policies skip this overconstrained swept response.
+	r3_fallbackContinuousConstrainedKinematic,
 	r3_relativityFallbackReasonCount,
 } r3RelativityFallbackReason;
 
 /// A per-reason count and representative interaction from the most recent step.
 /// A contact or joint with multiple reasons contributes once to each applicable reason.
-/// Continuous pose clamps are counted once per moving body.
+/// Continuous responses are counted once per dynamic body and reason.
 typedef struct r3RelativityFallbackEntry
 {
 	int classicalCount;

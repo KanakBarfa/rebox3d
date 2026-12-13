@@ -297,6 +297,43 @@ static SrLane CreateLane( r3WorldId world, const r3MeshData* mesh, int index )
 	joint.length = 1.1f;
 	r3CreateDistanceJoint( world, &joint );
 
+	// Exercise coupled contact + distance joint, linear locks, and dynamic-dynamic
+	// rolling/conveyor materials in the multi-worker determinism check.
+	body = r3DefaultBodyDef();
+	body.type = r3_dynamicBody;
+	body.position = (r3Pos){ -3.5, 0.7, origin.z };
+	body.linearVelocity = (r3Vec3){ 0.5f, -2.0f, 0.0f };
+	body.motionLocks.linearZ = true;
+	r3BodyId jointed = r3CreateBody( world, &body );
+	shape.baseMaterial.rollingResistance = 0.2f;
+	shape.baseMaterial.friction = 0.4f;
+	r3CreateSphereShape( jointed, &shape, &ball );
+	joint.base.bodyIdA = terrainBody;
+	joint.base.bodyIdB = jointed;
+	joint.base.localFrameA.p = (r3Vec3){ -1.5f, 0.7f, 0.0f };
+	joint.base.localFrameB.p = r3Vec3_zero;
+	joint.base.forceThreshold = FLT_MAX;
+	joint.base.collideConnected = true;
+	joint.length = 2.0f;
+	r3CreateDistanceJoint( world, &joint );
+
+	body = r3DefaultBodyDef();
+	body.type = r3_dynamicBody;
+	body.position = (r3Pos){ 10.0, 0.0, origin.z };
+	body.linearVelocity = (r3Vec3){ 0.0f, 0.2f, 0.0f };
+	body.gravityScale = 0.0f;
+	r3BodyId lowerBall = r3CreateBody( world, &body );
+	shape.baseMaterial.tangentVelocity = (r3Vec3){ 2.0f, 0.0f, 0.0f };
+	r3CreateSphereShape( lowerBall, &shape, &ball );
+	body.position.y = 0.99;
+	body.linearVelocity = (r3Vec3){ 0.0f, -0.2f, 0.0f };
+	body.angularVelocity = (r3Vec3){ 0.0f, 0.0f, 5.0f };
+	r3BodyId upperBall = r3CreateBody( world, &body );
+	shape.baseMaterial.tangentVelocity = r3Vec3_zero;
+	r3CreateSphereShape( upperBall, &shape, &ball );
+	shape.baseMaterial.rollingResistance = 0.0f;
+	shape.baseMaterial.friction = 0.0f;
+
 	// These isolated lanes exercise the moving-wall material response in the
 	// same state, event, audit and fallback comparison as the other paths.
 	shape.baseMaterial.friction = 0.35f;
@@ -470,23 +507,38 @@ static int RunFallbackScene( SrStepSignature reference[3], int workers,
 		r3BodyDef body = r3DefaultBodyDef();
 		body.position.z = 8.0 * i;
 		body.type = r3_kinematicBody;
+		body.linearVelocity.x = 40.0f;
 		r3ShapeId target = r3CreateSphereShape( r3CreateBody( world, &body ), &shape, &ball );
 		body.type = r3_dynamicBody;
-		body.position.x = -4.0;
-		body.linearVelocity.x = 40.0f;
-		body.motionLocks.linearZ = true;
+		body.position.x = 4.0;
+		body.linearVelocity.x = 0.0f;
+		body.motionLocks.linearX = true;
 		body.isBullet = ( i & 1 ) == 0;
 		r3ShapeId bullet = r3CreateSphereShape( r3CreateBody( world, &body ), &shape, &ball );
 
-		body.motionLocks.linearZ = false;
-		body.type = r3_staticBody;
+		// Massless dynamic pair in contact triggers r3_fallbackContactMasslessBody,
+		// and a fast massless bullet triggers r3_fallbackContinuousPoseClamp.
+		body.motionLocks.linearX = false;
+		body.type = r3_kinematicBody;
 		body.position.x = -12.0;
 		body.linearVelocity = r3Vec3_zero;
 		body.isBullet = false;
 		r3CreateSphereShape( r3CreateBody( world, &body ), &shape, &ball );
+		shape.density = 0.0f;
 		body.type = r3_dynamicBody;
 		body.position.x = -12.8;
 		body.linearVelocity.x = 0.5f;
+		r3CreateSphereShape( r3CreateBody( world, &body ), &shape, &ball );
+
+		body.position.x = -36.0;
+		body.linearVelocity.x = 40.0f;
+		body.isBullet = true;
+		r3CreateSphereShape( r3CreateBody( world, &body ), &shape, &ball );
+		shape.density = 1.0f;
+		body.type = r3_staticBody;
+		body.position.x = -32.0;
+		body.linearVelocity = r3Vec3_zero;
+		body.isBullet = false;
 		r3CreateSphereShape( r3CreateBody( world, &body ), &shape, &ball );
 
 		body.type = r3_staticBody;
@@ -498,7 +550,6 @@ static int RunFallbackScene( SrStepSignature reference[3], int workers,
 		body.linearVelocity.x = 2.0f;
 		body.motionLocks.linearZ = true;
 		r3BodyId constrained = r3CreateBody( world, &body );
-		r3CreateSphereShape( constrained, &shape, &ball );
 		r3DistanceJointDef joint = r3DefaultDistanceJointDef();
 		joint.base.bodyIdA = anchor;
 		joint.base.bodyIdB = constrained;
@@ -520,9 +571,9 @@ static int RunFallbackScene( SrStepSignature reference[3], int workers,
 		{
 			bool strict = policy == r3_relativityFallbackStrict;
 			r3RelativityFallbackReason reasons[] = {
+				r3_fallbackContactMasslessBody,
+				r3_fallbackJointMasslessBody,
 				r3_fallbackContinuousPoseClamp,
-				r3_fallbackContactRollingResistance,
-				r3_fallbackJointLinearLock,
 			};
 			for ( int i = 0; i < ARRAY_COUNT( reasons ); ++i )
 			{
@@ -530,7 +581,9 @@ static int RunFallbackScene( SrStepSignature reference[3], int workers,
 				ENSURE( entry->classicalCount == ( strict ? 0 : laneCount ) );
 				ENSURE( entry->skippedCount == ( strict ? laneCount : 0 ) );
 			}
-			r3RelativityFallbackEntry ccd = report.entries[r3_fallbackContinuousPoseClamp];
+			r3RelativityFallbackEntry ccd =
+				report.entries[r3_fallbackContinuousConstrainedKinematic];
+			ENSURE( ccd.classicalCount == 0 && ccd.skippedCount == laneCount );
 			ENSURE( R3_ID_EQUALS( ccd.shapeIdA, firstTarget ) &&
 					R3_ID_EQUALS( ccd.shapeIdB, firstBullet ) );
 		}

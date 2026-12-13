@@ -214,6 +214,9 @@ typedef struct r3StepContext
 	struct r3SleepingImpacts* sleepingImpacts;
 	struct r3RelativisticNormalConstraint* relativisticNormals;
 	int relativisticNormalCount;
+	struct r3JointSim** coupledSrJoints;
+	bool* coupledSrJointMask;
+	int coupledSrJointCount;
 	struct r3EnergyStepWork* energyBudgets;
 
 	// array of all shape ids for shapes that have enlarged AABBs
