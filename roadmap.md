@@ -1,6 +1,6 @@
 # ReBox3d roadmap
 
-ReBox3d is a 3D physics engine with a Box3D-style C API. The release goal is special relativity (SR) by default in one inertial lab frame, with classical mode retained for compatibility and regression testing. The current public default is classical. Use `r3_relativitySpecial` to opt into relativistic translation.
+ReBox3d is a 3D physics engine with a Box3D-style C API. The release goal is special relativity (SR) by default in one inertial lab frame, with classical mode retained for compatibility and regression testing. The current public default is classical. Use `r3_relativitySpecial` for relativistic rigid-body mechanics or `r3CreateWorldWithElasticScene` for causal elastic scenes.
 
 ## Current status
 
@@ -12,8 +12,8 @@ ReBox3d is a 3D physics engine with a Box3D-style C API. The release goal is spe
 | Stage 3 · Elastic sphere impacts | Complete. The scalar world solver advances smooth sphere pairs to swept contact and resolves their elastic response. Head-on and oblique solutions, boosted four-momentum, and accelerated impact convergence pass. | Wider contact coverage in Stage 5. |
 | Stage 4 · Inelastic sphere impacts | Complete. The scalar sphere solver stores dissipated energy as heat, updates invariant mass and inertia, and passes four-momentum audits in the COM and boosted lab frames. | Dissipative friction and spin in Stage 6. |
 | Stage 5 · Shapes, queries, and contact coverage | Complete. Contracted convex queries and sweeps, frictionless persistent normal constraints, multipoint hull manifolds, connected elastic swept impacts, and moving sensor sweeps have regression coverage. | Spin, friction, and joints in Stage 6. |
-| Stage 6 · Spin, friction, and joints | Complete for the documented scalar model. Proper-time spin, spin-aware persistent contacts, contact-frame friction and heat, and every velocity-solving joint type have regression coverage. | Validate and clarify the supported SR model before Stage 7. |
-| Pre–Stage 7 · SR model validation | Cross-frame tests, explicit solver dispatch, energy and momentum V1, and the 1D causal prototype are complete. | Carry their results into Stage 7 and the 3D causal design. |
+| Stage 6 · Spin, friction, and joints | Complete for the documented scalar model. Proper-time spin, spin-aware persistent contacts, contact-frame friction and heat, and every velocity-solving joint type have regression coverage. | |
+| Pre–Stage 7 · SR model validation | Cross-frame tests, explicit solver dispatch, energy and momentum V1, and the opt-in 3D causal elastic scene are complete within their documented scope. | Carry the results into Stage 7 release validation and the default solver decision. |
 | Geometry and constraints | Solid queries, contacts, and joint anchors use lab-time contraction in supported configurations. Scalar contact, swept collision, and joint impulses work in canonical momentum. | Release compatibility and performance validation. |
 | Energy and replay | Body getters expose heat and translational energy. The SR step budget reports applied-force and moving-support work, linear damping, speed-cap losses, swept impact heat, and persistent sliding heat. The classical recording path and tests exist. | Preserve SR configuration and state through replay and checkpoints. |
 

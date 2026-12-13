@@ -2,7 +2,7 @@
 
 ReBox3d is a 3D physics engine for games, forked from [Box3D](https://github.com/erincatto/box3d).
 
-The engine starts from the classical Box3D baseline and adds opt-in special-relativistic mechanics incrementally. Stage 5 adds contracted collision geometry and frictionless relativistic contacts. See the [roadmap](roadmap.md) for the current scope.
+ReBox3d includes classical rigid-body physics, opt-in special-relativistic rigid-body mechanics, and an opt-in 3D causal solver for elastic bodies. The [roadmap](roadmap.md) tracks supported features and the Stage 7 release work.
 
 ## Features
 
@@ -36,13 +36,19 @@ Special relativity is opt-in and under active development.
 - Null-ray pulse propagation with relativistic Doppler
 - Clock and radio rendezvous sample
 - Swept elastic and inelastic impacts between isolated smooth convex bodies
-- Invariant mass from stored heat and a per-step energy budget
+- Invariant mass from stored heat and a versioned per-step energy–momentum audit
 - Contracted ray casts, shape casts, and overlap queries for moving convex shapes and runtime compounds
 - Spin-aware persistent contacts with multipoint hull manifolds and contact-frame sliding friction
 - Connected elastic swept impacts and reflection from smooth static and kinematic surfaces
 - Contracted sensor overlaps and sweeps, including relative motion, and character mover queries
+- Proper-time spin, including Thomas precession, and scalar relativistic joint constraints
+- Strict SR mode that reports and skips unsupported solver responses, and compatibility mode that reports classical fallbacks
 
-Stage 6 adds proper-time spin, spin-aware persistent contacts, contact-frame frictional heating, and scalar relativistic joints. See the [simulation guide](docs/simulation.md#rest-frame-spin) for supported configurations.
+The [simulation guide](docs/simulation.md#special-relativity) describes the rigid-body model and supported configurations.
+
+### Causal elastic scenes
+
+The opt-in 3D causal solver supports independently oriented, near-relaxed elastic cuboids, shallow frictionless contact and sliding, and local normal attachments. Loads travel through the material at finite speed. The solver checks that contact and material updates stay within their numerical light cones. See the [causal scene guide](docs/simulation.md#causal-scenes-with-independently-oriented-bodies).
 
 ### System
 
@@ -51,13 +57,14 @@ Stage 6 adds proper-time spin, spin-aware persistent contacts, contact-frame fri
 - Extensive multithreading and SIMD
 - Optimized for large piles of bodies
 - Cross platform determinism
-- Recording and replay
+- Recording and replay for classical worlds. SR recording and replay validation is part of [Stage 7](roadmap.md#stage-7--sr-release-and-default-transition).
 
 ### Samples
 
 - Uses sokol to run with D3D11 on Windows, Metal on macOS, and OpenGL 4.5 on Linux.
 - Graphical user interface with imgui.
 - Many samples to demonstrate features and performance.
+- Under **Relativity**, **Relativistic Gauntlet** compares classical and SR physics side by side. **Relativistic Gauntlet (Observer)** also renders bodies at the time their light was emitted.
 
 ## Building all platforms
 
