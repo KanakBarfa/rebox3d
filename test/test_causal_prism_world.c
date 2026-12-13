@@ -254,9 +254,61 @@ static int CausalPrismWorldEngineTest( void )
 	return 0;
 }
 
+static int CausalPrismWorldHistoricalBoundaryTest( void )
+{
+	const r3PrismBodyDef defs[2] = {
+		{ .left = -9.0, .properLength = 3.0, .beta = 0.4, .relaxedEnergyDensity = 1.0 },
+		{ .left = -6.0, .properLength = 1.2, .beta = -0.15, .relaxedEnergyDensity = 2.0 },
+	};
+	r3PrismWorld* world = r3CreatePrismWorld( defs, 2, 1.0, 1.0 );
+	ENSURE( world != NULL );
+	const double noBoost[3] = { 0 };
+	const double boost[3] = { 0.25, 0, 0 };
+	double gamma = 1.0 / sqrt( 1.0 - boost[0] * boost[0] );
+	const double times[] = { 0, 0.25, 0.75, 1.5, 2.25 };
+	double positions[ARRAY_COUNT( times )][2];
+	double densities[ARRAY_COUNT( times )][2];
+	for ( int i = 0; i < ARRAY_COUNT( times ); ++i )
+	{
+		ENSURE( r3PrismWorld_StepTo( world, times[i], 64 ) == r3_prismStepComplete );
+		r3PrismBodyBounds bounds;
+		ENSURE( r3PrismWorld_GetBounds( world, 0, &bounds ) );
+		positions[i][0] = bounds.left;
+		positions[i][1] = bounds.right;
+		for ( int side = 0; side < 2; ++side )
+		{
+			const double position[3] = { positions[i][side], 0, 0 };
+			r3ElasticState state;
+			ENSURE( r3PrismWorld_Sample( world, 0, position, &state ) );
+			densities[i][side] = state.properMaterialDensityRatio;
+		}
+	}
+
+	for ( int i = 0; i < ARRAY_COUNT( times ); ++i )
+	{
+		for ( int side = 0; side < 2; ++side )
+		{
+			double ct = times[i], x = positions[i][side];
+			const double rest[4] = { ct, x, 0, 0 };
+			const double lab[4] = { gamma * ( ct + boost[0] * x ), gamma * ( x + boost[0] * ct ), 0,
+									0 };
+			const double outside[4] = { ct, x + ( side == 0 ? -1e-8 : 1e-8 ), 0, 0 };
+			r3ElasticState state;
+			ENSURE( r3PrismWorld_SampleEvent( world, 0, rest, noBoost, &state ) );
+			ENSURE_SMALL( state.properMaterialDensityRatio - densities[i][side], 1e-13 );
+			ENSURE( r3PrismWorld_SampleEvent( world, 0, lab, boost, &state ) );
+			ENSURE_SMALL( state.properMaterialDensityRatio - densities[i][side], 1e-13 );
+			ENSURE( !r3PrismWorld_SampleEvent( world, 0, outside, noBoost, &state ) );
+		}
+	}
+	r3DestroyPrismWorld( world );
+	return 0;
+}
+
 int CausalPrismWorldTest( void )
 {
 	RUN_SUBTEST( CausalPrismWorldReferenceTest );
+	RUN_SUBTEST( CausalPrismWorldHistoricalBoundaryTest );
 	RUN_SUBTEST( CausalPrismWorldAttachmentTest );
 	RUN_SUBTEST( CausalPrismWorldBoostTest );
 	RUN_SUBTEST( CausalPrismWorldEngineTest );

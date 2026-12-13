@@ -14,8 +14,13 @@ typedef struct r3PrismWave
 {
 	double nullTime;
 	double invariant;
-	double integral; // Integrated departure from the initial characteristic.
 } r3PrismWave;
+
+typedef struct r3PrismFaceKnot
+{
+	double ct, x, beta;
+	int incoming, outgoing;
+} r3PrismFaceKnot;
 
 typedef struct r3PrismFace
 {
@@ -27,8 +32,8 @@ typedef struct r3PrismFace
 	double ct;
 	double beta;
 	double rho;
-	double initialX;
-	double properLength;
+	r3PrismFaceKnot* history;
+	int historyCount, historyCapacity;
 	bool connected;
 	bool welded;
 } r3PrismFace;
@@ -51,17 +56,6 @@ static double r3PrismFacePosition( const r3PrismFace* face, double ct )
 	return fma( face->beta, ct - face->ct, face->x );
 }
 
-static double r3PrismWaveIntegral( const r3PrismFace* face, int index, double nullTime )
-{
-	if ( index == 0 )
-	{
-		return 0.0;
-	}
-	const r3PrismWave* wave = face->waves + index;
-	double change = exp( wave->invariant ) - exp( face->waves[0].invariant );
-	return fma( change, nullTime - wave->nullTime, wave->integral );
-}
-
 static void r3AppendPrismWave( r3PrismFace* face, double nullTime, double invariant )
 {
 	r3PrismWave* previous = face->waves + face->waveCount - 1;
@@ -74,14 +68,30 @@ static void r3AppendPrismWave( r3PrismFace* face, double nullTime, double invari
 	{
 		return;
 	}
-	double integral = r3PrismWaveIntegral( face, face->waveCount - 1, nullTime );
 	if ( face->waveCount == face->capacity )
 	{
 		int nextCapacity = 2 * face->capacity;
 		face->waves = R3_GROW( face->waves, (size_t)face->capacity, (size_t)nextCapacity );
 		face->capacity = nextCapacity;
 	}
-	face->waves[face->waveCount++] = (r3PrismWave){ nullTime, invariant, integral };
+	face->waves[face->waveCount++] = (r3PrismWave){ nullTime, invariant };
+}
+
+static void r3RecordPrismFace( r3PrismFace* face )
+{
+	r3PrismFaceKnot knot = { face->ct, face->x, face->beta, face->arrived, face->waveCount - 1 };
+	if ( face->historyCount > 0 && face->history[face->historyCount - 1].ct == knot.ct )
+	{
+		face->history[face->historyCount - 1] = knot;
+		return;
+	}
+	if ( face->historyCount == face->historyCapacity )
+	{
+		int capacity = 2 * face->historyCapacity;
+		face->history = R3_GROW( face->history, (size_t)face->historyCapacity, (size_t)capacity );
+		face->historyCapacity = capacity;
+	}
+	face->history[face->historyCount++] = knot;
 }
 
 r3PrismWorld* r3CreatePrismWorld( const r3PrismBodyDef* bodies, int bodyCount, double width,
@@ -138,13 +148,13 @@ r3PrismWorld* r3CreatePrismWorld( const r3PrismBodyDef* bodies, int bodyCount, d
 				.x = j == 0 ? def->left : right,
 				.beta = def->beta,
 				.rho = def->relaxedEnergyDensity,
-				.initialX = def->left,
-				.properLength = def->properLength,
+				.history = r3Alloc( 8 * sizeof( r3PrismFaceKnot ) ),
+				.historyCapacity = 8,
 				.connected = attached,
 				.welded = attached,
 			};
-			face->waves[0] =
-				(r3PrismWave){ -INFINITY, r3PrismOutgoingDirection( index ) * eta, 0.0 };
+			face->waves[0] = (r3PrismWave){ -INFINITY, r3PrismOutgoingDirection( index ) * eta };
+			r3RecordPrismFace( face );
 		}
 	}
 
@@ -160,6 +170,8 @@ void r3DestroyPrismWorld( r3PrismWorld* world )
 	for ( int i = 0; i < world->faceCount; ++i )
 	{
 		r3Free( world->faces[i].waves, (size_t)world->faces[i].capacity * sizeof( r3PrismWave ) );
+		r3Free( world->faces[i].history,
+				(size_t)world->faces[i].historyCapacity * sizeof( r3PrismFaceKnot ) );
 	}
 	r3Free( world->faces, (size_t)world->faceCount * sizeof( *world->faces ) );
 	r3Free( world, sizeof( *world ) );
@@ -231,7 +243,7 @@ static bool r3CanUpdatePrismFace( const r3PrismFace* face, double outgoing, doub
 {
 	const r3PrismWave* previous = face->waves + face->waveCount - 1;
 	return fabs( outgoing ) < 0.5 * log( DBL_MAX ) && fabs( beta ) < 1.0 &&
-		   isfinite( r3PrismWaveIntegral( face, face->waveCount - 1, nullTime ) ) &&
+		   face->historyCount < INT_MAX / ( 2 * (int)sizeof( r3PrismFaceKnot ) ) &&
 		   isfinite( nullTime ) && nullTime >= previous->nullTime &&
 		   ( face->waveCount < INT_MAX / ( 2 * (int)sizeof( r3PrismWave ) ) ||
 			 outgoing == previous->invariant );
@@ -295,6 +307,7 @@ static bool r3ProcessPrismEvent( r3PrismWorld* world, r3PrismEvent event )
 		face->ct = event.ct;
 		face->beta = beta[slot];
 		face->connected = connected;
+		r3RecordPrismFace( face );
 	}
 	world->ct = event.ct;
 	return true;
@@ -411,6 +424,25 @@ bool r3PrismWorld_Sample( const r3PrismWorld* world, int bodyIndex, const double
 	return r3PrismFields( left, right, plusIndex, minusIndex, NULL, state );
 }
 
+static const r3PrismFaceKnot* r3PrismFaceAt( const r3PrismFace* face, double ct )
+{
+	int low = 0;
+	int high = face->historyCount;
+	while ( high - low > 1 )
+	{
+		int mid = low + ( high - low ) / 2;
+		if ( face->history[mid].ct <= ct )
+		{
+			low = mid;
+		}
+		else
+		{
+			high = mid;
+		}
+	}
+	return face->history + low;
+}
+
 bool r3PrismWorld_SampleEvent( const r3PrismWorld* world, int bodyIndex, const double labEvent[4],
 							   const double boost[3], r3ElasticState* state )
 {
@@ -422,31 +454,66 @@ bool r3PrismWorld_SampleEvent( const r3PrismWorld* world, int bodyIndex, const d
 	{
 		return false;
 	}
+	// Only the inverse boost needs a tolerance. For an unboosted event
+	// the face segments are evaluated with the same arithmetic as GetBounds.
+	double tolerance[4] = { 0 };
+	if ( frame.beta[0] != 0.0 || frame.beta[1] != 0.0 || frame.beta[2] != 0.0 )
+	{
+		double epsilon = 8.0 * DBL_EPSILON;
+		double projection = 0.0;
+		for ( int i = 0; i < 3; ++i )
+		{
+			projection += epsilon * fabs( frame.beta[i] * labEvent[i + 1] );
+		}
+		double temporal = epsilon * frame.gamma * fabs( labEvent[0] );
+		tolerance[0] = temporal + frame.gamma * projection;
+		for ( int i = 0; i < 3; ++i )
+		{
+			tolerance[i + 1] =
+				epsilon * fabs( labEvent[i + 1] ) +
+				fabs( frame.beta[i] ) * ( temporal + frame.longitudinalFactor * projection );
+		}
+	}
+
 	double ct = event[0];
-	if ( ct < 0.0 || ct > world->ct || fabs( event[2] ) > 0.5 * world->width ||
-		 fabs( event[3] ) > 0.5 * world->height )
+	if ( ct < -tolerance[0] || ct - world->ct > tolerance[0] ||
+		 fabs( event[2] ) - 0.5 * world->width > tolerance[2] ||
+		 fabs( event[3] ) - 0.5 * world->height > tolerance[3] )
 	{
 		return false;
 	}
 
+	ct = fmax( 0.0, fmin( ct, world->ct ) );
 	const r3PrismFace* left = world->faces + 2 * bodyIndex;
 	const r3PrismFace* right = left + 1;
-	double u = ct - event[1];
-	double v = ct + event[1];
-	int plus = r3PrismWaveAt( left, u );
-	int minus = r3PrismWaveAt( right, v );
-
-	// Each face is a fixed material label. Integrate the characteristic
-	// derivatives at the queried event to recover that label directly.
-	double initialEta = left->waves[0].invariant;
-	double relaxedLabel =
-		cosh( initialEta ) * fma( -tanh( initialEta ), ct, event[1] - left->initialX );
-	double correction =
-		0.5 * ( r3PrismWaveIntegral( right, minus, v ) - r3PrismWaveIntegral( left, plus, u ) );
-	double label = relaxedLabel + correction;
-	if ( !( label >= 0.0 && label <= left->properLength ) )
+	const r3PrismFaceKnot* leftKnot = r3PrismFaceAt( left, ct );
+	const r3PrismFaceKnot* rightKnot = r3PrismFaceAt( right, ct );
+	double x = event[1];
+	double leftX = fma( leftKnot->beta, ct - leftKnot->ct, leftKnot->x );
+	double rightX = fma( rightKnot->beta, ct - rightKnot->ct, rightKnot->x );
+	double boundaryTolerance = tolerance[1] + tolerance[0];
+	if ( leftX - x > boundaryTolerance || x - rightX > boundaryTolerance )
 	{
 		return false;
+	}
+
+	int plus, minus;
+	double leftDistance = fabs( x - leftX );
+	double rightDistance = fabs( x - rightX );
+	if ( leftDistance <= boundaryTolerance && leftDistance <= rightDistance )
+	{
+		plus = leftKnot->outgoing;
+		minus = leftKnot->incoming;
+	}
+	else if ( rightDistance <= boundaryTolerance )
+	{
+		plus = rightKnot->incoming;
+		minus = rightKnot->outgoing;
+	}
+	else
+	{
+		plus = r3PrismWaveAt( left, ct - x );
+		minus = r3PrismWaveAt( right, ct + x );
 	}
 	return r3PrismFields( left, right, plus, minus, &frame, state );
 }

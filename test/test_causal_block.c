@@ -384,9 +384,34 @@ static int CausalBlockSurfaceGeometryTest( void )
 	return 0;
 }
 
+static int CausalBlockContactGeometryTest( void )
+{
+	const double h = 0.125;
+	r3ElasticBlockPair* pair = r3CreateElasticBlockPair( 3, 3, 3, 3, h, 1.0, 1.0, 0.0 );
+	ENSURE( pair != NULL && r3ElasticBlockPair_SetIncomingMotion( pair, 0.04, -0.04 ) );
+	for ( int i = 0; i < 2; ++i )
+	{
+		ENSURE( r3ElasticBlockPair_Step( pair ) );
+		r3ElasticFacePatch a, b;
+		double gap;
+		ENSURE( r3ElasticBlockPair_GetGap( pair, 1, 1, &gap ) && gap == 0.0 );
+		ENSURE( r3ElasticBlock_GetFacePatch( r3ElasticBlockPair_GetBlock( pair, 0 ), 0, true, 1, 1,
+											 &a ) );
+		ENSURE( r3ElasticBlock_GetFacePatch( r3ElasticBlockPair_GetBlock( pair, 1 ), 0, false, 1, 1,
+											 &b ) );
+		for ( int j = 0; j < 4; ++j )
+		{
+			ENSURE_SMALL( b.corners[j][0] - a.corners[j][0] - gap, 1e-14 );
+		}
+	}
+	r3DestroyElasticBlockPair( pair );
+	return 0;
+}
+
 int CausalBlockTest( void )
 {
 	RUN_SUBTEST( CausalBlockSurfaceGeometryTest );
+	RUN_SUBTEST( CausalBlockContactGeometryTest );
 	RUN_SUBTEST( CausalBlockStrikeTest );
 	RUN_SUBTEST( CausalBlockFreeFaceTest );
 	RUN_SUBTEST( CausalBlockLocalContactTest );

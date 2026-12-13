@@ -18,6 +18,7 @@ struct r3ElasticBlock
 {
 	r3BlockCell* current;
 	r3BlockCell* next;
+	const r3ElasticBlockPair* pair;
 	int size[3];
 	int count;
 	uint64_t steps;

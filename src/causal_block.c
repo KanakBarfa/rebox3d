@@ -420,6 +420,23 @@ bool r3ElasticBlock_GetFacePatch( const r3ElasticBlock* block, int axis, bool hi
 										   sign * corners[j][1] * cell->deformation[i][second] );
 		}
 	}
+	// The facing patch has an independently evolved contact trace. Keep
+	// its reconstructed tangents, and put the plane through that trace.
+	const r3ElasticBlockPair* pair = block->pair;
+	if ( pair != NULL && axis == 0 && highFace == ( block == pair->blocks[0] ) )
+	{
+		int side = highFace ? 0 : 1;
+		double traceX = pair->current[u * block->size[2] + v].x[side];
+		double dy = block->spacing * ( u + 0.5 ) - cell->center[1];
+		double dz = block->spacing * ( v + 0.5 ) - cell->center[2];
+		double centerX = traceX + ( normal[1] * dy + normal[2] * dz ) / normal[0];
+		for ( int j = 0; j < 4; ++j )
+		{
+			patch->corners[j][0] =
+				centerX + half * ( corners[j][0] * cell->deformation[0][first] +
+								   sign * corners[j][1] * cell->deformation[0][second] );
+		}
+	}
 	patch->area = area * block->spacing * block->spacing;
 	return true;
 }
@@ -466,6 +483,8 @@ r3ElasticBlockPair* r3CreateElasticBlockPair( int leftNx, int rightNx, int ny, i
 	}
 	r3ElasticBlockPair* pair = r3Alloc( sizeof( *pair ) );
 	*pair = (r3ElasticBlockPair){ .blocks = { left, right }, .count = ny * nz };
+	left->pair = pair;
+	right->pair = pair;
 	size_t bytes = (size_t)pair->count * sizeof( *pair->current );
 	pair->current = r3Alloc( bytes );
 	pair->next = r3Alloc( bytes );

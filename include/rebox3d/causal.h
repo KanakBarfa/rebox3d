@@ -185,6 +185,8 @@ typedef struct r3ElasticFacePatch
 
 /// axis is 0, 1, or 2. highFace selects its positive side. The tangential
 /// indices u, v run along axes (axis+1)%3 and (axis+2)%3 respectively.
+/// On a paired block's facing side, the reconstructed plane passes through
+/// the contact trace used by r3ElasticBlockPair_GetGap.
 R3_API bool r3ElasticBlock_GetFacePatch( const r3ElasticBlock* block, int axis, bool highFace,
 										 int u, int v, r3ElasticFacePatch* patch );
 

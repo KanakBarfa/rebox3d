@@ -464,6 +464,8 @@ typedef struct r3SceneLine
 	double u, v, offset;
 } r3SceneLine;
 
+static const double r3_maxSceneTraceBeta = 0.25;
+
 enum
 {
 	r3_maxSceneOverlapPoints = 24
@@ -528,9 +530,9 @@ static void r3SceneMeasureOverlap( r3SceneOverlap* overlap )
 	overlap->area = 0.5 * area;
 }
 
-static bool r3GetSceneOverlap( const r3ElasticScene* scene, const r3SceneFaceState* a,
-							   const r3SceneFaceState* b, const double centers[2][3],
-							   double upperGap, double lowerGap, r3SceneOverlap* overlap )
+static bool r3InitSceneOverlap( const r3ElasticScene* scene, const r3SceneFaceState* a,
+								const r3SceneFaceState* b, const double centers[2][3],
+								r3SceneOverlap* overlap )
 {
 	double alignment = r3SceneDot( a->normal, b->normal );
 	if ( alignment > -0.5 )
@@ -556,10 +558,7 @@ static bool r3GetSceneOverlap( const r3ElasticScene* scene, const r3SceneFaceSta
 		overlap->u[i] /= uLen;
 	}
 	r3SceneCross( overlap->normal, overlap->u, overlap->v );
-
-	r3ScenePoint2 clip[4];
 	const r3SceneFaceState* points[2] = { a, b };
-	overlap->count = 4;
 	for ( int side = 0; side < 2; ++side )
 	{
 		const r3SceneFaceState* state = points[side];
@@ -574,20 +573,40 @@ static bool r3GetSceneOverlap( const r3ElasticScene* scene, const r3SceneFaceSta
 			-r3SceneDot( state->normal, overlap->v ) / denom,
 			r3SceneDot( state->normal, shift ) / denom,
 		};
-		r3ScenePoint2* polygon = side == 0 ? overlap->polygon : clip;
-		for ( int i = 0; i < 4; ++i )
-		{
-			// The incident outward winding is reversed in the common plane.
-			int k = side == 0 ? i : 3 - i;
-			double delta[3];
-			for ( int j = 0; j < 3; ++j )
-			{
-				delta[j] = ( state->vertex[k][j] - centers[0][j] ) / scene->h;
-			}
-			polygon[i] =
-				(r3ScenePoint2){ r3SceneDot( delta, overlap->u ), r3SceneDot( delta, overlap->v ) };
-		}
 	}
+	return true;
+}
+
+static void r3SceneProjectFace( const r3ElasticScene* scene, const r3SceneOverlap* overlap,
+								const r3SceneFaceState* face, const double origin[3], bool reverse,
+								r3ScenePoint2 polygon[4] )
+{
+	for ( int i = 0; i < 4; ++i )
+	{
+		int n = reverse ? 3 - i : i;
+		double delta[3];
+		for ( int j = 0; j < 3; ++j )
+		{
+			delta[j] = ( face->vertex[n][j] - origin[j] ) / scene->h;
+		}
+		polygon[i] =
+			(r3ScenePoint2){ r3SceneDot( delta, overlap->u ), r3SceneDot( delta, overlap->v ) };
+	}
+}
+
+static bool r3GetSceneOverlap( const r3ElasticScene* scene, const r3SceneFaceState* a,
+							   const r3SceneFaceState* b, const double centers[2][3],
+							   double upperGap, double lowerGap, r3SceneOverlap* overlap )
+{
+	if ( !r3InitSceneOverlap( scene, a, b, centers, overlap ) )
+	{
+		return false;
+	}
+	r3ScenePoint2 clip[4];
+	overlap->count = 4;
+	r3SceneProjectFace( scene, overlap, a, centers[0], false, overlap->polygon );
+	// The incident outward winding is reversed in the common plane.
+	r3SceneProjectFace( scene, overlap, b, centers[0], true, clip );
 
 	for ( int i = 0; i < 4; ++i )
 	{
@@ -607,8 +626,7 @@ static bool r3GetSceneOverlap( const r3ElasticScene* scene, const r3SceneFaceSta
 	return overlap->area > 1e-12;
 }
 
-static bool r3SceneCheckCone( const r3ElasticScene* scene, int ia, int ib,
-							  const r3SceneOverlap* overlap )
+static bool r3SceneCheckSources( const r3ElasticScene* scene, int ia, int ib )
 {
 	const r3SceneFaceState* a = scene->states + ia;
 	const r3SceneFaceState* b = scene->states + ib;
@@ -623,7 +641,7 @@ static bool r3SceneCheckCone( const r3ElasticScene* scene, int ia, int ib,
 	// The traces may move by at most dt/4 in the candidate step. Check a
 	// smaller cone into the old centers, so their eventual updates satisfy
 	// the full cone regardless of the other contacts collected this step.
-	double traceCone = 0.75 * dt;
+	double traceCone = ( 1.0 - r3_maxSceneTraceBeta ) * dt;
 	if ( !r3BlockInCone( a->cell, bf->center, traceCone ) ||
 		 !r3BlockInCone( b->cell, af->center, traceCone ) ||
 		 !r3BlockInCone( af->center, b->nextCell, dt ) ||
@@ -632,6 +650,22 @@ static bool r3SceneCheckCone( const r3ElasticScene* scene, int ia, int ib,
 	{
 		return false;
 	}
+	return true;
+}
+
+static bool r3SceneCheckCone( const r3ElasticScene* scene, int ia, int ib,
+							  const r3SceneOverlap* overlap )
+{
+	if ( !r3SceneCheckSources( scene, ia, ib ) )
+	{
+		return false;
+	}
+	const r3SceneFaceState* a = scene->states + ia;
+	const r3SceneFaceState* b = scene->states + ib;
+	const r3SceneFace* af = scene->faces + ia;
+	const r3SceneFace* bf = scene->faces + ib;
+	double dt = scene->step;
+	double traceCone = ( 1.0 - r3_maxSceneTraceBeta ) * dt;
 	for ( int i = 0; i < overlap->count; ++i )
 	{
 		r3ScenePoint2 p = overlap->polygon[i];
@@ -721,7 +755,7 @@ static double r3SceneSweptArea( const r3ElasticScene* scene, int ia, int ib,
 				flight * fromA * overlap->normal[j];
 		}
 		double left = scene->step - flight;
-		double trace = left - 0.25 * scene->step;
+		double trace = left - r3_maxSceneTraceBeta * scene->step;
 		if ( trace <= 0.0 || !r3BlockInCone( event, a->nextCell, left ) ||
 			 !r3BlockInCone( event, b->nextCell, left ) || !r3BlockInCone( event, af, trace ) ||
 			 !r3BlockInCone( event, bf, trace ) )
@@ -750,17 +784,7 @@ static void r3SceneClipMovingFace( const r3ElasticScene* scene, r3SceneOverlap* 
 								   bool reverse, r3SceneLine gap, double closing )
 {
 	r3ScenePoint2 polygon[4];
-	for ( int i = 0; i < 4; ++i )
-	{
-		int n = reverse ? 3 - i : i;
-		double delta[3];
-		for ( int j = 0; j < 3; ++j )
-		{
-			delta[j] = ( face->vertex[n][j] - origin[j] ) / scene->h;
-		}
-		polygon[i] =
-			(r3ScenePoint2){ r3SceneDot( delta, overlap->u ), r3SceneDot( delta, overlap->v ) };
-	}
+	r3SceneProjectFace( scene, overlap, face, origin, reverse, polygon );
 	double moveU = r3SceneDot( face->freeVelocity, overlap->u );
 	double moveV = r3SceneDot( face->freeVelocity, overlap->v );
 	for ( int i = 0; i < 4; ++i )
@@ -781,7 +805,7 @@ static void r3SceneExchangeSwept( r3ElasticScene* scene, int ia, int ib,
 	const r3SceneFaceState* a = scene->states + ia;
 	const r3SceneFaceState* b = scene->states + ib;
 	r3SceneOverlap overlap;
-	if ( !r3GetSceneOverlap( scene, a, b, centers, 0.5, 1e-10, &overlap ) )
+	if ( !r3InitSceneOverlap( scene, a, b, centers, &overlap ) )
 	{
 		return;
 	}
@@ -795,14 +819,48 @@ static void r3SceneExchangeSwept( r3ElasticScene* scene, int ia, int ib,
 		return;
 	}
 	r3SceneLine ha = overlap.height[0], hb = overlap.height[1];
-	double reach = 0.35 * scene->step * closing / scene->h;
-	r3SceneClip( &overlap,
-				 (r3SceneLine){ ha.u - hb.u, ha.v - hb.v, reach + ha.offset - hb.offset } );
+	double horizon = ( 1.0 - r3_maxSceneTraceBeta ) * scene->step;
+	double reach = ( closing / scene->h ) * horizon;
+	if ( !( reach > 1e-10 ) )
+	{
+		return;
+	}
+
+	// Bound the swept footprint of A before clipping against both faces
+	// at their meeting time. Starting overlap is not required.
+	r3ScenePoint2 footprint[4];
+	r3SceneProjectFace( scene, &overlap, a, centers[0], false, footprint );
+	double minU = footprint[0].u, maxU = minU;
+	double minV = footprint[0].v, maxV = minV;
+	for ( int i = 1; i < 4; ++i )
+	{
+		minU = fmin( minU, footprint[i].u );
+		maxU = fmax( maxU, footprint[i].u );
+		minV = fmin( minV, footprint[i].v );
+		maxV = fmax( maxV, footprint[i].v );
+	}
+	double moveU = ( horizon / scene->h ) * r3SceneDot( a->freeVelocity, overlap.u );
+	double moveV = ( horizon / scene->h ) * r3SceneDot( a->freeVelocity, overlap.v );
+	minU += fmin( moveU, 0.0 );
+	maxU += fmax( moveU, 0.0 );
+	minV += fmin( moveV, 0.0 );
+	maxV += fmax( moveV, 0.0 );
+	overlap.count = 4;
+	overlap.polygon[0] = (r3ScenePoint2){ minU, minV };
+	overlap.polygon[1] = (r3ScenePoint2){ maxU, minV };
+	overlap.polygon[2] = (r3ScenePoint2){ maxU, maxV };
+	overlap.polygon[3] = (r3ScenePoint2){ minU, maxV };
+
+	r3SceneLine gap = { hb.u - ha.u, hb.v - ha.v, hb.offset - ha.offset };
+	r3SceneClip( &overlap, (r3SceneLine){ gap.u, gap.v, gap.offset - 1e-10 } );
+	r3SceneClip( &overlap, (r3SceneLine){ -gap.u, -gap.v, reach - gap.offset } );
+	r3SceneClipMovingFace( scene, &overlap, a, centers[0], false, gap, closing );
+	r3SceneClipMovingFace( scene, &overlap, b, centers[0], true, gap, closing );
 	r3SceneMeasureOverlap( &overlap );
 	double pressure, speed;
 	if ( overlap.area <= 1e-12 ||
 		 !r3SceneMatchTraction( a, b, overlap.normal, false, &speed, &pressure ) ||
-		 !r3SceneCheckCone( scene, ia, ib, &overlap ) )
+		 !r3SceneCheckSources( scene, ia, ib ) )
 	{
 		return;
 	}
@@ -927,8 +985,9 @@ bool r3ElasticScene_Step( r3ElasticScene* scene )
 			{
 				return false;
 			}
-			bounds->min[j] = min - 0.25 * scene->h;
-			bounds->max[j] = max + 0.25 * scene->h;
+			double travel = scene->step * state->freeVelocity[j];
+			bounds->min[j] = min + fmin( travel, 0.0 ) - 0.25 * scene->h;
+			bounds->max[j] = max + fmax( travel, 0.0 ) + 0.25 * scene->h;
 		}
 	}
 
@@ -968,7 +1027,8 @@ bool r3ElasticScene_Step( r3ElasticScene* scene )
 		const r3SceneFaceState* state = scene->states + i;
 		const r3BlockFaceFlux* flux = scene->fluxes + i;
 		if ( state->coveredArea > 1.125 * state->area ||
-			 !( r3SceneDot( flux->velocity, flux->velocity ) <= 0.25 * 0.25 ) )
+			 !( r3SceneDot( flux->velocity, flux->velocity ) <=
+				r3_maxSceneTraceBeta * r3_maxSceneTraceBeta ) )
 		{
 			return false;
 		}

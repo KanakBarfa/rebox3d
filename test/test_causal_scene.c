@@ -542,9 +542,61 @@ static int CausalSceneSeparationTest( void )
 	return 0;
 }
 
+static int CheckSceneSweptImpulse( double flightInCells, double lateralOffset, double lateralBeta,
+								   double* transferred )
+{
+	const double h = 0.125;
+	const double beta = 0.025;
+	r3ElasticSceneBodyDef defs[2] = { r3DefaultElasticSceneBodyDef(),
+									  r3DefaultElasticSceneBodyDef() };
+	defs[0].beta[0] = beta;
+	defs[1].beta[0] = -beta;
+	defs[1].beta[1] = lateralBeta;
+	defs[1].origin[0] = 3.0 * h * sqrt( 1.0 - beta * beta ) + flightInCells * h * 2.0 * beta;
+	defs[1].origin[1] = lateralOffset;
+	r3ElasticScene* scene = r3CreateElasticScene( defs, 2, h );
+	ENSURE( scene != NULL );
+	double before[4], after[4];
+	ENSURE( r3ElasticScene_GetEnergyMomentum( scene, 1, before ) );
+	ENSURE( r3ElasticScene_Step( scene ) );
+	ENSURE( r3ElasticScene_GetEnergyMomentum( scene, 1, after ) );
+	*transferred = after[1] - before[1];
+	r3DestroyElasticScene( scene );
+	return 0;
+}
+
+static int CausalSceneSweptFootprintTest( void )
+{
+	double miss, hit;
+	// The narrow starting overlap disappears well before the normal contact.
+	ENSURE( CheckSceneSweptImpulse( 0.4, 0.3745, 0.08, &miss ) == 0 );
+	ENSURE_SMALL( miss, 1e-15 );
+	// Initially disjoint patches enter overlap before the normal contact.
+	ENSURE( CheckSceneSweptImpulse( 0.4, 0.3755, -0.08, &hit ) == 0 );
+	ENSURE( hit > 1e-7 );
+	return 0;
+}
+
+static int CausalSceneSweptTimingTest( void )
+{
+	double early, reachable, late;
+	// Flight times straddle the old 35%-of-step cutoff. Both contact
+	// events can reach the cells and boundary traces within the step.
+	ENSURE( CheckSceneSweptImpulse( 0.68, 0.0, 0.0, &early ) == 0 );
+	ENSURE( CheckSceneSweptImpulse( 0.72, 0.0, 0.0, &reachable ) == 0 );
+	ENSURE( early > 1e-5 );
+	ENSURE_SMALL( reachable / early - ( 2.0 - 0.72 ) / ( 2.0 - 0.68 ), 1e-10 );
+	// A meeting too late to reach either trace must not apply a same-step impulse.
+	ENSURE( CheckSceneSweptImpulse( 1.5, 0.0, 0.0, &late ) == 0 );
+	ENSURE_SMALL( late, 1e-15 );
+	return 0;
+}
+
 int CausalSceneTest( void )
 {
 	RUN_SUBTEST( CausalSceneSlidingTest );
+	RUN_SUBTEST( CausalSceneSweptFootprintTest );
+	RUN_SUBTEST( CausalSceneSweptTimingTest );
 	RUN_SUBTEST( CausalSceneRotationTest );
 	RUN_SUBTEST( CausalSceneLightConeTest );
 	RUN_SUBTEST( CausalSceneTiltTest );

@@ -199,8 +199,8 @@ can hide small speed differences at high gamma.
 `r3Body_GetProperTime` reports the center-of-mass clock in seconds since body
 creation. The clock integrates lab time divided by the translational Lorentz
 factor. Enabled static and sleeping bodies accumulate lab time, and disabled
-bodies pause their clocks. The clock model covers translation. The rotation
-solver and local point velocities retain their classical behavior.
+bodies pause their clocks. The clock model covers translation. The SR rotation
+solver and point-velocity queries use [rest-frame spin](#rest-frame-spin).
 
 With `contractShapes` enabled, `r3Body_GetAffineTransform` maps the rest shape to
 a contracted lab-time shape for rendering or custom queries. Ray casts, body
@@ -669,7 +669,8 @@ retain more characteristic history. `r3PrismWorld_GetBounds`,
 `r3PrismWorld_Sample`, and `r3PrismWorld_GetEnergyMomentum` query the
 current state. `r3PrismWorld_SampleEvent` can also recover material
 states from past events seen by a transversely or obliquely boosted
-observer.
+observer. It uses the recorded face trajectories to include events on
+the material boundary.
 
 `CausalPrismWorldTest` compares collision and separation with the exact
 reference, checks finite-speed transmission across two attachments and
@@ -726,7 +727,8 @@ against the step's light-travel distance. The numerical timestep is
 area of the local affine reconstruction of a material face. The
 paired-block solver uses that deformation to follow a changing contact
 normal and clips the overlap of the two corresponding patches before
-applying traction.
+applying traction. A facing patch is reconstructed through the same
+contact trace used to measure the gap.
 
 `r3CreateElasticBlockPair` steps two deformable blocks with matching
 opposing face grids. Each face patch tracks its gap and resolves normal
@@ -767,9 +769,10 @@ within the contact region.
 
 The numerical contact law matches normal traction using the acoustic
 impedance and rapidity of the incident material. It applies a shared
-frictionless work and momentum flux over each overlap. A swept patch
-contributes before the next slice only where its predicted meeting
-event has enough time to reach the destination cells and face traces.
+frictionless work and momentum flux over each overlap. Swept contact
+clips the moving face footprints at their predicted meeting time and
+checks that the meeting events can reach the destination cells and
+face traces before the next slice.
 The step also checks all cell-to-cell and contact dependencies in lab
 coordinates. The fixed material timestep is `2 h/c`. If the geometry,
 strain, or a stencil hop exceeds the supported range, a rejected step
@@ -797,9 +800,9 @@ reflection and separation, scene rotation, attachment between
 different face axes, and transmission through an attached three-body
 chain. A transverse boost fixture compares the same material event
 in independently initialized scenes. Its axial velocity mismatch
-drops from about `1.34e-6 c` to `3.50e-7 c` when the spacing halves
+drops from about `1.23e-6 c` to `2.32e-7 c` when the spacing halves
 from `1/12` to `1/24`. For the axial boost fixture, transformed
-impulse mismatch on those meshes is below `6.2e-5` of the reference
+impulse mismatch on those meshes is below `6.6e-5` of the reference
 impulse. The tests verify total four-momentum balance and atomic
 step rejection.
 
