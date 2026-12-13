@@ -217,6 +217,7 @@ public:
 		m_shadowSplitNear = 1.0f;
 		m_shadowSplitFar = 60.0f;
 		m_heatAdded = 0.0;
+		m_movingSurfaceWork = 0.0;
 		m_sensorBegins = 0;
 		m_sensorEnds = 0;
 		m_labEnergy = 0.0;
@@ -285,6 +286,7 @@ public:
 
 		r3EnergyBudget budget = r3World_GetEnergyBudget( m_worldId );
 		m_heatAdded += budget.heatAdded;
+		m_movingSurfaceWork += budget.externalWork;
 
 		r3SensorEvents events = r3World_GetSensorEvents( m_worldId );
 		m_sensorBegins += events.beginCount;
@@ -350,6 +352,13 @@ public:
 				  MakeColorAlpha( r3_colorGray, 0.7f ) );
 		DrawLine( { 16.0f, 0.03f, -12.0f }, { 16.0f, 0.03f, 12.0f },
 				  MakeColorAlpha( r3_colorGray, 0.7f ) );
+
+		DrawString3D( { -15.0f, 5.4f, kLaneA }, MakeColor( r3_colorWhite ),
+				  "1  TARGET IMPACT / RESTITUTION" );
+		DrawString3D( { -15.0f, 5.4f, kLaneB }, MakeColor( r3_colorWhite ),
+				  "2  HEAD-ON IMPACT / MOVING PADDLE" );
+		DrawString3D( { -15.0f, 5.4f, kLaneC }, MakeColor( r3_colorWhite ),
+				  "3  FAST SENSOR PASS / CALORIMETER" );
 
 		if ( m_observed == false )
 		{
@@ -984,6 +993,8 @@ private:
 					  m_sensorBegins, m_sensorEnds );
 		DrawTextLine( "Translated KE %.3f MJ | stored heat %.3f MJ | heat added %.3f MJ",
 					  m_labEnergy * 1.0e-6, m_internalEnergy * 1.0e-6, m_heatAdded * 1.0e-6 );
+		DrawTextLine( "Moving-surface work %.3f MJ | proper time lag %.3f s",
+					  m_movingSurfaceWork * 1.0e-6, m_properLag );
 		DrawTextLine( "%s", m_sr ? "Cyan wire = contracted collision shape | solid = rest shape"
 								 : "No contraction outline | no speed limit | no impact heat" );
 		m_textX = savedTextX;
@@ -1026,6 +1037,7 @@ private:
 	bool m_sr;
 	float m_time;
 	double m_heatAdded;
+	double m_movingSurfaceWork;
 	double m_labEnergy;
 	double m_internalEnergy;
 	double m_maxBeta;
@@ -1036,6 +1048,6 @@ private:
 } // namespace
 
 static int sampleRelativityGauntlet =
-	RegisterSample( "Relativity", "Relativistic Gauntlet", RelativisticGauntlet::Create );
+	RegisterSample( "Relativity", "Three-Lane Relativity Lab", RelativisticGauntlet::Create );
 static int sampleRelativityGauntletObserved = RegisterSample(
 	"Relativity", "Relativistic Gauntlet (Observer)", RelativisticGauntlet::CreateObserved );
