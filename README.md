@@ -72,7 +72,11 @@ The opt-in 3D causal solver supports independently oriented, near-relaxed elasti
 - Uses sokol to run with D3D11 on Windows, Metal on macOS, and OpenGL 4.5 on Linux.
 - Graphical user interface with imgui.
 - Many samples to demonstrate features and performance.
-- Under **Relativity**, **Relativistic Gauntlet** compares classical and SR physics side by side. **Relativistic Gauntlet (Observer)** also renders bodies at the time their light was emitted.
+- Under **Relativity**, **Three-Lane Relativity Lab** compares classical and SR physics. **Relativistic Gauntlet (Observer)** renders bodies at the time their light was emitted.
+
+[![Animated comparison of the classical, special-relativistic, and observer views](docs/media/three-way-preview.gif)](docs/media/three-way.mp4)
+
+The three panels show classical physics, the SR lab frame, and the SR observer view from left to right. [Watch the 4-second comparison (MP4)](docs/media/three-way.mp4).
 
 ## Building all platforms
 

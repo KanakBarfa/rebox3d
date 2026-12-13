@@ -853,22 +853,55 @@ private:
 					  item.drawSpeed / kSpeedOfLight, item.delay );
 			DrawString3D( r3OffsetPos( item.drawP, { 0.0f, 1.2f, 0.0f } ),
 						  MakeColor( r3_colorWhite ), "%s", buffer );
+		}
 
-			// The faint ghost marks where ball C actually is at the current lab
-			// time. Its light has not reached the camera yet.
-			if ( item.delay > 0.02 )
+		// Ghost every moving object at the current lab time. The solid render is
+		// sampled at the retarded emission time; these outlines show where each
+		// object is now, before its light reaches the observer.
+		for ( int i = 0; i < m_itemCount; ++i )
+		{
+			const RenderItem& item = m_items[i];
+			if ( item.moves == false || item.delay <= 0.02 )
 			{
-				r3Pos labNow = r3Body_GetPosition( m_ballC );
-				DrawLineEx( item.drawP, labNow, MakeColorAlpha( r3_colorLightGray, 0.6f ), 2.0f,
-							OVERLAY_THICKNESS_PIXELS, OVERLAY_OCCLUSION_DASHED );
-				DrawCrossEx( labNow, 0.6f, MakeColorAlpha( r3_colorLightGray, 0.8f ), 2.0f,
-							 OVERLAY_THICKNESS_PIXELS, OVERLAY_OCCLUSION_HIDE );
-				r3Sphere sphere = { r3Vec3_zero, item.radius };
-				DrawWireSphere( (r3WorldTransform){ labNow, item.drawQ }, &sphere, 16,
-								MakeColorAlpha( r3_colorLightGray, 0.35f ) );
-				DrawString3D( r3OffsetPos( labNow, { 0.0f, 1.2f, 0.0f } ),
-							  MakeColorAlpha( r3_colorLightGray, 0.85f ), "lab now" );
+				continue;
 			}
+
+			r3WorldTransform labTransform = r3Body_GetTransform( item.body );
+			Vec4 ghostColor = MakeColorAlpha( r3_colorLightGray, 0.35f );
+			DrawLineEx( item.drawP, labTransform.p,
+						MakeColorAlpha( r3_colorLightGray, 0.6f ), 2.0f,
+						OVERLAY_THICKNESS_PIXELS, OVERLAY_OCCLUSION_DASHED );
+			DrawCrossEx( labTransform.p, 0.6f, MakeColorAlpha( r3_colorLightGray, 0.8f ), 2.0f,
+					  OVERLAY_THICKNESS_PIXELS, OVERLAY_OCCLUSION_HIDE );
+
+			if ( item.isSphere )
+			{
+				if ( m_sr )
+				{
+					DrawAffineWireSphere( r3Body_GetAffineTransform( item.body ), item.radius,
+									  ghostColor );
+				}
+				else
+				{
+					r3Sphere sphere = { r3Vec3_zero, item.radius };
+					DrawWireSphere( labTransform, &sphere, 16, ghostColor );
+				}
+			}
+			else
+			{
+				r3AffineTransform affine = m_sr ? r3Body_GetAffineTransform( item.body )
+											 : r3MakeAffineTransform(
+											   r3MakeMatrixFromQuat( labTransform.q ), labTransform.p );
+				DrawAffineBox( affine, item.extents, ghostColor );
+			}
+		}
+
+		if ( m_itemBallC >= 0 && m_items[m_itemBallC].delay > 0.02 )
+		{
+			const RenderItem& item = m_items[m_itemBallC];
+			r3Pos labNow = r3Body_GetPosition( item.body );
+			DrawString3D( r3OffsetPos( labNow, { 0.0f, 1.2f, 0.0f } ),
+						  MakeColorAlpha( r3_colorLightGray, 0.85f ), "lab now" );
 		}
 
 		if ( m_itemPaddleX >= 0 )
