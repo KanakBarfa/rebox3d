@@ -16,6 +16,7 @@ set(RBOX3D_TEST_FILES
     test_causal_grid.c
     test_causal_prism.c
     test_causal_prism_world.c
+    test_causal_scene.c
     test_causal_rod.c
     test_collision.c
     test_compat.c

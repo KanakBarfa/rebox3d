@@ -230,3 +230,55 @@ typedef enum r3ElasticAdvanceResult
 /// Advance all complete material steps through the given ct target.
 R3_API r3ElasticAdvanceResult r3ElasticBlockPair_AdvanceTo( r3ElasticBlockPair* pair,
 															double targetCT, int stepLimit );
+
+/// Free-boundary elastic blocks with independent initial orientations,
+/// contact search, and per-overlap conservative frictionless traction.
+typedef struct r3ElasticScene r3ElasticScene;
+
+typedef struct r3ElasticSceneBodyDef
+{
+	int cellCount[3];
+	double relaxedEnergyDensity;
+	double origin[3];  ///< Lab position of the material reference origin.
+	double axes[3][3]; ///< Orthonormal right-handed basis vectors in lab coordinates.
+	double beta[3];	   ///< Uniform initial lab velocity divided by c.
+} r3ElasticSceneBodyDef;
+
+typedef struct r3ElasticFaceId
+{
+	int bodyIndex;
+	int axis;
+	bool highFace;
+	int u, v;
+} r3ElasticFaceId;
+
+R3_API r3ElasticSceneBodyDef r3DefaultElasticSceneBodyDef( void );
+R3_API r3ElasticScene* r3CreateElasticScene( const r3ElasticSceneBodyDef* bodies, int bodyCount,
+											 double spacing );
+R3_API void r3DestroyElasticScene( r3ElasticScene* scene );
+
+/// Connect an initially coincident face overlap in its normal direction.
+/// A connected face can transmit tension as well as compression.
+R3_API bool r3ElasticScene_Attach( r3ElasticScene* scene, r3ElasticFaceId a, r3ElasticFaceId b );
+
+/// Advance by one material step (2h in ct units). A rejected step retains
+/// the prior slice. This solver supports near-relaxed material and shallow
+/// contact, with no tangential traction.
+R3_API bool r3ElasticScene_Step( r3ElasticScene* scene );
+R3_API r3ElasticAdvanceResult r3ElasticScene_AdvanceTo( r3ElasticScene* scene, double targetCT,
+														int stepLimit );
+R3_API double r3ElasticScene_GetTime( const r3ElasticScene* scene );
+
+/// Set the initial velocity of a single material cell in lab coordinates.
+R3_API bool r3ElasticScene_SetCellVelocity( r3ElasticScene* scene, int bodyIndex, int i, int j,
+											int k, const double beta[3] );
+
+/// Current center and velocity in lab coordinates.
+R3_API bool r3ElasticScene_GetCell( const r3ElasticScene* scene, int bodyIndex, int i, int j, int k,
+									double position[3], double beta[3] );
+R3_API bool r3ElasticScene_GetFace( const r3ElasticScene* scene, r3ElasticFaceId face,
+									r3ElasticFacePatch* patch );
+
+/// Integrate over the selected body, or the whole scene when bodyIndex is -1.
+R3_API bool r3ElasticScene_GetEnergyMomentum( const r3ElasticScene* scene, int bodyIndex,
+											  double energyMomentum[4] );

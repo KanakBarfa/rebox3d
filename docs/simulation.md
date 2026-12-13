@@ -754,6 +754,55 @@ impulse is about `1.6e-5` and `3.5e-6` of the reference impulse. The
 work mismatch with the same normalization stays below `4e-6` in
 both fixtures.
 
+### Causal scenes with independently oriented bodies
+
+`r3CreateElasticScene` takes a set of initially disjoint elastic
+cuboids with independent reference axes, dimensions, densities, and
+initial velocities. The solver contracts the initial material map
+according to each body's velocity. It searches all of their moving
+faces on each slice. Opposing faces can have different patch grids,
+and a material cell can exchange traction with several neighboring
+patches as the bodies slide. Each overlap is clipped to the portion
+within the contact region.
+
+The numerical contact law matches normal traction using the acoustic
+impedance and rapidity of the incident material. It applies a shared
+frictionless work and momentum flux over each overlap. A swept patch
+contributes before the next slice only where its predicted meeting
+event has enough time to reach the destination cells and face traces.
+The step also checks all cell-to-cell and contact dependencies in lab
+coordinates. The fixed material timestep is `2 h/c`. If the geometry,
+strain, or a stencil hop exceeds the supported range, a rejected step
+retains the prior slice.
+
+The mode models near-relaxed cuboidal material meshes, free surfaces,
+shallow frictionless impacts and sliding, and local normal
+attachments. The material gradients and speeds must stay inside the
+numerical material solver's envelope. It expects shallow contacts
+with opposing face normals and rejects initial interpenetration.
+Normal attachments can carry tension through a finite elastic
+connector, which propagates those loads through its own material.
+Rigid shape and joint APIs, tangential contact impulses, and recording
+belong to other solver or release work.
+
+Create the scene, configure any attachments, then pass it to
+`r3CreateWorldWithElasticScene`. The world owns the scene on success
+and advances it through `r3World_Step`. Use
+`r3World_GetElasticAdvanceResult` to check the result and
+`r3World_GetElasticScene` to retrieve the borrowed scene for cell,
+face, and four-momentum queries.
+
+`CausalSceneTest` covers tilted contact, nonmatching-grid sliding,
+reflection and separation, scene rotation, attachment between
+different face axes, and transmission through an attached three-body
+chain. A transverse boost fixture compares the same material event
+in independently initialized scenes. Its axial velocity mismatch
+drops from about `1.34e-6 c` to `3.50e-7 c` when the spacing halves
+from `1/12` to `1/24`. For the axial boost fixture, transformed
+impulse mismatch on those meshes is below `6.2e-5` of the reference
+impulse. The tests verify total four-momentum balance and atomic
+step rejection.
+
 ### Cross-frame validation
 
 Run the test executable with `RelativisticFramesTest`. Fixtures build

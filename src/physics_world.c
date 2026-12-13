@@ -526,7 +526,34 @@ const r3ElasticBlockPair* r3World_GetElasticBlocks( r3WorldId worldId )
 r3ElasticAdvanceResult r3World_GetElasticAdvanceResult( r3WorldId worldId )
 {
 	r3World* world = r3World_IsValid( worldId ) ? r3GetUnlockedWorldFromId( worldId ) : NULL;
-	return world == NULL || world->elasticBlocks == NULL ? r3_elasticAdvanceInvalid : world->elasticAdvanceResult;
+	if ( world == NULL || ( world->elasticBlocks == NULL && world->elasticScene == NULL ) )
+	{
+		return r3_elasticAdvanceInvalid;
+	}
+	return world->elasticAdvanceResult;
+}
+
+r3WorldId r3CreateWorldWithElasticScene( r3ElasticScene* scene, double speedOfLight, int stepLimit )
+{
+	if ( scene == NULL || !( isfinite( speedOfLight ) && speedOfLight > 0.0 ) || stepLimit <= 0 )
+	{
+		return r3_nullWorldId;
+	}
+	r3WorldId id = r3CreateCausalEngineWorld( speedOfLight );
+	if ( id.index1 != 0 )
+	{
+		r3World* world = r3GetUnlockedWorldFromId( id );
+		world->elasticScene = scene;
+		world->elasticStepLimit = stepLimit;
+		world->causalTargetCT = r3ElasticScene_GetTime( scene );
+	}
+	return id;
+}
+
+const r3ElasticScene* r3World_GetElasticScene( r3WorldId worldId )
+{
+	r3World* world = r3World_IsValid( worldId ) ? r3GetUnlockedWorldFromId( worldId ) : NULL;
+	return world == NULL ? NULL : world->elasticScene;
 }
 
 void r3DestroyWorld( r3WorldId worldId )
@@ -543,6 +570,7 @@ void r3DestroyWorld( r3WorldId worldId )
 
 	r3DestroyPrismWorld( world->prismWorld );
 	r3DestroyElasticBlockPair( world->elasticBlocks );
+	r3DestroyElasticScene( world->elasticScene );
 
 	// Detach any recording before teardown. The user owns and frees the recording buffer.
 	r3StopRecordingInternal( world );
@@ -1261,12 +1289,18 @@ void r3World_Step( r3WorldId worldId, float timeStep, int subStepCount )
 			world->causalTargetCT =
 				world->prismStepResult == r3_prismStepInvalid ? r3PrismWorld_GetTime( world->prismWorld ) : target;
 		}
-		else
+		else if ( world->elasticBlocks != NULL )
 		{
 			world->elasticAdvanceResult = r3ElasticBlockPair_AdvanceTo( world->elasticBlocks, target, world->elasticStepLimit );
 			const r3ElasticBlock* block = r3ElasticBlockPair_GetBlock( world->elasticBlocks, 0 );
 			world->causalTargetCT =
 				world->elasticAdvanceResult == r3_elasticAdvanceInvalid ? r3ElasticBlock_GetTime( block ) : target;
+		}
+		else
+		{
+			world->elasticAdvanceResult = r3ElasticScene_AdvanceTo( world->elasticScene, target, world->elasticStepLimit );
+			world->causalTargetCT =
+				world->elasticAdvanceResult == r3_elasticAdvanceInvalid ? r3ElasticScene_GetTime( world->elasticScene ) : target;
 		}
 		world->locked = false;
 		return;

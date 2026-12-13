@@ -35,6 +35,7 @@ extern int CausalBlockTest( void );
 extern int CausalGridTest( void );
 extern int CausalPrismTest( void );
 extern int CausalPrismWorldTest( void );
+extern int CausalSceneTest( void );
 extern int CausalRodTest( void );
 extern int CollisionTest( void );
 extern int CompatTest( void );
@@ -126,6 +127,7 @@ int main( int argc, char** argv )
 	MAYBE_RUN_TEST( CausalGridTest );
 	MAYBE_RUN_TEST( CausalPrismTest );
 	MAYBE_RUN_TEST( CausalPrismWorldTest );
+	MAYBE_RUN_TEST( CausalSceneTest );
 	MAYBE_RUN_TEST( CausalRodTest );
 	MAYBE_RUN_TEST( CollisionTest );
 	MAYBE_RUN_TEST( CompatTest );

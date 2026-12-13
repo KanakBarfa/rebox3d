@@ -315,6 +315,7 @@ typedef struct r3World
 	int prismEventLimit;
 	r3PrismStepResult prismStepResult;
 	r3ElasticBlockPair* elasticBlocks;
+	r3ElasticScene* elasticScene;
 	int elasticStepLimit;
 	r3ElasticAdvanceResult elasticAdvanceResult;
 
@@ -346,7 +347,7 @@ typedef struct r3World
 
 static inline bool r3WorldHasCausalSolver( const r3World* world )
 {
-	return world->prismWorld != NULL || world->elasticBlocks != NULL;
+	return world->prismWorld != NULL || world->elasticBlocks != NULL || world->elasticScene != NULL;
 }
 
 r3World* r3GetUnlockedWorldFromId( r3WorldId id );

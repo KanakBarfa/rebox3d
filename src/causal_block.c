@@ -1,32 +1,13 @@
 // SPDX-FileCopyrightText: 2026 ReBox3d contributors
 // SPDX-License-Identifier: MIT
 
+#include "causal_block.h"
+
 #include "causal_grid.h"
 #include "core.h"
 
 #include <math.h>
 #include <string.h>
-
-typedef struct r3BlockCell
-{
-	double center[3];
-	double deformation[3][3]; // Derivative of lab position with respect to reference labels.
-	double balance[4];		  // Four-momentum density times c per unit reference volume.
-	double beta[3];
-	double flux[3][4];
-} r3BlockCell;
-
-struct r3ElasticBlock
-{
-	r3BlockCell* current;
-	r3BlockCell* next;
-	int size[3];
-	int count;
-	uint64_t steps;
-	double spacing;
-	double step;
-	double density;
-};
 
 typedef struct r3BlockPatch
 {
@@ -50,7 +31,7 @@ static double r3BlockDot( const double a[3], const double b[3] )
 	return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-static void r3BlockAreaVector( const double deformation[3][3], int axis, double area[3] )
+void r3BlockAreaVector( const double deformation[3][3], int axis, double area[3] )
 {
 	int j = ( axis + 1 ) % 3;
 	int k = ( axis + 2 ) % 3;
@@ -187,7 +168,7 @@ void r3DestroyElasticBlock( r3ElasticBlock* block )
 	r3Free( block, sizeof( *block ) );
 }
 
-static bool r3InitializeBlockVelocity( r3BlockCell* cell, const double beta[3] )
+bool r3InitializeBlockVelocity( r3BlockCell* cell, const double beta[3] )
 {
 	r3ElasticGridCell input = { .beta = { beta[0], beta[1], beta[2] } };
 	double cofactor[3][3];
@@ -223,7 +204,7 @@ bool r3ElasticBlock_SetVelocity( r3ElasticBlock* block, int i, int j, int k, con
 	return true;
 }
 
-static bool r3BlockInCone( const double old[3], const double next[3], double ct )
+bool r3BlockInCone( const double old[3], const double next[3], double ct )
 {
 	double squared = 0.0;
 	for ( int axis = 0; axis < 3; ++axis )
@@ -235,9 +216,9 @@ static bool r3BlockInCone( const double old[3], const double next[3], double ct 
 }
 
 static void r3BlockUpdateFace( r3BlockCell* next, const r3BlockCell* center,
-							   const r3BlockCell* neighbor, int axis, int sign )
+							   const r3BlockCell* neighbor, int axis, int sign, double ratio )
 {
-	double scale = 1.25 * sign;
+	double scale = ratio * sign;
 	if ( neighbor == NULL )
 	{
 		// The free face has zero co-moving energy-momentum flux.
@@ -249,7 +230,7 @@ static void r3BlockUpdateFace( r3BlockCell* next, const r3BlockCell* center,
 		return;
 	}
 
-	const double diffusion = 0.1; // Half the Rusanov dissipation speed.
+	const double diffusion = fmin( 0.1, 0.16 / ratio ); // Half the Rusanov dissipation speed.
 	for ( int i = 0; i < 4; ++i )
 	{
 		double flux = 0.5 * ( center->flux[axis][i] + neighbor->flux[axis][i] ) -
@@ -262,7 +243,8 @@ static void r3BlockUpdateFace( r3BlockCell* next, const r3BlockCell* center,
 	}
 }
 
-static bool r3PrepareBlockStep( r3ElasticBlock* block, const r3BlockPatch* patches, int side )
+static bool r3PrepareBlockStep( r3ElasticBlock* block, const r3BlockPatch* patches, int side,
+								const r3BlockFaceFlux* faceFluxes[6] )
 {
 	if ( block == NULL || block->steps == UINT64_MAX ||
 		 !isfinite( block->step * (double)( block->steps + 1 ) ) )
@@ -270,6 +252,7 @@ static bool r3PrepareBlockStep( r3ElasticBlock* block, const r3BlockPatch* patch
 		return false;
 	}
 
+	double ratio = block->step / block->spacing;
 	const int stride[3] = { block->size[1] * block->size[2], block->size[2], 1 };
 	int index = 0;
 	for ( int i = 0; i < block->size[0]; ++i )
@@ -318,9 +301,25 @@ static bool r3PrepareBlockStep( r3ElasticBlock* block, const r3BlockPatch* patch
 								next.deformation[n][0] += scale * patch->velocity[side][n];
 							}
 						}
+						else if ( faceFluxes != NULL && neighbor == NULL )
+						{
+							int u = ( axis + 1 ) % 3;
+							int v = ( axis + 2 ) % 3;
+							int face = 2 * axis + ( sign > 0 );
+							const r3BlockFaceFlux* flux =
+								faceFluxes[face] + xyz[u] * block->size[v] + xyz[v];
+							for ( int n = 0; n < 4; ++n )
+							{
+								next.balance[n] -= ratio * flux->balance[n] / block->density;
+							}
+							for ( int n = 0; n < 3; ++n )
+							{
+								next.deformation[n][axis] += ratio * sign * flux->velocity[n];
+							}
+						}
 						else
 						{
-							r3BlockUpdateFace( &next, center, neighbor, axis, sign );
+							r3BlockUpdateFace( &next, center, neighbor, axis, sign, ratio );
 						}
 					}
 				}
@@ -335,7 +334,12 @@ static bool r3PrepareBlockStep( r3ElasticBlock* block, const r3BlockPatch* patch
 	return true;
 }
 
-static void r3PublishBlockStep( r3ElasticBlock* block )
+bool r3PrepareElasticBoundaryStep( r3ElasticBlock* block, const r3BlockFaceFlux* faceFluxes[6] )
+{
+	return r3PrepareBlockStep( block, NULL, 0, faceFluxes );
+}
+
+void r3PublishBlockStep( r3ElasticBlock* block )
 {
 	r3BlockCell* previous = block->current;
 	block->current = block->next;
@@ -345,7 +349,7 @@ static void r3PublishBlockStep( r3ElasticBlock* block )
 
 bool r3ElasticBlock_Step( r3ElasticBlock* block )
 {
-	if ( !r3PrepareBlockStep( block, NULL, 0 ) )
+	if ( !r3PrepareBlockStep( block, NULL, 0, NULL ) )
 	{
 		return false;
 	}
@@ -834,7 +838,7 @@ bool r3ElasticBlockPair_Step( r3ElasticBlockPair* pair )
 	}
 	for ( int side = 0; side < 2; ++side )
 	{
-		if ( !r3PrepareBlockStep( pair->blocks[side], pair->next, side ) )
+		if ( !r3PrepareBlockStep( pair->blocks[side], pair->next, side, NULL ) )
 		{
 			return false;
 		}

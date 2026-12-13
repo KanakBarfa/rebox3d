@@ -61,6 +61,11 @@ R3_API const r3ElasticBlockPair* r3World_GetElasticBlocks( r3WorldId worldId );
 /// A zero-duration step resumes when the previous step reached the step limit.
 R3_API r3ElasticAdvanceResult r3World_GetElasticAdvanceResult( r3WorldId worldId );
 
+/// Create an engine world that owns a prepared elastic scene. The caller
+/// retains ownership on failure. The scene advances in fixed material steps.
+R3_API r3WorldId r3CreateWorldWithElasticScene( r3ElasticScene* scene, double speedOfLight, int stepLimit );
+R3_API const r3ElasticScene* r3World_GetElasticScene( r3WorldId worldId );
+
 /// Destroy a world
 R3_API void r3DestroyWorld( r3WorldId worldId );
 
