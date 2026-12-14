@@ -74,8 +74,7 @@ r3AngularImpulseAxis r3MakeAngularImpulseAxis( const r3World* world, const r3Mom
 	if ( side->sim != NULL )
 	{
 		r3Contraction contraction = r3GetBodyContraction( world, side->body, side->sim );
-		arm = r3RemoveContraction( contraction, arm );
-		direction = r3ApplyContraction( contraction, direction );
+		return r3MakeTorqueAxis( side, r3RestSpinImpulse( contraction, arm, direction ) );
 	}
 	return r3MakeTorqueAxis( side, r3Cross3d( arm, direction ) );
 }

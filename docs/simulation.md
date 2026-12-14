@@ -322,10 +322,10 @@ heat-free mass and inertia, so callers can round-trip those properties.
 `r3Body_GetRestMass`, `r3Body_GetRestRotationalInertia`, and
 `r3Body_GetTotalEnergy` include stored heat. A direct
 `r3Body_SetInternalEnergy` edit changes the mass shell at fixed lab velocity.
-Disabling energy accounting disables the heat-producing swept response for
-inelastic pairs. Existing heat still contributes to mass and inertia in SR
-mode. The interaction can use a supported persistent contact response or
-reach the compatibility policy described below.
+With energy accounting disabled, a supported inelastic sweep still applies
+restitution. Dynamic pairs discard the released energy in the COM frame, and
+wall responses discard it in the wall frame. Existing heat still contributes
+to mass and inertia in SR mode.
 
 Different labs take different equal-time slices. A transverse boost can
 therefore change the predicted contact time, even in a symmetric case where
@@ -599,7 +599,9 @@ empty.
 The policy applies at velocity-constraint and legacy CCD response dispatch.
 Fast non-bullets also check kinematic targets in SR mode. The compatibility
 policy can apply a legacy clamp there, and strict mode reports the skipped
-clamp. Sensor queries, collision filtering, and the SR sweep's geometric
+clamp. A fast shape with significant rotational travel can also reach the
+pose-clamp policy after a contracted rotating sweep. Sensor
+queries, collision filtering, and the SR sweep's geometric
 handoff to persistent contact are part of collision detection and scheduling.
 A handoff preserves the protected pose until persistent dispatch can evaluate
 the contact policy. [SR recording and replay](recording.md#special-relativity-recordings)

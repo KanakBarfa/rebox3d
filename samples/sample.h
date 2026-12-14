@@ -5,6 +5,7 @@
 
 #include "host/camera.h"
 
+#include "rebox3d/constants.h"
 #include "rebox3d/types.h"
 
 // Polled key state for samples that need continuous input (character movers).
@@ -154,6 +155,10 @@ public:
 
 	virtual void Render()
 	{
+	}
+	virtual float GetRenderLengthScale() const
+	{
+		return r3GetLengthUnitsPerMeter();
 	}
 
 	// Draw sample controls into the shared info panel. Return true if any widget

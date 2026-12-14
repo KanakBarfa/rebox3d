@@ -623,8 +623,10 @@ static void r3UpdateTreesTask( void* context )
 	r3TracyCZoneNC( tree_task, "Rebuild Trees", r3_colorFireBrick, true );
 
 	r3World* world = (r3World*)context;
+	float previousScale = r3SetLengthUnitsOverride( world->replayLengthScale );
 	r3DynamicTree_Rebuild( world->broadPhase.trees + r3_dynamicBody, false );
 	r3DynamicTree_Rebuild( world->broadPhase.trees + r3_kinematicBody, false );
+	r3SetLengthUnitsOverride( previousScale );
 
 	r3TracyCZoneEnd( tree_task );
 }

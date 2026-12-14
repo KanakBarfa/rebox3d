@@ -34,7 +34,8 @@
 // Snapshot image magic 'BNS3' and version
 #define R3_SNAP_MAGIC 0x33534E42u
 #define R3_SNAP_VERSION_CLASSICAL 11u // world config without relativity fields
-#define R3_SNAP_VERSION 12u
+#define R3_SNAP_VERSION_SR 12u
+#define R3_SNAP_VERSION 13u // queues end events for the next step
 
 #define R3_SNAP_FLAG_VALIDATION 0x1u
 #define R3_SNAP_FLAG_DOUBLE_PRECISION 0x2u
@@ -542,6 +543,11 @@ static void r3DesWorldConfig( r3SnapReader* r, r3World* world, uint32_t version 
 	r3SnapR_Bytes( r, &world->inv_h, sizeof( float ) );
 	r3SnapR_Bytes( r, &world->inv_dt, sizeof( float ) );
 	world->endEventArrayIndex = r3SnapR_I32( r );
+	if ( world->endEventArrayIndex != 0 && world->endEventArrayIndex != 1 )
+	{
+		r->ok = false;
+		return;
+	}
 	world->compoundShapeCount = r3SnapR_I32( r );
 	r3SnapR_Bytes( r, &world->maxCapacity, sizeof( r3Capacity ) );
 	uint8_t flags = 0;
@@ -1132,6 +1138,7 @@ int r3SerializeWorld( r3World* world, r3RecBuffer* buf, r3Recording* rec )
 		{
 			r3Body elem = world->bodies.data[i];
 			elem.userData = NULL;
+			elem.bodyMoveIndex = R3_NULL_INDEX;
 			r3SnapW_Bytes( buf, &elem, sizeof( r3Body ) );
 		}
 	}
@@ -1203,6 +1210,10 @@ int r3SerializeWorld( r3World* world, r3RecBuffer* buf, r3Recording* rec )
 	}
 
 	r3SerNames( buf, &world->names );
+	// Only the producer buffers hold pending simulation output. Events from
+	// a completed step belong to the timeline that executed that step.
+	r3SerPodArray( buf, world->sensorEndEvents[world->endEventArrayIndex] );
+	r3SerPodArray( buf, world->contactEndEvents[world->endEventArrayIndex] );
 
 	return buf->size - startSize;
 }
@@ -1217,7 +1228,8 @@ bool r3DeserializeIntoShell( const uint8_t* data, int size, r3World* world, r3Re
 	// Validate header
 	r3SnapHeader hdr;
 	memcpy( &hdr, data, sizeof( hdr ) );
-	if ( hdr.magic != R3_SNAP_MAGIC || ( hdr.version != R3_SNAP_VERSION && hdr.version != R3_SNAP_VERSION_CLASSICAL ) )
+	if ( hdr.magic != R3_SNAP_MAGIC ||
+		 ( hdr.version != R3_SNAP_VERSION && hdr.version != R3_SNAP_VERSION_SR && hdr.version != R3_SNAP_VERSION_CLASSICAL ) )
 	{
 		printf( "r3DeserializeIntoShell: bad magic/version\n" );
 		return false;
@@ -1309,6 +1321,7 @@ bool r3DeserializeIntoShell( const uint8_t* data, int size, r3World* world, r3Re
 			{
 				r3SnapR_Bytes( r, world->bodies.data + i, sizeof( r3Body ) );
 				world->bodies.data[i].userData = NULL;
+				world->bodies.data[i].bodyMoveIndex = R3_NULL_INDEX;
 			}
 		}
 	}
@@ -1442,6 +1455,40 @@ bool r3DeserializeIntoShell( const uint8_t* data, int size, r3World* world, r3Re
 	}
 
 	r3DesNames( r, &world->names );
+
+	r3Array_Clear( world->bodyMoveEvents );
+	r3Array_Clear( world->sensorBeginEvents );
+	r3Array_Clear( world->contactBeginEvents );
+	r3Array_Clear( world->contactHitEvents );
+	r3Array_Clear( world->jointEvents );
+	for ( int i = 0; i < 2; ++i )
+	{
+		r3Array_Clear( world->sensorEndEvents[i] );
+		r3Array_Clear( world->contactEndEvents[i] );
+	}
+	if ( r->ok && hdr.version == R3_SNAP_VERSION )
+	{
+		int index = world->endEventArrayIndex;
+		r3DesPodArray( r, world->sensorEndEvents[index] );
+		r3DesPodArray( r, world->contactEndEvents[index] );
+		if ( !r->ok )
+		{
+			return false;
+		}
+		for ( int i = 0; i < world->sensorEndEvents[index].count; ++i )
+		{
+			r3SensorEndTouchEvent* event = world->sensorEndEvents[index].data + i;
+			event->sensorShapeId.world0 = world->worldId;
+			event->visitorShapeId.world0 = world->worldId;
+		}
+		for ( int i = 0; i < world->contactEndEvents[index].count; ++i )
+		{
+			r3ContactEndTouchEvent* event = world->contactEndEvents[index].data + i;
+			event->shapeIdA.world0 = world->worldId;
+			event->shapeIdB.world0 = world->worldId;
+			event->contactId.world0 = world->worldId;
+		}
+	}
 
 	return r->ok;
 }

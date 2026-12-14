@@ -661,6 +661,7 @@ void r3SplitIslandTask( void* context )
 
 	uint64_t ticks = r3GetTicks();
 	r3World* world = context;
+	float previousScale = r3SetLengthUnitsOverride( world->replayLengthScale );
 
 	R3_ASSERT( world->splitIslandId != R3_NULL_INDEX );
 
@@ -668,6 +669,7 @@ void r3SplitIslandTask( void* context )
 
 	world->splitIslandId = R3_NULL_INDEX;
 	world->profile.splitIslands += r3GetMilliseconds( ticks );
+	r3SetLengthUnitsOverride( previousScale );
 	r3TracyCZoneEnd( split );
 }
 

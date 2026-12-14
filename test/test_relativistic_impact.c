@@ -684,6 +684,187 @@ static int InelasticWorldImpactTest( void )
 	return 0;
 }
 
+static int UnheatedInelasticSweepTest( void )
+{
+	// Equal masses. Body B starts at rest, so the incoming COM boost is known.
+	double incomingP = 40.0 / sqrt( 1.0 - 0.4 * 0.4 );
+	double beta = incomingP / ( hypot( incomingP, c ) + c );
+	double outgoingP = 0.5 * beta * c / sqrt( 1.0 - beta * beta );
+	double outgoingW = hypot( outgoingP, c );
+	for ( int trial = 0; trial < 4; ++trial )
+	{
+		bool wall = trial == 3;
+		r3WorldDef def = ImpactWorldDef();
+		def.relativityFallbackPolicy = r3_relativityFallbackStrict;
+		def.enableEnergyAccounting = false;
+		r3WorldId world = r3CreateWorld( &def );
+		r3BodyDef body = r3DefaultBodyDef();
+		body.type = r3_dynamicBody;
+		body.position.x = -4.0;
+		body.linearVelocity.x = 40.0f;
+		body.isBullet = trial == 1;
+		r3BodyId a = r3CreateBody( world, &body );
+		body.position.x = 0.0;
+		body.linearVelocity.x = 0.0f;
+		body.isBullet = false;
+		body.type = wall ? r3_staticBody : r3_dynamicBody;
+		r3BodyId b = r3CreateBody( world, &body );
+		r3ShapeDef shape = r3DefaultShapeDef();
+		shape.enableHitEvents = true;
+		shape.baseMaterial.friction = 0.0f;
+		shape.baseMaterial.restitution = 0.5f;
+		if ( trial == 2 )
+		{
+			r3BoxHull cube = r3MakeBoxHull( 0.5f, 0.5f, 0.5f );
+			r3CreateHullShape( a, &shape, &cube.base );
+			r3CreateHullShape( b, &shape, &cube.base );
+		}
+		else
+		{
+			r3Sphere sphere = { .radius = 0.5f };
+			r3CreateSphereShape( a, &shape, &sphere );
+			r3CreateSphereShape( b, &shape, &sphere );
+		}
+		r3Body_SetMassData( a, (r3MassData){ .mass = 1.0f } );
+		if ( !wall )
+		{
+			r3Body_SetMassData( b, (r3MassData){ .mass = 1.0f } );
+		}
+		r3World_Step( world, 0.2f, 4 );
+		r3ContactEvents events = r3World_GetContactEvents( world );
+		ENSURE( events.hitCount == 1 && events.hitEvents[0].hasImpactTime );
+		double expectedA = wall ? -0.5 * incomingP : BoostAlongAxis( (r3Vec4d){ -outgoingP, 0, 0, outgoingW }, 0, beta ).x;
+		double expectedB = wall ? 0.0 : BoostAlongAxis( (r3Vec4d){ outgoingP, 0, 0, outgoingW }, 0, beta ).x;
+		ENSURE_SMALL( r3Body_GetMomentum( a ).x - expectedA, 1e-5 );
+		ENSURE_SMALL( r3Body_GetMomentum( b ).x - expectedB, 1e-5 );
+		ENSURE( r3Body_GetPosition( a ).x < r3Body_GetPosition( b ).x );
+		ENSURE( r3Body_GetInternalEnergy( a ) == 0.0 && r3Body_GetInternalEnergy( b ) == 0.0 );
+		r3RelativityFallbackReport report = r3World_GetRelativityFallbackReport( world );
+		for ( int i = 0; i < r3_relativityFallbackReasonCount; ++i )
+		{
+			ENSURE( report.entries[i].classicalCount == 0 && report.entries[i].skippedCount == 0 );
+		}
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
+static int RotatingBulletFallbackTest( void )
+{
+	for ( int strict = 0; strict <= 1; ++strict )
+	{
+		r3WorldDef def = r3DefaultWorldDef();
+		def.gravity = r3Vec3_zero;
+		def.relativityFallbackPolicy = strict ? r3_relativityFallbackStrict : r3_relativityFallbackCompatibility;
+		r3WorldId world = r3CreateWorld( &def );
+		r3BodyDef body = r3DefaultBodyDef();
+		body.position = (r3Pos){ 1.41421356, 1.41421356, 0.0 };
+		r3ShapeDef shape = r3DefaultShapeDef();
+		r3Sphere obstacle = { .radius = 0.25f };
+		r3ShapeId target = r3CreateSphereShape( r3CreateBody( world, &body ), &shape, &obstacle );
+		body.type = r3_dynamicBody;
+		body.position = (r3Pos){ 0 };
+		body.angularVelocity.z = 7.853982f;
+		body.allowFastRotation = true;
+		body.isBullet = true;
+		r3BodyId rotor = r3CreateBody( world, &body );
+		r3Capsule capsule = { { -2.0f, 0.0f, 0.0f }, { 2.0f, 0.0f, 0.0f }, 0.125f };
+		r3ShapeId blade = r3CreateCapsuleShape( rotor, &shape, &capsule );
+		r3World_Step( world, 0.2f, 1 );
+		r3RelativityFallbackEntry entry = r3World_GetRelativityFallbackReport( world ).entries[r3_fallbackContinuousPoseClamp];
+		ENSURE( entry.classicalCount == 1 - strict && entry.skippedCount == strict );
+		ENSURE( R3_ID_EQUALS( entry.shapeIdA, target ) || R3_ID_EQUALS( entry.shapeIdB, target ) );
+		ENSURE( R3_ID_EQUALS( entry.shapeIdA, blade ) || R3_ID_EQUALS( entry.shapeIdB, blade ) );
+		r3Vec3 direction = r3RotateVector( r3Body_GetRotation( rotor ), r3Vec3_axisX );
+		ENSURE( strict ? direction.y > direction.x : direction.y < direction.x );
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
+static int ContractedRotatingBulletClearanceTest( void )
+{
+	for ( int strict = 0; strict <= 1; ++strict )
+	{
+		r3WorldDef def = ImpactWorldDef();
+		def.speedOfLight = 10.0;
+		def.relativityFallbackPolicy = strict ? r3_relativityFallbackStrict : r3_relativityFallbackCompatibility;
+		r3WorldId world = r3CreateWorld( &def );
+		r3BodyDef body = r3DefaultBodyDef();
+		body.position.x = 1.6;
+		r3BoxHull wall = r3MakeBoxHull( 0.1f, 10.0f, 10.0f );
+		r3ShapeDef shapeDef = r3DefaultShapeDef();
+		shapeDef.baseMaterial.friction = 0.0f;
+		r3CreateHullShape( r3CreateBody( world, &body ), &shapeDef, &wall.base );
+		body.type = r3_dynamicBody;
+		body.position.x = 0.0;
+		body.linearVelocity.x = 8.0f;
+		body.angularVelocity.x = 10.0f;
+		body.isBullet = true;
+		r3BodyId mover = r3CreateBody( world, &body );
+		r3BoxHull box = r3MakeBoxHull( 1.0f, 0.2f, 0.15f );
+		r3CreateHullShape( mover, &shapeDef, &box.base );
+		r3World_Step( world, 0.1f, 1 );
+		ENSURE_SMALL( r3Body_GetPosition( mover ).x - 0.8, 1e-6 );
+		ENSURE( r3Body_ComputeAABB( mover ).upperBound.x < 1.5f );
+		r3RelativityFallbackEntry entry = r3World_GetRelativityFallbackReport( world ).entries[r3_fallbackContinuousPoseClamp];
+		ENSURE( entry.classicalCount == 0 && entry.skippedCount == 0 );
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
+static int DormantKinematicWallSweepTest( void )
+{
+	r3Vec3 awakeVelocity = r3Vec3_zero;
+	for ( int awake = 1; awake >= 0; --awake )
+	{
+		r3WorldDef def = r3DefaultWorldDef();
+		def.speedOfLight = 10.0;
+		def.gravity = r3Vec3_zero;
+		r3WorldId world = r3CreateWorld( &def );
+		r3BodyDef body = r3DefaultBodyDef();
+		body.type = r3_kinematicBody;
+		body.isAwake = awake != 0;
+		r3BodyId wall = r3CreateBody( world, &body );
+		ENSURE( r3Body_IsAwake( wall ) == ( awake != 0 ) );
+		r3BoxHull box = r3MakeBoxHull( 0.1f, 3.0f, 3.0f );
+		r3ShapeDef shape = r3DefaultShapeDef();
+		shape.enableHitEvents = true;
+		shape.baseMaterial.friction = 0.3f;
+		shape.baseMaterial.restitution = 1.0f;
+		r3CreateHullShape( wall, &shape, &box.base );
+		body.type = r3_dynamicBody;
+		body.isAwake = true;
+		body.isBullet = true;
+		body.position.x = -2.0;
+		body.linearVelocity = (r3Vec3){ 8.0f, 1.0f, 0.0f };
+		r3BodyId mover = r3CreateBody( world, &body );
+		r3Sphere sphere = { .radius = 0.5f };
+		r3CreateSphereShape( mover, &shape, &sphere );
+		r3World_Step( world, 0.5f, 1 );
+		r3Vec3 v = r3Body_GetLinearVelocity( mover );
+		ENSURE( v.x < -7.9f && v.y < 1.0f );
+		r3ContactEvents events = r3World_GetContactEvents( world );
+		ENSURE( events.hitCount == 1 && events.hitEvents[0].hasImpactTime );
+		if ( awake )
+		{
+			awakeVelocity = v;
+		}
+		else
+		{
+			ENSURE_SMALL( r3Distance( awakeVelocity, v ), 1e-6 );
+		}
+		r3RelativityFallbackReport report = r3World_GetRelativityFallbackReport( world );
+		for ( int i = 0; i < r3_relativityFallbackReasonCount; ++i )
+		{
+			ENSURE( report.entries[i].classicalCount == 0 && report.entries[i].skippedCount == 0 );
+		}
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
 static int PhysicalLightSpeedImpactTest( void )
 {
 	const double lightSpeed = 299792458.0;
@@ -3449,6 +3630,10 @@ int RelativisticImpactTest( void )
 	RUN_SUBTEST( OffsetSphereMassCenterTest );
 	RUN_SUBTEST( AcceleratedImpactConvergenceTest );
 	RUN_SUBTEST( InelasticWorldImpactTest );
+	RUN_SUBTEST( UnheatedInelasticSweepTest );
+	RUN_SUBTEST( RotatingBulletFallbackTest );
+	RUN_SUBTEST( ContractedRotatingBulletClearanceTest );
+	RUN_SUBTEST( DormantKinematicWallSweepTest );
 	RUN_SUBTEST( PhysicalLightSpeedImpactTest );
 	RUN_SUBTEST( HeatedMassLifecycleTest );
 	RUN_SUBTEST( ExternalEnergyBudgetTest );

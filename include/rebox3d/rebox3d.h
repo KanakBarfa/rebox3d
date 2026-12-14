@@ -713,6 +713,7 @@ R3_API r3Vec3 r3Body_GetWorldPointVelocity( r3BodyId bodyId, r3Pos worldPoint );
 /// Apply a force at a world point. If the force is not applied at the center of mass,
 /// it will generate a torque and affect the angular velocity. This optionally wakes up the body.
 /// The force is ignored if the body is not awake.
+/// In special relativity mode, the spin contribution uses the boost at application.
 /// @param bodyId The body id
 /// @param force The lab-frame three-force vector, usually in newtons (N)
 /// @param point The world position of the point of application
@@ -737,6 +738,7 @@ R3_API void r3Body_ApplyTorque( r3BodyId bodyId, r3Vec3 torque, bool wake );
 /// It also modifies the angular velocity if the point of application
 /// is not at the center of mass. This optionally wakes the body.
 /// The impulse is ignored if the body is not awake.
+/// In special relativity mode, the spin contribution uses the incoming boost.
 /// @param bodyId The body id
 /// @param impulse The change in lab-frame three-momentum, usually in N*s or kg*m/s.
 /// @param point the world position of the point of application.

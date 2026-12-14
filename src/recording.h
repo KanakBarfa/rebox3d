@@ -52,7 +52,9 @@ typedef struct r3World r3World;
 
 // Minor tracks op-stream additions that keep the 48 byte header shape.
 // Minor version 11 adds SR world and body mutators and snapshot v12.
-#define R3_REC_VERSION_MINOR 11
+// Minor version 12 terminates overlap and mover-plane queries across all body trees and adds snapshot v13.
+#define R3_REC_QUERY_TERMINATION_VERSION 12
+#define R3_REC_VERSION_MINOR R3_REC_QUERY_TERMINATION_VERSION
 
 // File header, fixed 48 bytes. Contains the registry locator so the player
 // can load geometry before replaying any ops.

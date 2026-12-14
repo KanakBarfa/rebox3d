@@ -322,6 +322,8 @@ typedef struct r3World
 	// Non-NULL while a recording session is active. Set by r3World_StartRecording,
 	// cleared by r3World_StopRecording. Hooks in mutators check this before writing.
 	struct r3Recording* recording;
+	float replayLengthScale;
+	bool replayLegacyQueryTermination;
 
 	// latest inverse sub-step
 	float inv_h;

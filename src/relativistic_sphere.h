@@ -73,7 +73,8 @@ r3RelativisticSphereSweep r3ComputeRelativisticSphereSweep( r3RelativisticSphere
 // Reverse and scale the normal COM momentum by restitution in [0, 1], preserving
 // transverse COM momentum. Split the released COM energy equally and return the
 // resulting rest-frame heat for each body. The input momenta are on shell.
-// The output momenta include that heat in their masses.
+// The output momenta include that heat in their masses. Pass NULL to discard the
+// released energy in the COM frame and keep the input masses.
 bool r3ResolveRelativisticSphereImpact( r3Vec4d* a, double massA, r3Vec4d* b, double massB,
 										double speedOfLight, r3Vec3d labNormal, double restitution,
 										double heat[2] );

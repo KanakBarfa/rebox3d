@@ -590,6 +590,33 @@ static int DormantClockTest( void )
 	return 0;
 }
 
+static int KinematicMomentumDampingTest( void )
+{
+	for ( int useSetter = 0; useSetter <= 1; ++useSetter )
+	{
+		r3WorldDef def = r3DefaultWorldDef();
+		def.speedOfLight = 100.0;
+		r3WorldId world = r3CreateWorld( &def );
+		r3BodyDef bodyDef = r3DefaultBodyDef();
+		bodyDef.type = r3_kinematicBody;
+		bodyDef.linearVelocity.x = 20.0f;
+		bodyDef.linearDamping = useSetter ? 0.0f : 10.0f;
+		r3BodyId body = r3CreateBody( world, &bodyDef );
+		if ( useSetter )
+		{
+			r3Body_SetLinearDamping( body, 10.0f );
+		}
+		r3World_Step( world, 0.1f, 1 );
+		double momentumPerMass = 10.0 / sqrt( 1.0 - 0.2 * 0.2 );
+		double expected = 100.0 * momentumPerMass / hypot( 100.0, momentumPerMass );
+		r3Vec3 velocity = r3Body_GetLinearVelocity( body );
+		ENSURE( fabs( velocity.x - expected ) < 2e-6 && velocity.y == 0.0f );
+		ENSURE( fabs( r3Body_GetPosition( body ).x - 0.1 * expected ) < 2e-6 );
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
 static int KinematicClockTest( void )
 {
 	r3WorldDef worldDef = r3DefaultWorldDef();
@@ -1613,6 +1640,84 @@ static int ThomasPrecessionTest( void )
 	return 0;
 }
 
+static int LockedRestSpinTest( void )
+{
+	for ( int boosted = 0; boosted <= 1; ++boosted )
+	{
+		r3WorldDef def = r3DefaultWorldDef();
+		def.speedOfLight = 10.0;
+		def.gravity = r3Vec3_zero;
+		r3WorldId world = r3CreateWorld( &def );
+		r3BodyDef bodyDef = r3DefaultBodyDef();
+		bodyDef.type = r3_dynamicBody;
+		bodyDef.motionLocks.angularZ = true;
+		bodyDef.angularVelocity.z = 2.0f;
+		bodyDef.linearVelocity.x = boosted ? 8.0f : 0.0f;
+		r3BodyId body = r3CreateBody( world, &bodyDef );
+		r3ShapeDef shape = r3DefaultShapeDef();
+		r3Sphere sphere = { .radius = 0.5f };
+		r3CreateSphereShape( body, &shape, &sphere );
+		ENSURE( r3Body_GetAngularVelocity( body ).z == 0.0f );
+		r3Body_ApplyAngularImpulse( body, (r3Vec3){ 0, 0, 1 }, true );
+		r3Body_ApplyLinearImpulse( body, (r3Vec3){ 0, 0.1f, 0 }, (r3Pos){ 0.3, 0, 0 }, true );
+		ENSURE( r3Body_GetAngularVelocity( body ).z == 0.0f );
+		r3Body_ApplyTorque( body, (r3Vec3){ 0, 0, 1 }, true );
+		if ( boosted )
+		{
+			// The boost changes direction, producing transport about the locked axis.
+			r3Body_ApplyForceToCenter( body, (r3Vec3){ 0, 1, 0 }, true );
+		}
+		r3World_Step( world, 0.1f, 1 );
+		ENSURE( r3Body_GetAngularVelocity( body ).z == 0.0f );
+		ENSURE( r3Body_GetRotation( body ).v.z == 0.0f );
+		r3Body_ApplyTorque( body, (r3Vec3){ 1, 0, 0 }, true );
+		r3World_Step( world, 0.1f, 1 );
+		ENSURE( r3Body_GetAngularVelocity( body ).x > 0.0f );
+		ENSURE( r3Body_GetAngularVelocity( body ).z == 0.0f );
+		r3DestroyWorld( world );
+	}
+	return 0;
+}
+
+static int BoostedPointLoadTest( void )
+{
+	const float dt = 1.0f / 128.0f;
+	const float impulse = 0.01f;
+	for ( int aligned = 0; aligned <= 1; ++aligned )
+	{
+		for ( int useForce = 0; useForce <= 1; ++useForce )
+		{
+			r3WorldDef worldDef = r3DefaultWorldDef();
+			worldDef.speedOfLight = 100.0;
+			worldDef.gravity = r3Vec3_zero;
+			r3WorldId world = r3CreateWorld( &worldDef );
+			r3BodyDef bodyDef = r3DefaultBodyDef();
+			bodyDef.type = r3_dynamicBody;
+			bodyDef.linearVelocity.x = 80.0f;
+			r3BodyId body = r3CreateBody( world, &bodyDef );
+			r3Sphere sphere = { .radius = 0.5f };
+			r3ShapeDef shape = r3DefaultShapeDef();
+			r3CreateSphereShape( body, &shape, &sphere );
+			r3Pos point = aligned ? (r3Pos){ 0.3, 0, 0 } : (r3Pos){ 0, -0.5, 0 };
+			r3Vec3 load = aligned ? (r3Vec3){ 0, impulse, 0 } : (r3Vec3){ impulse, 0, 0 };
+			if ( useForce )
+			{
+				r3Body_ApplyForce( body, r3MulSV( 1.0f / dt, load ), point, true );
+				r3World_Step( world, dt, 4 );
+			}
+			else
+			{
+				r3Body_ApplyLinearImpulse( body, load, point, true );
+			}
+			double spin = r3Body_GetRestRotationalInertia( body ).cz.z * r3Body_GetAngularVelocity( body ).z;
+			double expectedSpin = ( aligned ? 0.5 : 0.3 ) * impulse;
+			ENSURE( fabs( spin - expectedSpin ) < 2e-6 );
+			r3DestroyWorld( world );
+		}
+	}
+	return 0;
+}
+
 static int BoostedSpinKinematicsTest( void )
 {
 	for ( int i = 0; i < 2; ++i )
@@ -1889,6 +1994,8 @@ int RelativityTest( void )
 	RUN_SUBTEST( EnergyAuditJointWorkTest );
 	RUN_SUBTEST( HyperbolicMotionTest );
 	RUN_SUBTEST( ThomasPrecessionTest );
+	RUN_SUBTEST( LockedRestSpinTest );
+	RUN_SUBTEST( BoostedPointLoadTest );
 	RUN_SUBTEST( BoostedSpinKinematicsTest );
 	RUN_SUBTEST( TorqueFreeSymmetricTopTest );
 	RUN_SUBTEST( ProperTimeDilationTest );
@@ -1899,6 +2006,7 @@ int RelativityTest( void )
 	RUN_SUBTEST( DefaultLightSpeedLimitTest );
 	RUN_SUBTEST( DormantClockTest );
 	RUN_SUBTEST( KinematicClockTest );
+	RUN_SUBTEST( KinematicMomentumDampingTest );
 	RUN_SUBTEST( BodyMassLifecycleTest );
 	RUN_SUBTEST( RelativisticMotionLockTest );
 	RUN_SUBTEST( ConstraintVelocitySyncTest );

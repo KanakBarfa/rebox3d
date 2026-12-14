@@ -114,6 +114,8 @@ non-fatal during playback so the viewer can keep playing and show where the run 
 `r3RecPlayer_GetInfo` returns a `r3RecPlayerInfo` read once at open: frame count, recorded time
 step and sub-step count, the length scale in effect when recorded, and the accumulated world
 bounds, enough to frame and label the recording before the first step.
+The player uses the recorded length scale while dispatching inputs and restoring snapshots.
+Players with different scales can step independently of the application's length unit setting.
 
 ### Seeking and keyframes
 
@@ -123,6 +125,8 @@ the player keeps so backward seeking does not replay from the start. `r3RecPlaye
 trades memory for seek speed: it caps the bytes spent on kept snapshots and sets the finest
 spacing in frames. The spacing widens automatically as the ring evicts to stay under budget, so
 the effective backward-seek granularity is reported by `r3RecPlayer_GetKeyframeInterval`.
+End-of-stream playback preserves the final completed frame and its queries. Headless validation
+also checks operations recorded after the final step.
 
 ### Worker count
 
@@ -146,7 +150,7 @@ expose a standalone save-state / restore API.
 
 ### Special relativity recordings
 
-Format 6.11 and snapshot version 12 preserve quasi-rigid SR world settings and body state at the
+Format 6.11 and later preserve quasi-rigid SR world settings and body state at the
 seed and at player keyframes. The snapshot restores the solver and fallback policy, gravity
 model, speed of light, gamma and linear speed limits, contraction and energy-accounting
 settings, four-momentum, rest-frame spin state, proper time, and stored heat. The stream records
@@ -156,7 +160,9 @@ solver mode and speed of light before the first advancing step, as in a live wor
 An SR frame hash checks the world settings used by the SR solver, translational four-momentum,
 proper time, stored heat, and spin state in addition to pose and velocity. It also checks the seed,
 so a file replayed in the wrong mode fails even when the poses match. Per-step energy and fallback
-reports describe the latest executed step and reset on snapshot restore.
+reports describe the latest executed step and reset on snapshot restore. Snapshot version 13
+also preserves queued contact and sensor end events for the next step. Restoring a snapshot
+clears events from the previously executed step.
 
 The player restores the recorded settings independently of the default for new worlds.
 Snapshot version 11 recordings load in classical mode, using the classical hash and the existing

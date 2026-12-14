@@ -2048,7 +2048,10 @@ static void r3RecDispatch_QueryOverlapAABB( const r3RecArgs_QueryOverlapAABB* a,
 	if ( !rdr->ok )
 		return;
 	r3RecReplayQueryCtx rc = { rdr, rdr->hits, (int)n, 0 };
+	r3World* world = r3GetWorldFromId( rdr->replayWorldId );
+	world->replayLegacyQueryTermination = rdr->legacyQueryTermination;
 	r3World_OverlapAABB( rdr->replayWorldId, a->aabb, a->filter, r3RecReplayOverlapTrampoline, &rc );
+	world->replayLegacyQueryTermination = false;
 	if ( rc.cursor != (int)n )
 		rdr->diverged = true;
 	if ( rdr->owner )
@@ -2075,7 +2078,10 @@ static void r3RecDispatch_QueryOverlapShape( const r3RecArgs_QueryOverlapShape* 
 	if ( !rdr->ok )
 		return;
 	r3RecReplayQueryCtx rc = { rdr, rdr->hits, (int)n, 0 };
+	r3World* world = r3GetWorldFromId( rdr->replayWorldId );
+	world->replayLegacyQueryTermination = rdr->legacyQueryTermination;
 	r3World_OverlapShape( rdr->replayWorldId, a->origin, &a->proxy, a->filter, r3RecReplayOverlapTrampoline, &rc );
+	world->replayLegacyQueryTermination = false;
 	if ( rc.cursor != (int)n )
 		rdr->diverged = true;
 	if ( rdr->owner )
@@ -2252,7 +2258,10 @@ static void r3RecDispatch_QueryCollideMover( const r3RecArgs_QueryCollideMover* 
 	if ( !rdr->ok )
 		return;
 	r3RecReplayQueryCtx rc = { rdr, rdr->hits, total, 0 };
+	r3World* world = r3GetWorldFromId( rdr->replayWorldId );
+	world->replayLegacyQueryTermination = rdr->legacyQueryTermination;
 	r3World_CollideMover( rdr->replayWorldId, a->origin, &a->mover, a->filter, r3RecReplayPlaneTrampoline, &rc );
+	world->replayLegacyQueryTermination = false;
 	if ( rc.cursor != total )
 		rdr->diverged = true;
 	if ( rdr->owner )
@@ -2288,6 +2297,7 @@ static int r3RecDispatchOne( r3RecReader* rdr )
 	}
 
 	int payloadStart = rdr->cursor;
+	float previousScale = r3SetLengthUnitsOverride( rdr->lengthScale );
 
 	switch ( opcode )
 	{
@@ -2320,6 +2330,7 @@ static int r3RecDispatchOne( r3RecReader* rdr )
 			}
 			break;
 	}
+	r3SetLengthUnitsOverride( previousScale );
 	return (int)(unsigned)opcode;
 }
 
@@ -2336,6 +2347,15 @@ bool r3ValidateReplay( const void* data, int size, int workerCount )
 	while ( r3RecPlayer_StepFrame( player ) )
 	{
 		if ( player->rdr.diverged )
+		{
+			break;
+		}
+	}
+	// Validate trailing inputs without publishing them as a player frame.
+	while ( player->rdr.ok && !player->rdr.diverged && player->rdr.cursor < player->registryEnd )
+	{
+		int op = r3RecDispatchOne( &player->rdr );
+		if ( op < 0 || op == r3_recOpDestroyWorld )
 		{
 			break;
 		}
@@ -2757,11 +2777,21 @@ static void r3RecCaptureKeyframe( r3RecPlayer* player )
 
 	size_t bodyBytes = (size_t)player->bodyIdCount * sizeof( r3BodyId );
 	size_t newBytes = (size_t)buf.capacity + bodyBytes;
+	if ( newBytes > player->keyframeBudget )
+	{
+		r3RecBufFree( &buf );
+		return;
+	}
 
 	// Make room under the budget by doubling the spacing and evicting off-grid keyframes.
-	while ( player->keyframeCount > 0 && player->keyframeBytes + newBytes > player->keyframeBudget )
+	while ( newBytes > player->keyframeBudget - player->keyframeBytes )
 	{
-		player->keyframeInterval *= 2;
+		if ( player->keyframeInterval == INT_MAX )
+		{
+			r3RecBufFree( &buf );
+			return;
+		}
+		player->keyframeInterval = player->keyframeInterval > INT_MAX / 2 ? INT_MAX : 2 * player->keyframeInterval;
 		int kept = 0;
 		size_t keptBytes = 0;
 		for ( int i = 0; i < player->keyframeCount; ++i )
@@ -2778,13 +2808,8 @@ static void r3RecCaptureKeyframe( r3RecPlayer* player )
 				r3FreeKeyframe( kf );
 			}
 		}
-		bool progress = ( kept < player->keyframeCount );
 		player->keyframeCount = kept;
 		player->keyframeBytes = keptBytes;
-		if ( !progress )
-		{
-			break;
-		}
 	}
 
 	// Grow the keyframe ring if needed.
@@ -2818,10 +2843,18 @@ static void r3RecCaptureKeyframe( r3RecPlayer* player )
 }
 
 // Restore the world in-place from a keyframe image.
+static bool r3RestoreReplaySnapshot( const uint8_t* image, int size, r3World* world, r3RecReader* reader )
+{
+	float previousScale = r3SetLengthUnitsOverride( reader->lengthScale );
+	bool ok = r3DeserializeIntoShell( image, size, world, reader );
+	r3SetLengthUnitsOverride( previousScale );
+	return ok;
+}
+
 static void r3RecPlayerRestoreKeyframe( r3RecPlayer* player, const r3RecKeyframe* kf )
 {
 	r3World* world = r3GetWorldFromId( player->rdr.replayWorldId );
-	if ( r3DeserializeIntoShell( kf->image, kf->imageSize, world, &player->rdr ) == false )
+	if ( r3RestoreReplaySnapshot( kf->image, kf->imageSize, world, &player->rdr ) == false )
 	{
 		player->rdr.ok = false;
 		return;
@@ -2840,6 +2873,13 @@ static void r3RecPlayerRestoreKeyframe( r3RecPlayer* player, const r3RecKeyframe
 	if ( kf->bodyIdCount > 0 )
 	{
 		memcpy( player->bodyIds, kf->bodyIds, (size_t)kf->bodyIdCount * sizeof( r3BodyId ) );
+		for ( int i = 0; i < player->bodyIdCount; ++i )
+		{
+			if ( R3_IS_NON_NULL( player->bodyIds[i] ) )
+			{
+				player->bodyIds[i].world0 = world->worldId;
+			}
+		}
 	}
 }
 
@@ -2847,6 +2887,7 @@ static void r3RecPlayerRestoreKeyframe( r3RecPlayer* player, const r3RecKeyframe
 // stands up funnels through here so the sample renderer can draw replayed shapes.
 static r3WorldId r3RecPlayerCreateWorld( const r3RecPlayer* player )
 {
+	float previousScale = r3SetLengthUnitsOverride( player->lengthScale );
 	r3WorldDef worldDef = r3DefaultWorldDef();
 	// Legacy streams start from a classical shell. The seed restores recorded settings.
 	worldDef.relativityMode = r3_relativityOff;
@@ -2857,7 +2898,20 @@ static r3WorldId r3RecPlayerCreateWorld( const r3RecPlayer* player )
 	// Carry the requested worker count so a rebuild on Restart or backward seek keeps the same
 	// graph partitioning. Replaying at a different count than recorded is a determinism check.
 	worldDef.workerCount = r3MaxInt( 1, player->recordedWorkerCount );
-	return r3CreateWorld( &worldDef );
+	r3WorldId worldId = r3CreateWorld( &worldDef );
+	r3SetLengthUnitsOverride( previousScale );
+	if ( R3_IS_NON_NULL( worldId ) )
+	{
+		r3GetWorldFromId( worldId )->replayLengthScale = player->lengthScale;
+	}
+	return worldId;
+}
+
+static void r3RecPlayerDestroyWorld( const r3RecPlayer* player )
+{
+	float previousScale = r3SetLengthUnitsOverride( player->lengthScale );
+	r3DestroyWorld( player->rdr.replayWorldId );
+	r3SetLengthUnitsOverride( previousScale );
 }
 
 r3RecPlayer* r3CreatePlayer( const void* data, int size, int workerCount )
@@ -2927,8 +2981,7 @@ r3RecPlayer* r3CreatePlayer( const void* data, int size, int workerCount )
 	player->size = size;
 	player->headerEnd = headerEnd;
 	player->registryEnd = registryEnd;
-	player->lengthScale = hdr.lengthScale;
-	player->previousLengthScale = r3GetLengthUnitsPerMeter();
+	player->lengthScale = isfinite( hdr.lengthScale ) && hdr.lengthScale > 0.0f ? hdr.lengthScale : r3GetLengthUnitsPerMeter();
 	player->frame = 0;
 	player->frameCount = 0;
 	player->recordedDt = 0.0f;
@@ -2942,32 +2995,34 @@ r3RecPlayer* r3CreatePlayer( const void* data, int size, int workerCount )
 	player->keyframeBudget = R3_REC_KEYFRAME_BUDGET_DEFAULT;
 	player->lastKeyframeFrame = 0;
 
-	// Set length scale so replay reproduces the same tuning constants.
-	if ( hdr.lengthScale > 0.0f )
-	{
-		r3SetLengthUnitsPerMeter( hdr.lengthScale );
-	}
-
 	// Count frames and read first step's dt so the viewer can show hz up front.
 	r3RecScanFile( player );
 
 	// Create the replay world. Debug-shape callbacks are NULL here; the sample wires
 	// them right after Create via r3RecPlayer_SetDebugShapeCallbacks, which rebuilds.
 	r3WorldId worldId = r3RecPlayerCreateWorld( player );
+	if ( R3_IS_NULL( worldId ) )
+	{
+		r3Free( copy, (size_t)size );
+		r3Free( player, sizeof( r3RecPlayer ) );
+		return NULL;
+	}
 
 	// Initialize the reader.
 	player->rdr.data = copy;
 	player->rdr.size = size;
 	player->rdr.cursor = headerEnd;
 	player->rdr.replayWorldId = worldId;
+	player->rdr.lengthScale = player->lengthScale;
 	player->rdr.ok = true;
 	player->rdr.diverged = false;
+	player->rdr.legacyQueryTermination = hdr.versionMinor < R3_REC_QUERY_TERMINATION_VERSION;
 	player->rdr.owner = player;
 
 	// Load the trailing geometry registry.
 	if ( !r3RecLoadSlots( &player->rdr, copy, size, hdr.registryOffset, hdr.registryByteCount ) )
 	{
-		r3DestroyWorld( worldId );
+		r3RecPlayerDestroyWorld( player );
 		r3Free( copy, (size_t)size );
 		r3Free( player, sizeof( r3RecPlayer ) );
 		return NULL;
@@ -2979,10 +3034,10 @@ r3RecPlayer* r3CreatePlayer( const void* data, int size, int workerCount )
 		int snapStart = (int)sizeof( r3RecHeader );
 		int snapSize = (int)hdr.snapshotSize;
 		r3World* replayWorld = r3GetWorldFromId( worldId );
-		if ( r3DeserializeIntoShell( copy + snapStart, snapSize, replayWorld, &player->rdr ) == false )
+		if ( r3RestoreReplaySnapshot( copy + snapStart, snapSize, replayWorld, &player->rdr ) == false )
 		{
 			printf( "r3RecPlayer_Create: snapshot deserialization failed\n" );
-			r3DestroyWorld( worldId );
+			r3RecPlayerDestroyWorld( player );
 			r3RecFreeSlots( player->rdr.slots, player->rdr.slotCount );
 			if ( player->rdr.tags != NULL )
 			{
@@ -3023,7 +3078,7 @@ void r3DestroyPlayer( r3RecPlayer* player )
 
 	if ( r3World_IsValid( player->rdr.replayWorldId ) )
 	{
-		r3DestroyWorld( player->rdr.replayWorldId );
+		r3RecPlayerDestroyWorld( player );
 	}
 
 	// Free shape data.
@@ -3092,25 +3147,24 @@ void r3DestroyPlayer( r3RecPlayer* player )
 
 	r3Free( player->data, (size_t)player->size );
 
-	// Restore the global length scale.
-	r3SetLengthUnitsPerMeter( player->previousLengthScale );
-
 	r3Free( player, sizeof( r3RecPlayer ) );
 }
 
 bool r3RecPlayer_StepFrame( r3RecPlayer* player )
 {
-	// This is never true when full stepping
-	player->atPreStep = false;
-
-	if ( player->atEnd )
+	if ( player->atEnd || player->frame >= player->frameCount )
 	{
+		player->atEnd = true;
 		return false;
 	}
 
-	// Reset the per-frame query store before this frame's records are dispatched.
-	player->frameQueryCount = 0;
-	player->frameHitCount = 0;
+	// A paused pre-step has already dispatched this frame's input queries.
+	if ( !player->atPreStep )
+	{
+		player->frameQueryCount = 0;
+		player->frameHitCount = 0;
+	}
+	player->atPreStep = false;
 
 	// A frame is its leading inputs (queries and between-step mutators), one Step, and the Step's
 	// trailing StateHash. Queries are recorded before the Step they belong to, so they stash here
@@ -3166,8 +3220,9 @@ bool r3RecPlayer_StepFrame( r3RecPlayer* player )
 
 void r3RecPlayer_SubStepFrame( r3RecPlayer* player )
 {
-	if ( player->atEnd )
+	if ( player->atEnd || player->frame >= player->frameCount )
 	{
+		player->atEnd = true;
 		return;
 	}
 
@@ -3254,7 +3309,7 @@ void r3RecPlayer_Restart( r3RecPlayer* player )
 	// Restore the frame-0 image in place so the replay world id stays stable across a restart or
 	// backward scrub. Stepping resumes at the first Step, which rebuilds the body list deterministically.
 	r3World* world = r3GetWorldFromId( player->rdr.replayWorldId );
-	if ( r3DeserializeIntoShell( player->frame0Image, player->frame0Size, world, &player->rdr ) == false )
+	if ( r3RestoreReplaySnapshot( player->frame0Image, player->frame0Size, world, &player->rdr ) == false )
 	{
 		player->rdr.ok = false;
 		return;
@@ -3288,8 +3343,6 @@ void r3RecPlayer_SeekFrame( r3RecPlayer* player, int targetFrame )
 		return;
 	}
 
-	player->atPreStep = false;
-
 	if ( targetFrame < 0 )
 	{
 		targetFrame = 0;
@@ -3306,9 +3359,9 @@ void r3RecPlayer_SeekFrame( r3RecPlayer* player, int targetFrame )
 		}
 	}
 
-	if ( targetFrame < player->frame )
+	if ( targetFrame < player->frame || ( targetFrame == player->frame && player->atPreStep ) )
 	{
-		// Backward seek: restore keyframe or restart from frame 0.
+		// Restore the committed state, discarding any input staged after it.
 		if ( best != NULL )
 		{
 			r3RecPlayerRestoreKeyframe( player, best );
@@ -3785,7 +3838,7 @@ void r3RecPlayer_SetDebugShapeCallbacks( r3RecPlayer* player, r3CreateDebugShape
 	// is balanced. Geometry slots are byte blobs reused as-is, the same path Restart relies on.
 	if ( r3World_IsValid( player->rdr.replayWorldId ) )
 	{
-		r3DestroyWorld( player->rdr.replayWorldId );
+		r3RecPlayerDestroyWorld( player );
 	}
 	player->rdr.replayWorldId = r3RecPlayerCreateWorld( player );
 	player->rdr.cursor = player->headerEnd;
@@ -3796,8 +3849,11 @@ void r3RecPlayer_SetDebugShapeCallbacks( r3RecPlayer* player, r3CreateDebugShape
 	player->atEnd = false;
 
 	// Re-seed the world so its shapes are recreated through the new callbacks.
+	player->atPreStep = false;
+	player->frameQueryCount = 0;
+	player->frameHitCount = 0;
 	r3World* world = r3GetWorldFromId( player->rdr.replayWorldId );
-	if ( r3DeserializeIntoShell( player->frame0Image, player->frame0Size, world, &player->rdr ) == false )
+	if ( r3RestoreReplaySnapshot( player->frame0Image, player->frame0Size, world, &player->rdr ) == false )
 	{
 		player->rdr.ok = false;
 		return;

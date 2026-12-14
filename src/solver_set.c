@@ -224,16 +224,17 @@ void r3TrySleepIsland( r3World* world, int islandId )
 			R3_ASSERT( body->islandId == islandId );
 			R3_ASSERT( body->islandIndex == i );
 
-			// Update the body move event to indicate this body fell asleep
-			// It could happen the body is forced asleep before it ever moves.
-			if ( body->bodyMoveIndex != R3_NULL_INDEX )
+			// A forced sleep can occur after the event buffer was cleared.
+			int moveIndex = body->bodyMoveIndex;
+			if ( 0 <= moveIndex && moveIndex < world->bodyMoveEvents.count )
 			{
-				r3BodyMoveEvent* moveEvent = r3Array_Get( world->bodyMoveEvents, body->bodyMoveIndex );
-				R3_ASSERT( moveEvent->bodyId.index1 - 1 == bodyId );
-				R3_ASSERT( moveEvent->bodyId.generation == body->generation );
-				moveEvent->fellAsleep = true;
-				body->bodyMoveIndex = R3_NULL_INDEX;
+				r3BodyMoveEvent* moveEvent = world->bodyMoveEvents.data + moveIndex;
+				if ( moveEvent->bodyId.index1 - 1 == bodyId && moveEvent->bodyId.generation == body->generation )
+				{
+					moveEvent->fellAsleep = true;
+				}
 			}
+			body->bodyMoveIndex = R3_NULL_INDEX;
 
 			int awakeBodyIndex = body->localIndex;
 			r3BodySim* awakeSim = r3Array_Get( awakeSet->bodySims, awakeBodyIndex );

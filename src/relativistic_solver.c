@@ -130,10 +130,7 @@ double r3GetRelativisticImpactRestitution( r3World* world, const r3Shape* a, con
 	}
 	double restitution = world->restitutionCallback( ma.restitution, ma.userMaterialId,
 													 mb.restitution, mb.userMaterialId );
-	return restitution == 1.0 ||
-				   ( world->enableEnergyAccounting && restitution >= 0.0 && restitution < 1.0 )
-			   ? restitution
-			   : r3_impactUnsupported;
+	return restitution >= 0.0 && restitution <= 1.0 ? restitution : r3_impactUnsupported;
 }
 
 bool r3PairUsesPersistentContact( const r3World* world, const r3Shape* a, const r3BodySim* simA,
@@ -606,6 +603,7 @@ static void r3AdvanceImpactSpin( r3StepContext* context, int index )
 	double elapsed = drift->elapsedProperTime - drift->spinDriftTime;
 	if ( elapsed > 0.0 )
 	{
+		state->angularVelocity = r3ApplyAngularMotionLocks( state->flags, state->angularVelocity );
 		float speed = r3Length( state->angularVelocity );
 		float limit = R3_MAX_ROTATION * context->inv_dt;
 		if ( speed * drift->inverseGamma > limit && ( state->flags & r3_allowFastRotation ) == 0 )
@@ -751,8 +749,7 @@ static double r3GetStaticWallRestitution( const r3World* world, const r3SurfaceM
 	const r3SurfaceMaterial* b = movingFirst ? target : moving;
 	double restitution = r3MixWallRestitution( world, a, b );
 	if ( world->frictionCallback( a->friction, a->userMaterialId, b->friction,
-								  b->userMaterialId ) != 0.0f ||
-		 ( !world->enableEnergyAccounting && restitution != 1.0 ) )
+								  b->userMaterialId ) != 0.0f )
 	{
 		return -1.0;
 	}
@@ -1039,7 +1036,7 @@ static r3KinematicImpact r3CastKinematicImpact( r3World* world, const r3BodySim*
 }
 
 static r3KinematicImpact r3FindKinematicWallImpact( r3StepContext* context, int movingIndex,
-													int wallIndex, r3Vec3d wallDisplacement,
+													const r3BodySim* targetSim, const r3BodyState* targetState, r3Vec3d wallDisplacement,
 													r3Vec3d wallVelocity, double elapsed,
 													double horizon )
 {
@@ -1056,12 +1053,14 @@ static r3KinematicImpact r3FindKinematicWallImpact( r3StepContext* context, int 
 	}
 	r3Quat movingRotation = r3NormalizeQuat(
 		r3MulQuat( r3ImpactState( context, movingIndex )->deltaRotation, movingSim->transform.q ) );
-	r3BodySim* targetSim = r3ImpactSim( context, wallIndex );
 	r3Vec3d start = r3Add3d( r3BodyCenterDifference( targetSim, movingSim ),
 							 r3Sub3d( drift->displacement, wallDisplacement ) );
 	r3Vec3d velocity = r3Sub3d( drift->motion.velocity, wallVelocity );
-	r3Quat targetRotation = r3NormalizeQuat(
-		r3MulQuat( r3ImpactState( context, wallIndex )->deltaRotation, targetSim->transform.q ) );
+	r3Quat targetRotation = targetSim->transform.q;
+	if ( targetState != NULL )
+	{
+		targetRotation = r3NormalizeQuat( r3MulQuat( targetState->deltaRotation, targetRotation ) );
+	}
 
 	return r3CastKinematicImpact( world, movingSim, targetSim, movingRotation, targetRotation,
 								  start, velocity, wallDisplacement, horizon, beforeKick );
@@ -1696,18 +1695,23 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepInde
 		if ( world->enableContinuous && world->broadPhase.trees[r3_kinematicBody].proxyCount > 0 )
 		{
 			double elapsed = substepTime - remaining;
-			for ( int wallIndex = 0; wallIndex < awakeCount; ++wallIndex )
+			for ( int wallId = 0; wallId < world->bodies.count; ++wallId )
 			{
-				r3BodySim* wall = r3ImpactSim( context, wallIndex );
-				if ( world->bodies.data[wall->bodyId].type != r3_kinematicBody )
+				r3Body* wallBody = world->bodies.data + wallId;
+				if ( wallBody->id == R3_NULL_INDEX || wallBody->type != r3_kinematicBody || wallBody->setIndex < r3_awakeSet ||
+					 wallBody->shapeCount == 0 )
 				{
 					continue;
 				}
-				r3Vec3d wallVelocity =
-					r3VelocityFromMomentum( wall->momentum, world->speedOfLight );
-				r3Vec3d wallDisplacement =
-					r3Add3d( r3ToVec3d( r3ImpactState( context, wallIndex )->deltaPosition ),
-							 r3Scale3d( elapsed, wallVelocity ) );
+				const r3BodySim* wall = r3GetBodySim( world, wallBody );
+				const r3BodyState* wallState = r3GetBodyState( world, wallBody );
+				r3Vec3d wallVelocity = { 0 };
+				r3Vec3d wallDisplacement = { 0 };
+				if ( wallState != NULL )
+				{
+					wallVelocity = r3VelocityFromMomentum( wall->momentum, world->speedOfLight );
+					wallDisplacement = r3Add3d( r3ToVec3d( wallState->deltaPosition ), r3Scale3d( elapsed, wallVelocity ) );
+				}
 				r3ImpactDrift wallDrift = {
 					.displacement = wallDisplacement,
 					.motion.velocity = wallVelocity,
@@ -1727,7 +1731,7 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepInde
 						continue;
 					}
 					r3KinematicImpact candidate = r3FindKinematicWallImpact(
-						context, i, wallIndex, wallDisplacement, wallVelocity, elapsed, earliest );
+						context, i, wall, wallState, wallDisplacement, wallVelocity, elapsed, earliest );
 					if ( candidate.blockedByLock )
 					{
 						if ( !drift->reportedConstrainedWall && candidate.contact.cast.hit )
@@ -1820,9 +1824,10 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepInde
 				double massB = r3BodyMomentumMass( world->bodies.data + simB->bodyId, simB,
 												   world->speedOfLight );
 				r3Vec4d pA = simA->momentum, pB = simB->momentum;
-				double heat[2];
+				double heat[2] = { 0.0, 0.0 };
 				if ( r3ResolveRelativisticSphereImpact( &pA, massA, &pB, massB, world->speedOfLight,
-														cast.normal, candidate.restitution, heat ) )
+														cast.normal, candidate.restitution,
+														world->enableEnergyAccounting ? heat : NULL ) )
 				{
 					earliest = cast.time;
 					hitA = i;
@@ -1940,8 +1945,12 @@ void r3IntegrateRelativisticImpactDrift( r3StepContext* context, int subStepInde
 			{
 				r3BodySim* sim = r3ImpactSim( context, hitA );
 				r3Body* body = world->bodies.data + sim->bodyId;
+				r3Body* wallBody = world->bodies.data + impact.shapeB->bodyId;
+				r3MomentumBody wall = wallBody->setIndex == r3_awakeSet
+									  ? r3MakeMomentumBody( context, wallBody->id )
+									  : (r3MomentumBody){ .body = wallBody };
 				r3MomentumAxis normal = {
-					.a = r3MakeMomentumBody( context, impact.shapeB->bodyId ),
+					.a = wall,
 					.b = { .body = body, .sim = sim, .state = r3ImpactState( context, hitA ) },
 					.normal = r3Scale3d( -1.0, impact.cast.normal ),
 				};

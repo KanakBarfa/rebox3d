@@ -492,11 +492,8 @@ static void OnFrame( void )
 	Camera& camera = s_context.camera;
 	camera.Update( dt, W, H );
 
-	// Push the current length scale and Z-up choice. The replay player sets length
-	// units from its header on load and restores them on close, so querying every
-	// frame tracks load/unload without extra wiring. Live samples sit at 1 unit per
-	// meter, leaving the transform identity.
-	camera.SetRenderTransform( r3GetLengthUnitsPerMeter(), s_context.viewZUp );
+	// The replay viewer renders in the recording's units.
+	camera.SetRenderTransform( s_context.sample->GetRenderLengthScale(), s_context.viewZUp );
 	camera.SetDrawDistance( s_context.drawDistance );
 
 	// Sync the draw origin to the camera eye once per frame, before any drawing. This must hold even

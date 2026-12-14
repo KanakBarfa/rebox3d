@@ -3181,6 +3181,7 @@ typedef struct WorldQueryContext
 	r3OverlapResultFcn* fcn;
 	r3QueryFilter filter;
 	void* userContext;
+	bool stopped;
 } WorldQueryContext;
 
 static bool TreeQueryCallback( int proxyId, uint64_t userData, void* context )
@@ -3202,8 +3203,8 @@ static bool TreeQueryCallback( int proxyId, uint64_t userData, void* context )
 	}
 
 	r3ShapeId id = { shapeId + 1, world->worldId, shape->generation };
-	bool result = worldContext->fcn( id, worldContext->userContext );
-	return result;
+	worldContext->stopped = !worldContext->fcn( id, worldContext->userContext );
+	return !worldContext->stopped;
 }
 
 r3TreeStats r3World_OverlapAABB( r3WorldId worldId, r3AABB aabb, r3QueryFilter filter, r3OverlapResultFcn* fcn, void* context )
@@ -3231,7 +3232,7 @@ r3TreeStats r3World_OverlapAABB( r3WorldId worldId, r3AABB aabb, r3QueryFilter f
 		context = &recWriter;
 	}
 
-	WorldQueryContext worldContext = { world, fcn, filter, context };
+	WorldQueryContext worldContext = { world, fcn, filter, context, false };
 
 	for ( int i = 0; i < r3_bodyTypeCount; ++i )
 	{
@@ -3240,6 +3241,10 @@ r3TreeStats r3World_OverlapAABB( r3WorldId worldId, r3AABB aabb, r3QueryFilter f
 
 		treeStats.nodeVisits += treeResult.nodeVisits;
 		treeStats.leafVisits += treeResult.leafVisits;
+		if ( worldContext.stopped && !world->replayLegacyQueryTermination )
+		{
+			break;
+		}
 	}
 
 	if ( world->recording != NULL )
@@ -3260,6 +3265,7 @@ typedef struct WorldOverlapContext
 	r3ShapeProxy proxy;
 	r3Pos origin;
 	void* userContext;
+	bool stopped;
 } WorldOverlapContext;
 
 static bool r3TreeOverlapCallback( int proxyId, uint64_t userData, void* context )
@@ -3291,8 +3297,8 @@ static bool r3TreeOverlapCallback( int proxyId, uint64_t userData, void* context
 	}
 
 	r3ShapeId id = { shape->id + 1, world->worldId, shape->generation };
-	bool result = worldContext->fcn( id, worldContext->userContext );
-	return result;
+	worldContext->stopped = !worldContext->fcn( id, worldContext->userContext );
+	return !worldContext->stopped;
 }
 
 r3TreeStats r3World_OverlapShape( r3WorldId worldId, r3Pos origin, const r3ShapeProxy* proxy, r3QueryFilter filter,
@@ -3325,7 +3331,7 @@ r3TreeStats r3World_OverlapShape( r3WorldId worldId, r3Pos origin, const r3Shape
 	// Bound the proxy in origin relative space then lift to a conservative world float box
 	r3AABB aabb = r3OffsetAABB( r3MakeAABB( proxy->points, proxy->count, proxy->radius ), origin );
 	WorldOverlapContext worldContext = {
-		world, fcn, filter, *proxy, origin, context,
+		world, fcn, filter, *proxy, origin, context, false,
 	};
 
 	for ( int i = 0; i < r3_bodyTypeCount; ++i )
@@ -3335,6 +3341,10 @@ r3TreeStats r3World_OverlapShape( r3WorldId worldId, r3Pos origin, const r3Shape
 
 		treeStats.nodeVisits += treeResult.nodeVisits;
 		treeStats.leafVisits += treeResult.leafVisits;
+		if ( worldContext.stopped && !world->replayLegacyQueryTermination )
+		{
+			break;
+		}
 	}
 
 	if ( world->recording != NULL )
@@ -3355,6 +3365,7 @@ typedef struct WorldMoverContext
 	r3Capsule mover;
 	r3Pos origin;
 	void* userContext;
+	bool stopped;
 } WorldMoverContext;
 
 static bool TreeCollideCallback( int proxyId, uint64_t userData, void* context )
@@ -3385,7 +3396,8 @@ static bool TreeCollideCallback( int proxyId, uint64_t userData, void* context )
 	if ( count > 0 )
 	{
 		r3ShapeId id = { shape->id + 1, world->worldId, shape->generation };
-		return worldContext->fcn( id, buffer, count, worldContext->userContext );
+		worldContext->stopped = !worldContext->fcn( id, buffer, count, worldContext->userContext );
+		return !worldContext->stopped;
 	}
 
 	return true;
@@ -3426,12 +3438,16 @@ void r3World_CollideMover( r3WorldId worldId, r3Pos origin, const r3Capsule* mov
 	r3AABB aabb = r3OffsetAABB( relBox, origin );
 
 	WorldMoverContext worldContext = {
-		world, fcn, filter, *mover, origin, context,
+		world, fcn, filter, *mover, origin, context, false,
 	};
 
 	for ( int i = 0; i < r3_bodyTypeCount; ++i )
 	{
 		r3DynamicTree_Query( world->broadPhase.trees + i, aabb, filter.maskBits, false, TreeCollideCallback, &worldContext );
+		if ( worldContext.stopped && !world->replayLegacyQueryTermination )
+		{
+			break;
+		}
 	}
 
 	if ( world->recording != NULL )
@@ -4055,18 +4071,19 @@ static bool ExplosionCallback( int proxyId, uint64_t userData, void* context )
 	r3SolverSet* set = r3Array_Get( world->solverSets, r3_awakeSet );
 	r3BodyState* state = r3Array_Get( set->bodyStates, localIndex );
 	r3BodySim* bodySim = r3Array_Get( set->bodySims, localIndex );
+	// Lever arm from the center of mass to the closest point, rotated to world.
+	r3Vec3 r = r3RotateVector( xf.q, r3Sub( closestPoint, bodySim->localCenter ) );
+	r3Vec3 spinImpulse = r3Cross( r, impulse );
 	if ( world->relativityMode == r3_relativitySpecial && bodySim->invMass > 0.0f )
 	{
 		r3ApplyRelativisticBodyImpulse( world, body, bodySim, state, impulse );
+		r3ApplyRelativisticSpinImpulse( bodySim, state, spinImpulse );
 	}
 	else
 	{
 		state->linearVelocity = r3MulAdd( state->linearVelocity, bodySim->invMass, impulse );
+		state->angularVelocity = r3Add( state->angularVelocity, r3MulMV( bodySim->invInertiaWorld, spinImpulse ) );
 	}
-
-	// Lever arm from the center of mass to the closest point, rotated to world
-	r3Vec3 r = r3RotateVector( xf.q, r3Sub( closestPoint, bodySim->localCenter ) );
-	state->angularVelocity = r3Add( state->angularVelocity, r3MulMV( bodySim->invInertiaWorld, r3Cross( r, impulse ) ) );
 
 	return true;
 }

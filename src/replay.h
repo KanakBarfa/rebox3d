@@ -82,8 +82,10 @@ typedef struct r3RecReader
 	int size;
 	int cursor;
 	r3WorldId replayWorldId;
+	float lengthScale;
 	bool ok;	   // false on read overrun or id mismatch, fatal stop
 	bool diverged; // a StateHash failed, non-fatal
+	bool legacyQueryTermination;
 
 	// Player that owns this reader, or NULL during a headless r3ValidateReplay. Body
 	// create/destroy and the bounds record fold back into it for the outliner and camera framing.
@@ -144,7 +146,6 @@ typedef struct r3RecPlayer
 	int headerEnd;	 // first byte of op stream (past header + snapshot blob)
 	int registryEnd; // end of op stream = start of registry block (or size)
 	float lengthScale;
-	float previousLengthScale;
 	int frame;
 	int frameCount;
 	float recordedDt;

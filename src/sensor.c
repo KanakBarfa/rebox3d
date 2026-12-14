@@ -317,7 +317,7 @@ static bool r3SweepSensorVisitor( int proxyId, uint64_t shapeId, void* data )
 	else
 	{
 		sweep = r3SweepLabSurface( sensorShape, sensorPose->rotation, &visitor, offset, translation,
-								   visitorShape->localCentroid, 1.0, true, NULL )
+								   visitorShape->localCentroid, 1.0, true, NULL, NULL )
 					.cast;
 	}
 	if ( !sweep.hit )

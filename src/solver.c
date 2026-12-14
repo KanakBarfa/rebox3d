@@ -142,14 +142,6 @@ static r3Vec3 r3SolveGyroscopicStep( r3Matrix3 inertia, r3Vec3 omega1, float h )
 	return omega2;
 }
 
-static r3Vec3 r3LockSpinAxes( uint32_t flags, r3Vec3 spin )
-{
-	spin.x = ( flags & r3_lockAngularX ) ? 0.0f : spin.x;
-	spin.y = ( flags & r3_lockAngularY ) ? 0.0f : spin.y;
-	spin.z = ( flags & r3_lockAngularZ ) ? 0.0f : spin.z;
-	return spin;
-}
-
 // A geodesic between the momentum samples gives Fermi–Walker transport.
 // Its rotation in the canonical boost axes is the holonomy of the
 // velocity-space triangle from rest to the old and new four-velocities.
@@ -187,13 +179,13 @@ void r3TransportRestFrame( r3BodyState* state, r3Vec4d before, double beforeMass
 	{
 		double angle = 2.0 * atan2( axisLength, scalar );
 		r3Vec3 rotation =
-			r3LockSpinAxes( state->flags, r3Vec3From3d( r3Scale3d( angle / axisLength, axis ) ) );
+			r3ApplyAngularMotionLocks( state->flags, r3Vec3From3d( r3Scale3d( angle / axisLength, axis ) ) );
 		transport = r3QuatFromExponentialMap( rotation );
 	}
 
 	state->deltaRotation = r3NormalizeQuat( r3MulQuat( transport, state->deltaRotation ) );
 	state->angularVelocity =
-		r3LockSpinAxes( state->flags, r3RotateVector( transport, state->angularVelocity ) );
+		r3ApplyAngularMotionLocks( state->flags, r3RotateVector( transport, state->angularVelocity ) );
 }
 
 // Intrinsic spin is expressed in the canonical boost axes per unit proper time.
@@ -349,6 +341,13 @@ static void r3IntegrateVelocitiesTask( r3SolverBlock block, r3StepContext* conte
 										context->energyBudgets != NULL ? context->energyBudgets + i
 																	   : NULL );
 			}
+			else if ( body->type == r3_kinematicBody && sim->linearDamping != 0.0f )
+			{
+				double damping = 1.0 / ( 1.0 + (double)h * sim->linearDamping );
+				r3Vec3d p = r3Scale3d( damping, r3SpatialMomentum( sim->momentum ) );
+				double mass = r3BodyMomentumMass( body, sim, speedOfLight );
+				sim->momentum = r3MomentumFromSpatial( p, mass, speedOfLight );
+			}
 
 			state->linearVelocity = r3SolverVelocityFromMomentum( sim->momentum, speedOfLight );
 			if ( body->type == r3_dynamicBody )
@@ -356,19 +355,22 @@ static void r3IntegrateVelocitiesTask( r3SolverBlock block, r3StepContext* conte
 				double mass = r3BodyMomentumMass( body, sim, speedOfLight );
 				float properStep =
 					(float)( h / r3GammaFromMomentum( sim->momentum, mass, speedOfLight ) );
-				w = state->angularVelocity;
+				r3Vec3 beforeSpin = r3ApplyAngularMotionLocks( state->flags, state->angularVelocity );
+				w = beforeSpin;
 				r3Quat pose = r3MulQuat( state->deltaRotation, sim->transform.q );
-				if ( sim->torque.x != 0.0f || sim->torque.y != 0.0f || sim->torque.z != 0.0f )
+				r3Vec3 torque = r3ApplyAngularMotionLocks( state->flags, sim->torque );
+				if ( torque.x != 0.0f || torque.y != 0.0f || torque.z != 0.0f )
 				{
 					r3Matrix3 invInertia = r3RotateInertia( pose, sim->invInertiaLocal );
-					w = r3MulAdd( w, properStep, r3MulMV( invInertia, sim->torque ) );
+					w = r3MulAdd( w, properStep, r3MulMV( invInertia, torque ) );
+					w = r3ApplyAngularMotionLocks( state->flags, w );
 				}
 				r3Vec3 damped = r3MulSV( 1.0f / ( 1.0f + properStep * sim->angularDamping ), w );
 				if ( context->energyBudgets != NULL && body->mass > 0.0f &&
-					 ( sim->angularDamping != 0.0f || r3LengthSquared( sim->torque ) != 0.0f ) )
+					 ( sim->angularDamping != 0.0f || r3LengthSquared( torque ) != 0.0f ) )
 				{
 					double c = speedOfLight;
-					double before = r3MeasureBodySpin( body, sim, pose, state->angularVelocity, c );
+					double before = r3MeasureBodySpin( body, sim, pose, beforeSpin, c );
 					double kicked = r3MeasureBodySpin( body, sim, pose, w, c );
 					double after = r3MeasureBodySpin( body, sim, pose, damped, c );
 					r3EnergyStepWork* budget = context->energyBudgets + i;
@@ -381,7 +383,7 @@ static void r3IntegrateVelocitiesTask( r3SolverBlock block, r3StepContext* conte
 			}
 			else
 			{
-				state->angularVelocity = r3MulSV( angularDamping, w );
+				state->angularVelocity = r3MulSV( angularDamping, r3ApplyAngularMotionLocks( state->flags, w ) );
 			}
 			continue;
 		}
@@ -438,7 +440,7 @@ static void r3IntegratePositionsTask( r3SolverBlock block, r3StepContext* contex
 		r3Vec3 w = state->angularVelocity;
 
 		// Motion locks - these can be viewed as a constraint that come last
-		w = r3LockSpinAxes( state->flags, w );
+		w = r3ApplyAngularMotionLocks( state->flags, w );
 		double spinTime = h;
 		bool useRestSpin = false;
 
@@ -456,7 +458,7 @@ static void r3IntegratePositionsTask( r3SolverBlock block, r3StepContext* contex
 					r3TransportRestFrame( state, context->singleBodyFrame.momentum,
 										  context->singleBodyFrame.restMomentum, sim->momentum,
 										  mass * c );
-					w = state->angularVelocity;
+					w = r3ApplyAngularMotionLocks( state->flags, state->angularVelocity );
 				}
 				double gamma = r3GammaFromMomentum( sim->momentum, mass, c );
 				double elapsed = properTimeStep / gamma;
@@ -635,6 +637,7 @@ typedef struct r3ContinuousContext
 	bool allowSolidResponse;
 	bool ignoreSensors;
 	bool useRelativisticDrift;
+	float rotatingRadius;
 	r3StaticFlight staticFlight;
 	r3StaticImpact staticImpact;
 	r3SensorHit sensorHits[B2_MAX_CONTINUOUS_SENSOR_HITS];
@@ -649,6 +652,7 @@ typedef struct r3ContinuousContext
 static r3TOIOutput r3ContractedTimeOfImpact( r3ContinuousContext* context, const r3Shape* shape,
 											 const r3Body* body, const r3BodySim* sim,
 											 const r3Sweep* sweepA, const r3Body* movingBody,
+											 bool rotateMoving,
 											 int* triangleIndex, int* childIndex,
 											 double* impactTime )
 {
@@ -671,6 +675,7 @@ static r3TOIOutput r3ContractedTimeOfImpact( r3ContinuousContext* context, const
 		horizon = context->staticImpact.time;
 	}
 	r3LabConvexCast hit;
+	r3LabSweepRotation rotation = { sweepB->q1, sweepB->q2, context->rotatingRadius };
 	if ( r3IsConvex( shape->type ) )
 	{
 		r3LabConvex target = r3MakeLabConvex( context->world, body, sim, shape, sweepA->q1 );
@@ -679,8 +684,18 @@ static r3TOIOutput r3ContractedTimeOfImpact( r3ContinuousContext* context, const
 		{
 			return (r3TOIOutput){ .fraction = 0.0f };
 		}
-		hit = r3SweepLabConvexPairAfterKick( &target, &moving, start, relative, horizon, NULL,
-											 context->staticFlight.beforeKick );
+		if ( rotateMoving )
+		{
+			hit = r3SweepRotatingLabConvex( moving, &target, rotation, r3Scale3d( -1.0, start ),
+											 r3Scale3d( -1.0, relative ), horizon );
+			hit.normal = r3Scale3d( -1.0, hit.normal );
+			hit.point = r3Add3d( hit.point, r3Add3d( start, r3Scale3d( hit.time, relative ) ) );
+		}
+		else
+		{
+			hit = r3SweepLabConvexPairAfterKick( &target, &moving, start, relative, horizon, NULL,
+												 context->staticFlight.beforeKick );
+		}
 	}
 	else
 	{
@@ -688,7 +703,7 @@ static r3TOIOutput r3ContractedTimeOfImpact( r3ContinuousContext* context, const
 		r3LabSurfaceCast result = r3SweepLabSurface(
 			shape, sweepA->q1, &moving, r3Add3d( start, centerOffset ), relative,
 			context->fastShape->localCentroid, horizon, shape->sensorIndex != R3_NULL_INDEX,
-			context->staticFlight.beforeKick );
+			context->staticFlight.beforeKick, rotateMoving ? &rotation : NULL );
 		hit = result.cast;
 		hit.point = r3Sub3d( hit.point, centerOffset );
 		*triangleIndex = result.triangleIndex;
@@ -750,9 +765,10 @@ static bool r3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 	}
 
 	r3Body* body = r3Array_Get( world->bodies, shape->bodyId );
-	if ( !isSensor && continuousContext->useRelativisticDrift &&
-		 ( body->type == r3_staticBody ||
-		   r3KinematicWallSupportsSweep( world, fastShape, shape ) ) )
+	bool nativeSolidSweep = !isSensor && continuousContext->useRelativisticDrift &&
+							( body->type == r3_staticBody || r3KinematicWallSupportsSweep( world, fastShape, shape ) );
+	bool rotateMoving = nativeSolidSweep && continuousContext->rotatingRadius > 0.0f;
+	if ( nativeSolidSweep && !rotateMoving )
 	{
 		return true;
 	}
@@ -809,7 +825,7 @@ static bool r3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 	r3TOIOutput output =
 		useContractedSweep
 			? r3ContractedTimeOfImpact( continuousContext, shape, body, bodySim, &sweepA, fastBody,
-										&triangleIndex, &childIndex, &impactTime )
+											rotateMoving, &triangleIndex, &childIndex, &impactTime )
 			: r3ShapeTimeOfImpact( shape, fastShape, &sweepA, &continuousContext->sweep,
 								   continuousContext->fraction );
 	if ( isSensor )
@@ -1040,6 +1056,24 @@ static void r3SolveContinuous( r3StepContext* stepContext, int bodySimIndex,
 		}
 
 		r3AABB sweptBox = r3AABB_Union( box1, box2 );
+		context.rotatingRadius = 0.0f;
+		if ( context.useRelativisticDrift && ( fastBodySim->flags & r3_hadTimeOfImpact ) == 0 && rotationChord > 0.0f &&
+			 r3IsConvex( fastShape->type ) )
+		{
+			// Native SR drift sweeps hold the rotation fixed. When a shape's
+			// features travel under rotation, test the contracted angular path.
+			r3ShapeExtent extent = r3ComputeShapeExtent( fastShape, sweep.localCenter );
+			float radius = r3Length( extent.maxExtent );
+			float rotatingRadius = fastShape->type == r3_sphereShape
+									   ? r3Distance( fastShape->sphere.center, sweep.localCenter )
+									   : radius;
+			if ( rotationChord * rotatingRadius > R3_LINEAR_SLOP )
+			{
+				context.rotatingRadius = radius;
+				r3AABB centers = { r3Min( sweep.c1, sweep.c2 ), r3Max( sweep.c1, sweep.c2 ) };
+				sweptBox = r3AABB_Union( sweptBox, r3OffsetAABB( r3AABB_Inflate( centers, radius ), base ) );
+			}
+		}
 		if ( contraction.inverseGamma != 1.0 && r3IsConvex( fastShape->type ) )
 		{
 			r3LabConvex convex =
@@ -1705,9 +1739,8 @@ static void r3ExecuteMainStage( r3SolverStage* stage, r3StepContext* context, ui
 }
 
 // Parallel solver task
-static void r3SolverTask( void* taskContext )
+static void r3RunSolverTask( r3WorkerContext* workerContext )
 {
-	r3WorkerContext* workerContext = (r3WorkerContext*)taskContext;
 	int workerIndex = workerContext->workerIndex;
 	r3StepContext* context = workerContext->context;
 	int activeColorCount = context->activeColorCount;
@@ -1985,6 +2018,14 @@ static void r3SolverTask( void* taskContext )
 
 		lastSyncBits = syncBits;
 	}
+}
+
+static void r3SolverTask( void* taskContext )
+{
+	r3WorkerContext* worker = taskContext;
+	float previousScale = r3SetLengthUnitsOverride( worker->context->world->replayLengthScale );
+	r3RunSolverTask( worker );
+	r3SetLengthUnitsOverride( previousScale );
 }
 
 typedef struct r3DeferredCcdTask

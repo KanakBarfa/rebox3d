@@ -533,10 +533,38 @@ static int SensorSweepFilteringAndLifecycleTest( void )
 	return 0;
 }
 
+static int ObliqueCapsulePublicBoundsTest( void )
+{
+	r3WorldId world = CreateQueryWorld();
+	r3BodyDef bodyDef = r3DefaultBodyDef();
+	bodyDef.type = r3_kinematicBody;
+	bodyDef.linearVelocity = (r3Vec3){ 63.63961f, 63.63961f, 0.0f };
+	r3BodyId body = r3CreateBody( world, &bodyDef );
+	r3ShapeDef shapeDef = r3DefaultShapeDef();
+	r3Capsule capsule = { { -4.0f, 0.0f, 0.0f }, { 4.0f, 0.0f, 0.0f }, 0.2f };
+	r3ShapeId shape = r3CreateCapsuleShape( body, &shapeDef, &capsule );
+	r3RayResult hit = r3World_CastRayClosest( world, (r3Pos){ 2.8, -1.1, 2.0 }, (r3Vec3){ 0, 0, -4 },
+											  r3DefaultQueryFilter() );
+	ENSURE( hit.hit && R3_ID_EQUALS( hit.shapeId, shape ) );
+	ENSURE( r3Shape_GetAABB( shape ).lowerBound.y < hit.point.y );
+	ENSURE( r3Body_ComputeAABB( body ).lowerBound.y < hit.point.y );
+
+	r3Body_SetLinearVelocity( body, (r3Vec3){ 63.63961f, -63.63961f, 0 } );
+	hit = r3World_CastRayClosest( world, (r3Pos){ 2.8, 1.1, 2.0 }, (r3Vec3){ 0, 0, -4 }, r3DefaultQueryFilter() );
+	ENSURE( hit.hit && r3Shape_GetAABB( shape ).upperBound.y > hit.point.y );
+	ENSURE( r3Body_ComputeAABB( body ).upperBound.y > hit.point.y );
+	r3World_SetContractShapes( world, false );
+	ENSURE( r3Shape_GetAABB( shape ).upperBound.y < 0.25f );
+	ENSURE( r3Body_ComputeAABB( body ).upperBound.y < 0.25f );
+	r3DestroyWorld( world );
+	return 0;
+}
+
 int RelativisticQueryTest( void )
 {
 	RUN_SUBTEST( ContractedSphereQueryTest );
 	RUN_SUBTEST( TightContractionBoundsTest );
+	RUN_SUBTEST( ObliqueCapsulePublicBoundsTest );
 	RUN_SUBTEST( ContractedSensorEventTest );
 	RUN_SUBTEST( ContractedSensorSweepTest );
 	RUN_SUBTEST( MovingSensorRelativeSweepTest );

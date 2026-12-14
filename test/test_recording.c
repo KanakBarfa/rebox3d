@@ -917,6 +917,63 @@ static bool QueryReplayMoverFilterFcn( r3ShapeId shapeId, void* context )
 // Issue all seven world queries each frame, then replay. Every query is re-issued against the
 // replay world and compared to what was recorded, so a clean (non-diverged) replay proves the
 // queries reproduce. Also opens a player and confirms the per-frame query store surfaces all seven.
+static bool StopOverlapQuery( r3ShapeId shape, void* context )
+{
+	MAYBE_UNUSED( shape );
+	++*(int*)context;
+	return false;
+}
+
+static bool StopMoverQuery( r3ShapeId shape, const r3PlaneResult* planes, int planeCount, void* context )
+{
+	MAYBE_UNUSED( planes );
+	MAYBE_UNUSED( planeCount );
+	return StopOverlapQuery( shape, context );
+}
+
+static int TerminatedQueryReplay( void )
+{
+	for ( int legacy = 0; legacy <= 1; ++legacy )
+	{
+		r3WorldDef def = r3DefaultWorldDef();
+		def.gravity = r3Vec3_zero;
+		r3WorldId world = r3CreateWorld( &def );
+		r3Sphere sphere = { .radius = 1.0f };
+		r3ShapeDef shape = r3DefaultShapeDef();
+		for ( int i = 0; i < r3_bodyTypeCount; ++i )
+		{
+			r3BodyDef body = r3DefaultBodyDef();
+			body.type = (r3BodyType)i;
+			r3CreateSphereShape( r3CreateBody( world, &body ), &shape, &sphere );
+		}
+		r3Recording* rec = r3CreateRecording( 0 );
+		r3World_StartRecording( world, rec );
+		// Generate the older per-tree callback stream as well as the current one.
+		r3GetWorldFromId( world )->replayLegacyQueryTermination = legacy != 0;
+		r3QueryFilter filter = r3DefaultQueryFilter();
+		r3AABB aabb = { { -2.0f, -2.0f, -2.0f }, { 2.0f, 2.0f, 2.0f } };
+		r3ShapeProxy proxy = { &r3Vec3_zero, 1, 0.5f };
+		r3Capsule capsule = { { 0, 0.25f, 0 }, { 0, -0.25f, 0 }, 0.5f };
+		int aabbCount = 0, shapeCount = 0, planeCount = 0;
+		r3World_OverlapAABB( world, aabb, filter, StopOverlapQuery, &aabbCount );
+		r3World_OverlapShape( world, (r3Pos){ 0 }, &proxy, filter, StopOverlapQuery, &shapeCount );
+		r3World_CollideMover( world, (r3Pos){ 0 }, &capsule, filter, StopMoverQuery, &planeCount );
+		int expected = legacy ? r3_bodyTypeCount : 1;
+		ENSURE( aabbCount == expected && shapeCount == expected && planeCount == expected );
+		r3World_Step( world, 1.0f / 60.0f, 1 );
+		r3World_StopRecording( world );
+		r3DestroyWorld( world );
+		if ( legacy )
+		{
+			const uint16_t oldMinor = R3_REC_QUERY_TERMINATION_VERSION - 1;
+			memcpy( rec->buffer.data + offsetof( r3RecHeader, versionMinor ), &oldMinor, sizeof( oldMinor ) );
+		}
+		ENSURE( r3ValidateReplay( r3Recording_GetData( rec ), r3Recording_GetSize( rec ), 1 ) );
+		r3DestroyRecording( rec );
+	}
+	return 0;
+}
+
 static int QueryReplay( void )
 {
 	r3Recording* rec = r3CreateRecording( 0 );
@@ -2152,6 +2209,208 @@ static int GeometryHashCollision( void )
 // parks between them so the pre-integration pose is drawable. Verify the parked pose is the
 // creation transform, that atomic replay does not show it, and that the extra park does not perturb
 // the end state.
+static int StagedSeekAndQueryReplay( void )
+{
+	r3WorldDef def = r3DefaultWorldDef();
+	def.gravity = r3Vec3_zero;
+	r3WorldId world = r3CreateWorld( &def );
+	r3Recording* rec = r3CreateRecording( 0 );
+	r3World_StartRecording( world, rec );
+	for ( int i = 0; i < 4; ++i )
+	{
+		r3BodyDef body = r3DefaultBodyDef();
+		body.position.x = 10.0 * i;
+		r3ShapeDef shape = r3DefaultShapeDef();
+		r3Sphere sphere = { .radius = 1.0f };
+		r3CreateSphereShape( r3CreateBody( world, &body ), &shape, &sphere );
+		int hits = 0;
+		r3AABB aabb = { { -2.0f, -2.0f, -2.0f }, { 32.0f, 2.0f, 2.0f } };
+		for ( int query = 0; query <= i; ++query )
+		{
+			r3World_OverlapAABB( world, aabb, r3DefaultQueryFilter(), StopOverlapQuery, &hits );
+		}
+		r3World_Step( world, 1.0f / 60.0f, 1 );
+	}
+	r3World_StopRecording( world );
+	r3DestroyWorld( world );
+
+	r3RecPlayer* player = r3CreatePlayer( r3Recording_GetData( rec ), r3Recording_GetSize( rec ), 1 );
+	ENSURE( player != NULL );
+	r3RecPlayer_SetKeyframePolicy( player, 1, 1 );
+	for ( int frame = 0; frame < 4; ++frame )
+	{
+		r3RecPlayer_SubStepFrame( player );
+		ENSURE( r3RecPlayer_IsAtPreStep( player ) && r3RecPlayer_GetFrame( player ) == frame );
+		ENSURE( r3RecPlayer_GetBodyCount( player ) == frame + 1 );
+		ENSURE( r3RecPlayer_GetFrameQueryCount( player ) == frame + 1 );
+		r3RecPlayer_SeekFrame( player, frame );
+		ENSURE( !r3RecPlayer_IsAtPreStep( player ) && r3RecPlayer_GetFrame( player ) == frame );
+		ENSURE( r3RecPlayer_GetBodyCount( player ) == frame );
+		ENSURE( r3RecPlayer_GetFrameQueryCount( player ) == frame );
+		r3RecPlayer_SubStepFrame( player );
+		ENSURE( r3RecPlayer_StepFrame( player ) );
+		ENSURE( !r3RecPlayer_IsAtPreStep( player ) && r3RecPlayer_GetFrame( player ) == frame + 1 );
+		ENSURE( r3RecPlayer_GetFrameQueryCount( player ) == frame + 1 );
+		ENSURE( r3RecPlayer_GetKeyframeBytes( player ) == 0 );
+		ENSURE( !r3RecPlayer_HasDiverged( player ) );
+	}
+	r3RecPlayer_SetKeyframePolicy( player, 1024 * 1024, 1 );
+	r3RecPlayer_Restart( player );
+	ENSURE( r3RecPlayer_StepFrame( player ) );
+	size_t singleKeyframeBytes = r3RecPlayer_GetKeyframeBytes( player );
+	ENSURE( singleKeyframeBytes > 0 );
+	r3RecPlayer_SetKeyframePolicy( player, singleKeyframeBytes, 1 );
+	r3RecPlayer_Restart( player );
+	while ( r3RecPlayer_StepFrame( player ) )
+	{
+		ENSURE( r3RecPlayer_GetKeyframeBytes( player ) <= singleKeyframeBytes );
+	}
+	r3RecPlayer_SeekFrame( player, 2 );
+	ENSURE( r3RecPlayer_GetBodyCount( player ) == 2 && r3RecPlayer_GetFrameQueryCount( player ) == 2 );
+	ENSURE( !r3RecPlayer_HasDiverged( player ) );
+	r3DestroyPlayer( player );
+	r3DestroyRecording( rec );
+	return 0;
+}
+
+static int SnapshotPendingEndEvents( void )
+{
+	r3WorldDef def = r3DefaultWorldDef();
+	def.gravity = r3Vec3_zero;
+	r3WorldId source = r3CreateWorld( &def );
+	r3ShapeDef shape = r3DefaultShapeDef();
+	shape.enableContactEvents = true;
+	shape.enableSensorEvents = true;
+	r3Sphere sphere = { .radius = 1.0f };
+	r3BodyDef body = r3DefaultBodyDef();
+	r3CreateSphereShape( r3CreateBody( source, &body ), &shape, &sphere );
+	body.position.y = 10.0;
+	shape.isSensor = true;
+	r3ShapeId sensor = r3CreateSphereShape( r3CreateBody( source, &body ), &shape, &sphere );
+	body.type = r3_dynamicBody;
+	body.position.x = 1.5;
+	body.position.y = 0.0;
+	shape.isSensor = false;
+	r3ShapeId touching = r3CreateSphereShape( r3CreateBody( source, &body ), &shape, &sphere );
+	body.position.x = 0.5;
+	body.position.y = 10.0;
+	r3BodyId visitor = r3CreateBody( source, &body );
+	r3CreateSphereShape( visitor, &shape, &sphere );
+	r3World_Step( source, 1.0f / 60.0f, 1 );
+	ENSURE( r3World_GetContactEvents( source ).beginCount == 1 );
+	ENSURE( r3World_GetSensorEvents( source ).beginCount == 1 );
+	r3DestroyShape( touching, true );
+	r3DestroyShape( sensor, true );
+
+	r3Recording* rec = r3CreateRecording( 0 );
+	r3World_StartRecording( source, rec );
+	// The first replay op may sleep a body before any move events exist.
+	r3Body_SetAwake( visitor, false );
+	r3World_Step( source, 1.0f / 60.0f, 1 );
+	r3ContactEvents sourceContacts = r3World_GetContactEvents( source );
+	r3SensorEvents sourceSensors = r3World_GetSensorEvents( source );
+	ENSURE( sourceContacts.endCount == 1 && sourceSensors.endCount == 1 );
+	r3World_StopRecording( source );
+
+	r3RecPlayer* player = r3CreatePlayer( r3Recording_GetData( rec ), r3Recording_GetSize( rec ), 1 );
+	ENSURE( player != NULL );
+	r3WorldId replay = r3RecPlayer_GetWorldId( player );
+	for ( int i = 0; i < 2; ++i )
+	{
+		ENSURE( r3World_GetBodyEvents( replay ).moveCount == 0 );
+		ENSURE( r3World_GetContactEvents( replay ).endCount == 0 );
+		ENSURE( r3World_GetSensorEvents( replay ).endCount == 0 );
+		ENSURE( r3RecPlayer_StepFrame( player ) && !r3RecPlayer_HasDiverged( player ) );
+		r3ContactEvents contacts = r3World_GetContactEvents( replay );
+		r3SensorEvents sensors = r3World_GetSensorEvents( replay );
+		ENSURE( contacts.endCount == 1 && sensors.endCount == 1 );
+		ENSURE( contacts.endEvents[0].shapeIdA.index1 == sourceContacts.endEvents[0].shapeIdA.index1 );
+		ENSURE( contacts.endEvents[0].contactId.generation == sourceContacts.endEvents[0].contactId.generation );
+		ENSURE( contacts.endEvents[0].contactId.world0 == replay.index1 - 1 );
+		ENSURE( sensors.endEvents[0].sensorShapeId.index1 == sensor.index1 );
+		ENSURE( sensors.endEvents[0].sensorShapeId.world0 == replay.index1 - 1 );
+		r3RecPlayer_SeekFrame( player, 0 );
+	}
+	r3DestroyPlayer( player );
+	r3DestroyRecording( rec );
+	r3DestroyWorld( source );
+	return 0;
+}
+
+static int InterleavedReplayUnitsAndFinalFrame( void )
+{
+	float applicationScale = r3GetLengthUnitsPerMeter();
+	const float scales[] = { 1.0f, 10.0f };
+	r3Recording* recordings[2];
+	for ( int i = 0; i < 2; ++i )
+	{
+		float scale = scales[i];
+		r3SetLengthUnitsPerMeter( scale );
+		r3WorldDef def = r3DefaultWorldDef();
+		def.speedOfLight = 10.0 * scale;
+		def.gravity.y = -10.0f * scale;
+		r3WorldId world = r3CreateWorld( &def );
+		r3BodyDef body = r3DefaultBodyDef();
+		r3ShapeDef shape = r3DefaultShapeDef();
+		r3BoxHull floor = r3MakeBoxHull( 2.0f * scale, 0.5f * scale, 2.0f * scale );
+		r3CreateHullShape( r3CreateBody( world, &body ), &shape, &floor.base );
+		body.type = r3_dynamicBody;
+		body.position.y = 0.9f * scale;
+		r3BodyId ball = r3CreateBody( world, &body );
+		r3Sphere sphere = { .radius = 0.5f * scale };
+		r3CreateSphereShape( ball, &shape, &sphere );
+		recordings[i] = r3CreateRecording( 0 );
+		r3World_StartRecording( world, recordings[i] );
+		for ( int frame = 0; frame < 8; ++frame )
+		{
+			int hits = 0;
+			r3AABB bounds = { { -2 * scale, -2 * scale, -2 * scale }, { 2 * scale, 2 * scale, 2 * scale } };
+			r3World_OverlapAABB( world, bounds, r3DefaultQueryFilter(), StopOverlapQuery, &hits );
+			r3World_Step( world, 0.05f, 2 );
+		}
+		// This input is valid for validation but never belongs to a completed player frame.
+		r3Body_SetLinearVelocity( ball, (r3Vec3){ scale, 0, 0 } );
+		r3World_StopRecording( world );
+		r3DestroyWorld( world );
+	}
+	r3SetLengthUnitsPerMeter( applicationScale );
+
+	r3RecPlayer* players[2];
+	for ( int i = 0; i < 2; ++i )
+	{
+		const void* data = r3Recording_GetData( recordings[i] );
+		int size = r3Recording_GetSize( recordings[i] );
+		ENSURE( r3ValidateReplay( data, size, 4 ) );
+		players[i] = r3CreatePlayer( data, size, 4 );
+		ENSURE( players[i] != NULL && r3RecPlayer_GetInfo( players[i] ).lengthScale == scales[i] );
+		r3RecPlayer_SetKeyframePolicy( players[i], 1024 * 1024, 2 );
+		ENSURE( r3GetLengthUnitsPerMeter() == applicationScale );
+	}
+	for ( int frame = 0; frame < 8; ++frame )
+	{
+		for ( int i = 0; i < 2; ++i )
+		{
+			ENSURE( r3RecPlayer_StepFrame( players[i] ) && !r3RecPlayer_HasDiverged( players[i] ) );
+			ENSURE( r3GetLengthUnitsPerMeter() == applicationScale );
+		}
+	}
+	for ( int i = 0; i < 2; ++i )
+	{
+		r3RecPlayer* player = players[i];
+		r3BodyId ball = r3RecPlayer_GetBodyId( player, 1 );
+		ENSURE( r3Body_GetLinearVelocity( ball ).x == 0.0f );
+		ENSURE( !r3RecPlayer_StepFrame( player ) && r3RecPlayer_IsAtEnd( player ) );
+		ENSURE( r3Body_GetLinearVelocity( ball ).x == 0.0f && r3RecPlayer_GetFrameQueryCount( player ) == 1 );
+		r3RecPlayer_SeekFrame( player, 5 );
+		r3RecPlayer_SeekFrame( player, 8 );
+		ENSURE( !r3RecPlayer_HasDiverged( player ) && r3RecPlayer_GetFrameQueryCount( player ) == 1 );
+		r3DestroyPlayer( player );
+		r3DestroyRecording( recordings[i] );
+		ENSURE( r3GetLengthUnitsPerMeter() == applicationScale );
+	}
+	return 0;
+}
+
 static int StagedStepCreationPose( void )
 {
 	r3Recording* rec = r3CreateRecording( 0 );
@@ -2688,12 +2947,16 @@ int RecordingTest( void )
 	RUN_SUBTEST( ReplayEnableRelativityBeforeFirstStep );
 	RUN_SUBTEST( CrossWidthReplay );
 	RUN_SUBTEST( StagedStepCreationPose );
+	RUN_SUBTEST( StagedSeekAndQueryReplay );
+	RUN_SUBTEST( SnapshotPendingEndEvents );
+	RUN_SUBTEST( InterleavedReplayUnitsAndFinalFrame );
 	RUN_SUBTEST( ScrubBackward );
 	RUN_SUBTEST( SeekWithHull );
 	RUN_SUBTEST( DebugShapeCallbacks );
 	RUN_SUBTEST( PlayerAccessors );
 	RUN_SUBTEST( KeyframeHandleReuse );
 	RUN_SUBTEST( QueryReplay );
+	RUN_SUBTEST( TerminatedQueryReplay );
 	RUN_SUBTEST( TaggedQuery );
 	RUN_SUBTEST( TransformedHullRoundTrip );
 	RUN_SUBTEST( GeometryMutatorReplay );

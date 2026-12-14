@@ -1857,7 +1857,8 @@ r3AABB r3Shape_GetAABB( r3ShapeId shapeId )
 	}
 
 	r3Shape* shape = r3GetShape( world, shapeId );
-	return shape->aabb;
+	r3Body* body = r3Array_Get( world->bodies, shape->bodyId );
+	return r3ComputeShapeQueryAABB( world, body, r3GetBodySim( world, body ), shape );
 }
 
 r3MassData r3Shape_ComputeMassData( r3ShapeId shapeId )

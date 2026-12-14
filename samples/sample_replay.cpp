@@ -381,9 +381,13 @@ public:
 		}
 	}
 
-	// Fit the view to the recorded bounds for the current up axis. The player applies the recording's
-	// length scale on load, so frame against the same sim->display transform the frame loop uses, or
-	// the fit lands at the wrong distance. Reused on a Z-up toggle, where the transform rotates about
+	float GetRenderLengthScale() const override
+	{
+		return m_player != nullptr ? m_info.lengthScale : r3GetLengthUnitsPerMeter();
+	}
+
+	// Fit the view to the recorded bounds using the same scale as the frame loop.
+	// Reused on a Z-up toggle, where the transform rotates about
 	// the sim origin and would otherwise swing the bounds out of view. An empty extent means an older
 	// recording with no bounds record, so leave the default view.
 	void FrameRecording()
@@ -396,7 +400,7 @@ public:
 		r3Vec3 extent = r3Sub( m_info.bounds.upperBound, m_info.bounds.lowerBound );
 		if ( extent.x > 0.0f || extent.y > 0.0f || extent.z > 0.0f )
 		{
-			m_camera->SetRenderTransform( r3GetLengthUnitsPerMeter(), m_context->viewZUp );
+			m_camera->SetRenderTransform( GetRenderLengthScale(), m_context->viewZUp );
 			float aspect = m_camera->m_height > 0 ? (float)m_camera->m_width / (float)m_camera->m_height : 1.0f;
 			m_camera->Frame( m_info.bounds, aspect, 0.75f );
 

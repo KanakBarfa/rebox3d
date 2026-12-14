@@ -273,6 +273,21 @@ static inline r3Vec3d r3ApplyLinearMotionLocks( uint32_t flags, r3Vec3d vector )
 	return vector;
 }
 
+static inline r3Vec3 r3ApplyAngularMotionLocks( uint32_t flags, r3Vec3 vector )
+{
+	vector.x = ( flags & r3_lockAngularX ) ? 0.0f : vector.x;
+	vector.y = ( flags & r3_lockAngularY ) ? 0.0f : vector.y;
+	vector.z = ( flags & r3_lockAngularZ ) ? 0.0f : vector.z;
+	return vector;
+}
+
+static inline void r3ApplyRelativisticSpinImpulse( const r3BodySim* sim, r3BodyState* state, r3Vec3 impulse )
+{
+	impulse = r3ApplyAngularMotionLocks( state->flags, impulse );
+	r3Vec3 spin = r3Add( state->angularVelocity, r3MulMV( sim->invInertiaWorld, impulse ) );
+	state->angularVelocity = r3ApplyAngularMotionLocks( state->flags, spin );
+}
+
 static inline double r3BodyMomentumMass( const r3Body* body, const r3BodySim* sim,
 										 double speedOfLight )
 {

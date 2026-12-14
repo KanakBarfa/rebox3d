@@ -29,6 +29,12 @@ static inline r3Vec3d r3RemoveContraction( r3Contraction contraction, r3Vec3d la
 	return r3ApplyContraction( contraction, labArm );
 }
 
+static inline r3Vec3d r3RestSpinImpulse( r3Contraction contraction, r3Vec3d labArm, r3Vec3d labImpulse )
+{
+	return r3Cross3d( r3RemoveContraction( contraction, labArm ),
+					  r3ApplyContraction( contraction, labImpulse ) );
+}
+
 static inline r3Vec3d r3LabSpinVelocity( r3Contraction contraction, double inverseGamma,
 										 r3Vec3d spin, r3Vec3d restArm )
 {
@@ -76,9 +82,16 @@ typedef struct r3LabSurfaceCast
 	int childIndex;
 } r3LabSurfaceCast;
 
+typedef struct r3LabSweepRotation
+{
+	r3Quat start, end;
+	double radius;
+} r3LabSweepRotation;
+
 r3LabConvex r3MakeLabConvex( const r3World* world, const r3Body* body, const r3BodySim* sim,
 							 const r3Shape* shape, r3Quat rotation );
 r3AABB r3ComputeLabConvexAABB( const r3LabConvex* convex, r3Pos center );
+r3AABB r3ComputeShapeQueryAABB( const r3World* world, const r3Body* body, const r3BodySim* sim, const r3Shape* shape );
 r3LabConvex r3LabConvexInShapeFrame( r3LabConvex convex );
 void r3CollideLabTriangle( r3LocalManifold* manifold, const r3Vec3 vertices[3],
 						   const r3LabConvex* convex, r3Vec3 localCentroid, float maxSeparation );
@@ -94,7 +107,7 @@ bool r3OverlapLabConvexWithSurface( const r3Shape* surface, r3WorldTransform tra
 r3LabSurfaceCast r3SweepLabSurface( const r3Shape* surface, r3Quat rotation,
 									const r3LabConvex* convex, r3Vec3d start, r3Vec3d translation,
 									r3Vec3 localCentroid, double horizon, bool sensor,
-									const r3Contraction* beforeKick );
+									const r3Contraction* beforeKick, const r3LabSweepRotation* movingRotation );
 bool r3ComputeContractedManifold( r3LocalManifold* manifold, r3World* world, const r3Shape* shapeA,
 								  r3WorldTransform poseA, const r3Shape* shapeB,
 								  r3WorldTransform poseB, r3Arena* arena );
@@ -109,8 +122,8 @@ r3LabConvexCast r3SweepLabConvexPair( const r3LabConvex* a, const r3LabConvex* b
 									  double horizon );
 // Rotate A about its center along the supplied sweep, using its fixed lab contraction.
 // The hit point is measured from A's center at the hit, as in the linear sweep.
-r3LabConvexCast r3SweepRotatingLabConvex( r3LabConvex a, const r3LabConvex* b, const r3Sweep* sweep,
-										 r3Vec3d relativeVelocity, double radius, double horizon );
+r3LabConvexCast r3SweepRotatingLabConvex( r3LabConvex a, const r3LabConvex* b, r3LabSweepRotation rotation,
+										 r3Vec3d centerDifference, r3Vec3d relativeVelocity, double horizon );
 
 // Conservative broad-phase envelope for all contraction axes and speeds. Keep
 // rigid bounds inside the envelope for geometry paths that still use them.

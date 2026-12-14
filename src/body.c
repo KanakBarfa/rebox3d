@@ -121,6 +121,10 @@ void r3WorldSyncRelativityState( r3World* world, double oldSpeedOfLight )
 			r3RefreshBodyEffectiveMass( world, body, sim );
 		}
 		r3BodyState* state = r3GetBodyState( world, body );
+		if ( state != NULL )
+		{
+			state->angularVelocity = r3ApplyAngularMotionLocks( body->flags, state->angularVelocity );
+		}
 		if ( oldSpeedOfLight == world->speedOfLight )
 		{
 			sim->momentum = r3ClampMomentum(
@@ -355,7 +359,9 @@ r3BodyId r3CreateBody( r3WorldId worldId, const r3BodyDef* def )
 
 		*bodyState = (r3BodyState){ 0 };
 		bodyState->linearVelocity = def->linearVelocity;
-		bodyState->angularVelocity = def->angularVelocity;
+		bodyState->angularVelocity = world->relativityMode == r3_relativitySpecial
+										 ? r3ApplyAngularMotionLocks( lockFlags, def->angularVelocity )
+										 : def->angularVelocity;
 		bodyState->deltaRotation = r3Quat_identity;
 		bodyState->flags = bodySim->flags;
 	}
@@ -619,12 +625,13 @@ r3AABB r3Body_ComputeAABB( r3BodyId bodyId )
 		return (r3AABB){ p, p };
 	}
 
+	const r3BodySim* sim = r3GetBodySim( world, body );
 	r3Shape* shape = r3Array_Get( world->shapes, body->headShapeId );
-	r3AABB aabb = shape->aabb;
+	r3AABB aabb = r3ComputeShapeQueryAABB( world, body, sim, shape );
 	while ( shape->nextShapeId != R3_NULL_INDEX )
 	{
 		shape = r3Array_Get( world->shapes, shape->nextShapeId );
-		aabb = r3AABB_Union( aabb, shape->aabb );
+		aabb = r3AABB_Union( aabb, r3ComputeShapeQueryAABB( world, body, sim, shape ) );
 	}
 
 	return aabb;
@@ -980,7 +987,8 @@ r3BodyTOIResult r3Body_TimeOfImpactMover( r3BodyId bodyId, r3Pos origin, const r
 			if ( rotating )
 			{
 				double radius = r3Length3d( r3ToVec3d( r3ComputeShapeExtent( shape, localCenter ).maxExtent ) );
-				cast = r3SweepRotatingLabConvex( target, &capsule, &input.sweepA, relative, radius, input.maxFraction );
+				r3LabSweepRotation rotation = { input.sweepA.q1, input.sweepA.q2, radius };
+				cast = r3SweepRotatingLabConvex( target, &capsule, rotation, r3Scale3d( -1.0, start ), relative, input.maxFraction );
 			}
 			else
 			{
@@ -1481,10 +1489,7 @@ void r3Body_SetAngularVelocity( r3BodyId bodyId, r3Vec3 angularVelocity )
 	}
 
 	// Apply locks to avoid waking
-	r3Vec3 w;
-	w.x = ( body->flags & r3_lockAngularX ) ? 0.0f : angularVelocity.x;
-	w.y = ( body->flags & r3_lockAngularY ) ? 0.0f : angularVelocity.y;
-	w.z = ( body->flags & r3_lockAngularZ ) ? 0.0f : angularVelocity.z;
+	r3Vec3 w = r3ApplyAngularMotionLocks( body->flags, angularVelocity );
 
 	if ( r3LengthSquared( w ) != 0.0f )
 	{
@@ -1582,7 +1587,9 @@ void r3Body_SetTargetTransform( r3BodyId bodyId, r3WorldTransform target, float 
 				r3MulSV( (float)( 2.0 * gamma * halfAngle * invTimeStep / sinHalfAngle ), omega.v );
 		}
 	}
-	state->angularVelocity = angularVelocity;
+	state->angularVelocity = world->relativityMode == r3_relativitySpecial
+								 ? r3ApplyAngularMotionLocks( state->flags, angularVelocity )
+								 : angularVelocity;
 }
 
 // Differentiate the equal-lab-time pose with the boost held fixed.
@@ -1668,7 +1675,22 @@ void r3Body_ApplyForce( r3BodyId bodyId, r3Vec3 force, r3Pos point, bool wake )
 	{
 		r3BodySim* bodySim = r3GetBodySim( world, body );
 		bodySim->force = r3Add( bodySim->force, force );
-		bodySim->torque = r3Add( bodySim->torque, r3Cross( r3SubPos( point, bodySim->center ), force ) );
+		r3Vec3 arm = r3SubPos( point, bodySim->center );
+		r3Vec3 torque;
+		if ( world->relativityMode == r3_relativitySpecial && body->type == r3_dynamicBody && body->mass > 0.0f )
+		{
+			r3Contraction contraction = r3GetBodyContraction( world, body, bodySim );
+			r3Vec3d spinRate = r3RestSpinImpulse( contraction, r3ToVec3d( arm ), r3ToVec3d( force ) );
+			double c = world->speedOfLight;
+			double gamma = r3GammaFromMomentum( bodySim->momentum, r3BodyMomentumMass( body, bodySim, c ), c );
+			// The lab force supplies impulse per lab second. Euler integration uses proper time.
+			torque = r3Vec3From3d( r3Scale3d( gamma, spinRate ) );
+		}
+		else
+		{
+			torque = r3Cross( arm, force );
+		}
+		bodySim->torque = r3Add( bodySim->torque, torque );
 	}
 }
 
@@ -1750,8 +1772,12 @@ void r3Body_ApplyLinearImpulse( r3BodyId bodyId, r3Vec3 impulse, r3Pos point, bo
 		r3BodyState* state = r3Array_Get( set->bodyStates, localIndex );
 		r3BodySim* bodySim = r3Array_Get( set->bodySims, localIndex );
 
+		r3Vec3 arm = r3SubPos( point, bodySim->center );
 		if ( world->relativityMode == r3_relativitySpecial && bodySim->invMass > 0.0f )
 		{
+			r3Contraction contraction = r3GetBodyContraction( world, body, bodySim );
+			r3Vec3 spinImpulse = r3Vec3From3d( r3RestSpinImpulse( contraction, r3ToVec3d( arm ), r3ToVec3d( impulse ) ) );
+			r3ApplyRelativisticSpinImpulse( bodySim, state, spinImpulse );
 			r3ApplyRelativisticBodyImpulse( world, body, bodySim, state, impulse );
 		}
 		else
@@ -1763,10 +1789,8 @@ void r3Body_ApplyLinearImpulse( r3BodyId bodyId, r3Vec3 impulse, r3Pos point, bo
 			{
 				state->linearVelocity = r3MulSV( maxLinearSpeed, r3Normalize( state->linearVelocity ) );
 			}
+			state->angularVelocity = r3Add( state->angularVelocity, r3MulMV( bodySim->invInertiaWorld, r3Cross( arm, impulse ) ) );
 		}
-
-		r3Vec3 delta = r3MulMV( bodySim->invInertiaWorld, r3Cross( r3SubPos( point, bodySim->center ), impulse ) );
-		state->angularVelocity = r3Add( state->angularVelocity, delta );
 	}
 }
 
@@ -1835,6 +1859,11 @@ void r3Body_ApplyAngularImpulse( r3BodyId bodyId, r3Vec3 impulse, bool wake )
 		r3BodyState* state = r3Array_Get( set->bodyStates, localIndex );
 		r3BodySim* bodySim = r3Array_Get( set->bodySims, localIndex );
 
+		if ( world->relativityMode == r3_relativitySpecial )
+		{
+			r3ApplyRelativisticSpinImpulse( bodySim, state, impulse );
+			return;
+		}
 		r3Vec3 localImpulse = r3InvRotateVector( bodySim->transform.q, impulse );
 		r3Vec3 localAngularVelocityDelta = r3MulMV( bodySim->invInertiaLocal, localImpulse );
 		state->angularVelocity =
@@ -3039,20 +3068,7 @@ void r3Body_SetMotionLocks( r3BodyId bodyId, r3MotionLocks locks )
 			state->linearVelocity.z = 0.0f;
 		}
 
-		if ( locks.angularX )
-		{
-			state->angularVelocity.x = 0.0f;
-		}
-
-		if ( locks.angularY )
-		{
-			state->angularVelocity.y = 0.0f;
-		}
-
-		if ( locks.angularZ )
-		{
-			state->angularVelocity.z = 0.0f;
-		}
+		state->angularVelocity = r3ApplyAngularMotionLocks( body->flags, state->angularVelocity );
 	}
 
 	if ( world->relativityMode == r3_relativitySpecial && body->type != r3_staticBody )

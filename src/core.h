@@ -150,6 +150,9 @@ typedef struct r3AtomicI64
 #define R3_CHECK_DEF( DEF ) R3_ASSERT( DEF->internalValue == R3_SECRET_COOKIE )
 #define R3_CHECK_JOINT_DEF( DEF ) R3_ASSERT( DEF->base.internalValue == R3_SECRET_COOKIE )
 
+// Temporarily use recorded units on this thread. Zero uses the application setting.
+float r3SetLengthUnitsOverride( float lengthUnits );
+
 // These macros help avoid sizeof bugs
 #define R3_ALLOC( T, N ) (T*)r3Alloc( N * sizeof( T ) );
 #define R3_FREE( M, T, N ) r3Free( M, N * sizeof( T ) );

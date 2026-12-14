@@ -20,6 +20,7 @@ typedef struct r3ParallelForShared
 	int blockCount;
 	int blockSize;
 	int itemCount;
+	float lengthScale;
 	r3ParallelForCallback* callback;
 	void* context;
 } r3ParallelForShared;
@@ -37,6 +38,7 @@ static void r3ParallelForTrampoline( void* taskContext )
 	int workerIndex = task->workerIndex;
 	void* context = shared->context;
 	r3ParallelForCallback* callback = shared->callback;
+	float previousScale = r3SetLengthUnitsOverride( shared->lengthScale );
 
 	int blockCount = shared->blockCount;
 	int blockSize = shared->blockSize;
@@ -59,6 +61,7 @@ static void r3ParallelForTrampoline( void* taskContext )
 
 		callback( start, end, workerIndex, context );
 	}
+	r3SetLengthUnitsOverride( previousScale );
 }
 
 void r3ParallelFor( r3World* world, r3ParallelForCallback* callback, int itemCount, int minRange, void* context,
@@ -105,6 +108,7 @@ void r3ParallelFor( r3World* world, r3ParallelForCallback* callback, int itemCou
 	shared.blockCount = blockCount;
 	shared.blockSize = blockSize;
 	shared.itemCount = itemCount;
+	shared.lengthScale = world->replayLengthScale;
 	shared.callback = callback;
 	shared.context = context;
 	r3AtomicStoreInt( &shared.nextBlock, 0 );

@@ -40,6 +40,18 @@ _Static_assert( R3_MAX_MANIFOLD_POINTS >= 4, "R3_MAX_MANIFOLD_POINTS must be at 
 
 // This allows the user to change the length units at runtime
 static float r3_lengthUnitsPerMeter = 1.0f;
+#if defined( _MSC_VER )
+static __declspec( thread ) float r3_lengthUnitsOverride;
+#else
+static _Thread_local float r3_lengthUnitsOverride;
+#endif
+
+float r3SetLengthUnitsOverride( float lengthUnits )
+{
+	float previous = r3_lengthUnitsOverride;
+	r3_lengthUnitsOverride = lengthUnits;
+	return previous;
+}
 
 void r3SetLengthUnitsPerMeter( float lengthUnits )
 {
@@ -49,7 +61,7 @@ void r3SetLengthUnitsPerMeter( float lengthUnits )
 
 float r3GetLengthUnitsPerMeter( void )
 {
-	return r3_lengthUnitsPerMeter;
+	return r3_lengthUnitsOverride > 0.0f ? r3_lengthUnitsOverride : r3_lengthUnitsPerMeter;
 }
 
 static int r3DefaultAssertFcn( const char* condition, const char* fileName, int lineNumber )

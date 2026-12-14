@@ -537,8 +537,11 @@ bool r3ResolveRelativisticSphereImpact( r3Vec4d* a, double massA, r3Vec4d* b, do
 		return false;
 	}
 
-	heat[0] = 0.0;
-	heat[1] = 0.0;
+	if ( heat != NULL )
+	{
+		heat[0] = 0.0;
+		heat[1] = 0.0;
+	}
 	double impulseCOM = ( 1.0 + restitution ) * normalMomentum;
 	r3Vec3d impulse = r3Scale3d( impulseCOM / normalLength, labNormal );
 	if ( restitution < 1.0 )
@@ -553,19 +556,29 @@ bool r3ResolveRelativisticSphereImpact( r3Vec4d* a, double massA, r3Vec4d* b, do
 		double incomingCOMMomentum = r3Length3d( pCOM );
 		double lostA = lostSquared / ( hypot( incomingCOMMomentum, restA ) + coldA );
 		double lostB = lostSquared / ( hypot( incomingCOMMomentum, restB ) + coldB );
-		double share = 0.5 * ( lostA + lostB );
-		heat[0] = r3RestHeatFromCOMShare( share, coldA, restA, speedOfLight );
-		heat[1] = r3RestHeatFromCOMShare( share, coldB, restB, speedOfLight );
-		massA += ( heat[0] / speedOfLight ) / speedOfLight;
-		massB += ( heat[1] / speedOfLight ) / speedOfLight;
-
-		// B gains (share - lostB) in scaled COM energy. Its boosted spatial
-		// transfer includes this time component in addition to the normal impulse.
 		double beta = totalLength / totalW;
-		impulse = r3Add3d( impulse, r3Scale3d( beta * ( share - lostB ) / inverseGamma, axis ) );
+		if ( heat == NULL )
+		{
+			// The discarded COM energy carries lab momentum along the boost axis.
+			r3Vec3d boost = r3Scale3d( beta / inverseGamma, axis );
+			pA = r3Sub3d( pA, r3Scale3d( lostA, boost ) );
+			pB = r3Sub3d( pB, r3Scale3d( lostB, boost ) );
+		}
+		else
+		{
+			double share = 0.5 * ( lostA + lostB );
+			heat[0] = r3RestHeatFromCOMShare( share, coldA, restA, speedOfLight );
+			heat[1] = r3RestHeatFromCOMShare( share, coldB, restB, speedOfLight );
+			massA += ( heat[0] / speedOfLight ) / speedOfLight;
+			massB += ( heat[1] / speedOfLight ) / speedOfLight;
+
+			// B gains (share - lostB) in scaled COM energy. Its boosted spatial
+			// transfer includes this time component in addition to the normal impulse.
+			impulse = r3Add3d( impulse, r3Scale3d( beta * ( share - lostB ) / inverseGamma, axis ) );
+		}
 	}
 
-	// B's spatial transfer is A's loss. Rebuild both lab energies on the hot mass shells.
+	// Rebuild the lab energies on the resulting mass shells.
 	*a = r3MomentumFromSpatial( r3Sub3d( pA, impulse ), massA, speedOfLight );
 	*b = r3MomentumFromSpatial( r3Add3d( pB, impulse ), massB, speedOfLight );
 	return true;
